@@ -6,6 +6,14 @@
   </picture>
 </p>
 
+<p align="center">
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0"><img alt="Release v1.0.0" src="https://img.shields.io/badge/release-v1.0.0-C41A28?style=flat-square" /></a>
+  <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
+  <img alt="Self-Hosted 825 fn" src="https://img.shields.io/badge/self--host-825%20fn-1E2430?style=flat-square" />
+  <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64-1E2430?style=flat-square" />
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1E2430?style=flat-square" /></a>
+</p>
+
 <p align="center"><strong>日本語</strong> · <a href="README.en.md">English</a> · <a href="README.ko.md">한국어</a></p>
 
 <p align="center">
@@ -21,9 +29,19 @@
   <a href="LICENSE">MIT ライセンス</a>
 </p>
 
+
+<div align="center">
+
+| **0.67 ms** | **18.2 KB** | **1.9 MB · Rust 0%** | **0 行の C · 40 KB** |
+| :---: | :---: | :---: | :---: |
+| FIR2 実行中央値 (`cc -O2` 比高速) | Speck128 + 46-handler VM ELF64 | `libc.so.6` のみの独立セルフホスト | 純粋 `.jds` 60 FPS Galaga |
+
+</div>
+
 ---
 
-## 目次
+<details>
+<summary><strong>目次</strong></summary>
 
 - [Judecca FIR とは](#judecca-fir-とは)
 - [Judecca と `IX` および `.j9` の由来](#judecca-と-ix-および-j9-の由来)
@@ -36,6 +54,8 @@
 - [実測ベンチマーク](#実測ベンチマークgcd48-18--10050回中央値)
 - [よくある質問（FAQ）](#よくある質問faq)
 - [ドキュメント & ライセンス](#ドキュメント)
+
+</details>
 
 ---
 
@@ -70,6 +90,7 @@
 
 ## FIR の意味
 
+> [!IMPORTANT]
 > 公式: **Forge-Isolated Release** / 非公式: **F\*ck Illegal Reversers**
 
 公式名称の各語は、コンパイラの具体的な保護レイヤーにそのまま対応しています。
@@ -132,21 +153,15 @@ make galaga
 
 ## コンパイラの仕組み（Rust 0% パイプライン）
 
-```text
-[5-Tier Input]   .jds / .jai / .jud / .j9 / Ghost
-       │
-       ▼  1. Personal Forge (fir_forge_self.jud)
-          隠蔽された異体字セレクタ層を検証 (Speck128-CTR + MAC64)。
-          正規シード -> 本来のコードを復号 | 別シード -> 表面のデコイを静かに実行。
-       │
-       ▼  2. 5-Tier Frontend & Core IR (fir_surface_5tier.jud -> lexer -> parser -> ir -> optimizer)
-          5種すべての構文を正規 .jud IR へ変換し最適化 (コア 619 関数)。
-       │
-       ▼  3. Direct x86-64 Codegen & Protection (codegen.jud, object.jud, fir_pe_self.jud, fir_shield_self.jud)
-          ├─ ネイティブ Linux ELF64 (.o / 実行ファイル) — LLVM 不使用
-          ├─ Linux 上から Windows PE32+ (.exe) を直接クロスコンパイル
-          ├─ FIR2 Shield (--fir): Speck128 関数単位暗号化 + 46ハンドラ VM + 2-of-2 FIRL: リース
-          └─ Stdlib (--with-stdlib): SplitMix64 シャッフル済み 24 ホストコール (f64, FS, TCP, 60 FPS SDL2/X11 GUI)
+```mermaid
+flowchart LR
+  IN["5-Tier ソース<br/>.jds / .jai / .jud / .j9 / Ghost"] --> F["1. Personal Forge<br/>fir_forge_self.jud<br/>Speck128-CTR + MAC64"]
+  F -->|"本人シード"| S["2. 5-Tier 正規化 & IR<br/>fir_surface_5tier.jud<br/>619 コア関数"]
+  F -->|"不一致シード"| D["表面デコイを実行<br/>(エラー無し)"]
+  S --> B1["Linux ELF64<br/>object.jud"]
+  S --> B2["Windows PE32+ .exe<br/>fir_pe_self.jud"]
+  S --> B3["FIR2 Shield + FIRL<br/>fir_shield_self.jud"]
+  S --> B4["Stdlib 24 Hostcalls<br/>f64 · FS · TCP · GUI"]
 ```
 
 ---

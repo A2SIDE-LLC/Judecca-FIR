@@ -6,6 +6,14 @@
   </picture>
 </p>
 
+<p align="center">
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0"><img alt="Release v1.0.0" src="https://img.shields.io/badge/release-v1.0.0-C41A28?style=flat-square" /></a>
+  <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
+  <img alt="Self-Hosted 825 fn" src="https://img.shields.io/badge/self--host-825%20fn-1E2430?style=flat-square" />
+  <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64-1E2430?style=flat-square" />
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1E2430?style=flat-square" /></a>
+</p>
+
 <p align="center"><a href="README.md">日本語</a> · <strong>English</strong> · <a href="README.ko.md">한국어</a></p>
 
 <p align="center">
@@ -21,9 +29,19 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
+
+<div align="center">
+
+| **0.67 ms** | **18.2 KB** | **1.9 MB · 0% Rust** | **0 Lines of C · 40 KB** |
+| :---: | :---: | :---: | :---: |
+| FIR2 Median Runtime (faster than `cc -O2`) | Speck128 + 46-handler VM ELF64 | `libc.so.6`-only Standalone Self-Host | Pure `.jds` 60 FPS Galaga |
+
+</div>
+
 ---
 
-## Table of Contents
+<details>
+<summary><strong>Table of Contents</strong></summary>
 
 - [What is Judecca FIR?](#what-is-judecca-fir)
 - [What does "Judecca" mean? Why `IX` and `.j9`?](#what-does-judecca-mean-why-ix-and-j9)
@@ -36,6 +54,8 @@
 - [Measured Benchmarks](#measured-benchmarks-gcd48-18--100-50-run-median)
 - [FAQ — The Questions Everyone Asks](#faq--the-questions-everyone-asks)
 - [Documentation & License](#documentation)
+
+</details>
 
 ---
 
@@ -70,6 +90,7 @@ That is why:
 
 ## What does "FIR" mean?
 
+> [!IMPORTANT]
 > Officially: **Forge-Isolated Release**. Unofficially: **F\*ck Illegal Reversers**.
 
 Every word in the official name maps directly to a concrete layer in the compiler:
@@ -132,21 +153,15 @@ Every tier normalizes losslessly to the exact same canonical `.jud` IR, and file
 
 ## How the Compiler Works (0% Rust Pipeline)
 
-```text
-[5-Tier Input]   .jds / .jai / .jud / .j9 / Ghost
-       │
-       ▼  1. Personal Forge (fir_forge_self.jud)
-          Verifies hidden Variation Selector layer (Speck128-CTR + MAC64).
-          Owner seed -> unseals real code | Wrong seed -> silently runs visible decoy.
-       │
-       ▼  2. 5-Tier Frontend & Core IR (fir_surface_5tier.jud -> lexer -> parser -> ir -> optimizer)
-          Normalizes all 5 syntaxes into canonical .jud IR and optimizes (619 core functions).
-       │
-       ▼  3. Direct x86-64 Codegen & Protection (codegen.jud, object.jud, fir_pe_self.jud, fir_shield_self.jud)
-          ├─ Native Linux ELF64 (.o / executable) — no LLVM
-          ├─ Cross-compiled Windows PE32+ (.exe) directly from Linux
-          ├─ FIR2 Shield (--fir): Speck128 per-function encryption + 46-handler VM + 2-of-2 FIRL: lease
-          └─ Stdlib (--with-stdlib): 24 SplitMix64-shuffled hostcalls (f64, FS, TCP, 60 FPS SDL2/X11 GUI)
+```mermaid
+flowchart LR
+  IN["5-Tier Source<br/>.jds / .jai / .jud / .j9 / Ghost"] --> F["1. Personal Forge<br/>fir_forge_self.jud<br/>Speck128-CTR + MAC64"]
+  F -->|"Owner Seed"| S["2. 5-Tier Frontend & IR<br/>fir_surface_5tier.jud<br/>619 Core Functions"]
+  F -->|"Other Seed"| D["Silent Decoy Execution<br/>(Zero Errors)"]
+  S --> B1["Linux ELF64<br/>object.jud"]
+  S --> B2["Windows PE32+ .exe<br/>fir_pe_self.jud"]
+  S --> B3["FIR2 Shield + FIRL<br/>fir_shield_self.jud"]
+  S --> B4["Stdlib 24 Hostcalls<br/>f64 · FS · TCP · GUI"]
 ```
 
 ---

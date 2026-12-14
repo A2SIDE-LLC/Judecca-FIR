@@ -6,6 +6,14 @@
   </picture>
 </p>
 
+<p align="center">
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0"><img alt="Release v1.0.0" src="https://img.shields.io/badge/release-v1.0.0-C41A28?style=flat-square" /></a>
+  <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
+  <img alt="Self-Hosted 825 fn" src="https://img.shields.io/badge/self--host-825%20fn-1E2430?style=flat-square" />
+  <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64-1E2430?style=flat-square" />
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1E2430?style=flat-square" /></a>
+</p>
+
 <p align="center"><a href="README.md">日本語</a> · <a href="README.en.md">English</a> · <strong>한국어</strong></p>
 
 <p align="center">
@@ -21,9 +29,19 @@
   <a href="LICENSE">MIT 라이선스</a>
 </p>
 
+
+<div align="center">
+
+| **0.67 ms** | **18.2 KB** | **1.9 MB · Rust 0%** | **C 0줄 · 40 KB** |
+| :---: | :---: | :---: | :---: |
+| FIR2 실행 중앙값 (`cc -O2`보다 빠름) | Speck128 + 46-handler VM ELF64 | `libc.so.6` 단독 셀프호스트 | 순수 `.jds` 60 FPS 갤러그 |
+
+</div>
+
 ---
 
-## 목차
+<details>
+<summary><strong>목차</strong></summary>
 
 - [Judecca FIR란 무엇인가](#judecca-fir란-무엇인가)
 - [Judecca의 의미와 `IX` 및 `.j9`의 유래](#judecca의-의미와-ix-및-j9의-유래)
@@ -36,6 +54,8 @@
 - [실측 벤치마크](#실측-벤치마크-gcd48-18--100-50회-중앙값)
 - [자주 묻는 질문 (FAQ)](#자주-묻는-질문-faq)
 - [문서 & 라이선스](#문서)
+
+</details>
 
 ---
 
@@ -70,6 +90,7 @@
 
 ## FIR의 의미
 
+> [!IMPORTANT]
 > 공식: **Forge-Isolated Release** / 비공식: **F\*ck Illegal Reversers**
 
 공식 명칭의 각 단어는 컴파일러의 구체적인 보호 계층에 그대로 대응합니다.
@@ -132,21 +153,15 @@ make galaga
 
 ## 컴파일러 동작 원리 (Rust 0% 파이프라인)
 
-```text
-[5-Tier Input]   .jds / .jai / .jud / .j9 / Ghost
-       │
-       ▼  1. Personal Forge (fir_forge_self.jud)
-          숨겨진 이체자 선택기 계층 검증 (Speck128-CTR + MAC64).
-          소유자 시드 -> 실제 코드 복호화 | 다른 시드 -> 표면 디코이를 조용히 실행.
-       │
-       ▼  2. 5-Tier Frontend & Core IR (fir_surface_5tier.jud -> lexer -> parser -> ir -> optimizer)
-          5가지 문법 모두를 정규 .jud IR로 변환 후 최적화 (핵심 619개 함수).
-       │
-       ▼  3. Direct x86-64 Codegen & Protection (codegen.jud, object.jud, fir_pe_self.jud, fir_shield_self.jud)
-          ├─ 네이티브 Linux ELF64 (.o / 실행 파일) — LLVM 미사용
-          ├─ Linux에서 Windows PE32+ (.exe) 직접 크로스 컴파일
-          ├─ FIR2 Shield (--fir): Speck128 함수별 암호화 + 46-핸들러 VM + 2-of-2 FIRL: 리스
-          └─ Stdlib (--with-stdlib): SplitMix64 셔플 24개 호스트콜 (f64, FS, TCP, 60 FPS SDL2/X11 GUI)
+```mermaid
+flowchart LR
+  IN["5-Tier 소스<br/>.jds / .jai / .jud / .j9 / Ghost"] --> F["1. Personal Forge<br/>fir_forge_self.jud<br/>Speck128-CTR + MAC64"]
+  F -->|"본인 시드"| S["2. 5-Tier 정규화 & IR<br/>fir_surface_5tier.jud<br/>619 코어 함수"]
+  F -->|"타인 시드"| D["가짜 미끼 침묵 실행<br/>(에러 없음)"]
+  S --> B1["Linux ELF64<br/>object.jud"]
+  S --> B2["Windows PE32+ .exe<br/>fir_pe_self.jud"]
+  S --> B3["FIR2 Shield + FIRL<br/>fir_shield_self.jud"]
+  S --> B4["Stdlib 24 호스트콜<br/>f64 · FS · TCP · GUI"]
 ```
 
 ---
