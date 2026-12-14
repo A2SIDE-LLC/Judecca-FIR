@@ -1,60 +1,49 @@
 # Personal Forge (`FIRF1`)
 
-**Personal Forge** makes every compiled `judecca` binary cryptographically unique to the user or team who built it — defeating copy-paste source theft and generic unpacker scripts.
+**Personal Forge** binds your sealed `.j9` source files and `--with-stdlib` hostcall layouts to a **256-bit cryptographic seed** (`64` hex characters) — with **0% Rust** required.
 
-## How It Works
+## How `FIRF1` Works in `judecca-selfhost 1.0.0`
 
-When you run `cargo build`, `build.rs` reads a 256-bit forge seed from:
-1. Environment variable `JUDECCA_FIR_FORGE_KEY` (64 hex characters)
-2. Local file `.fir_forge.key` in the repository root (gitignored)
-3. Automatic OS CSPRNG (`/dev/urandom`) if neither is provided (creating a unique ephemeral builder)
+Using **Speck128/128-CTR** + **SplitMix64** (implemented in pure JUDECCA inside `compiler-self/fir_forge_self.jud`):
+1. **Dual-Layer `.j9` Sealing (`forge-seal` / `forge-unseal`)**: Encrypts your real source inside invisible Unicode Variation Selectors (`U+FE00..U+FE0F`) authenticated by a 64-bit MAC, while leaving a valid runnable decoy on the surface.
+2. **Per-Seed Stdlib Hostcall Shuffling (`--seed`)**: Permutes the 24 stdlib hostcalls (`f64`, FS, TCP, GUI) uniquely for your seed.
+3. **Zero Runtime Overhead**: Unsealing adds ~18 µs at compile/load time and **0%** at runtime.
 
-Using **Speck128/128** + **SplitMix64**, `build.rs` bakes three builder-specific identities directly into your `judecca` binary:
-- **`FIR_FORGE_ID`** (`FIRF-XXXXXXXX`) — unique builder fingerprint
-- **`FIR_FORGE_STATE_BIAS` & `FIR_FORGE_EPOCH_BIAS`** — unique initial context for `--forge-state`
-- **`FIR_FORGE_ISA_SEED`** — mixed into `FIR2` VM opcode shuffling and `fir_stdlib` hostcall tables
-
-## Reproducible Team / CI Builders
-
-To share the exact same builder across teammates or CI servers:
+## Generating a 256-bit Team / Personal Forge Seed
 
 ```bash
-# 1. Generate a team forge key once (keep it secret!)
-./target/release/judecca forge-keygen -o .fir_forge.key
-
-# 2. Rebuild (or pass via env var in CI)
-JUDECCA_FIR_FORGE_KEY=$(cat .fir_forge.key) cargo build --release
-./target/release/judecca forge-info
+# Generate a random 256-bit (64-hex) seed and keep it private (e.g. .fir_forge.key)
+openssl rand -hex 32 > .fir_forge.key
+SEED="$(cat .fir_forge.key)"
 ```
 
-## Dual-Layer Keyed Ghost `.j9` (`forge-seal`)
-
-Seal your **real source** invisibly inside a **runnable decoy source** using **Speck128/128-CTR + Speck128 CBC-MAC64** encoded in Unicode Variation Selectors (`U+FE00..U+FE0F`, framed by `U+2060`):
+## Dual-Layer `.j9` Sealing (Silent Decoy Fallback)
 
 ```bash
-./target/release/judecca forge-seal real.jds --decoy decoy.jds -o secret.j9
+printf '%%u8;
+:main<> -> word { 77; };
+' > real.jud
+printf '%%u8;
+:main<> -> word { 13; };
+' > decoy.jud
+
+SEED_A="$(printf '%064d' 0 | tr '0' '1')"
+SEED_B="$(printf '%064d' 0 | tr '0' '2')"
+
+# Seal real.jud invisibly inside decoy.jud for SEED_A
+./judecca-selfhost forge-seal real.jud decoy.jud "$SEED_A" secret.j9
+
+# Owner seed (SEED_A) -> unseals real source (77)
+./judecca-selfhost forge-unseal secret.j9 "$SEED_A" out_a.jud
+
+# Any other seed (SEED_B) -> MAC fails silently and returns decoy (13)
+./judecca-selfhost forge-unseal secret.j9 "$SEED_B" out_b.jud
 ```
 
-| Who Runs `secret.j9` | What Happens |
-|---|---|
-| **Your Builder (matching `FIR_FORGE_SEED`)** | MAC64 authenticates -> decrypts and executes `real.jds` |
-| **Someone Else's Builder (different seed)** | MAC64 fails silently -> strips hidden layer and executes `decoy.jds` with **zero errors** |
-| **Hand-typed copy of visible text** | Variation Selectors are lost -> executes `decoy.jds` |
-| **Portable mode (`JUDECCA_PORTABLE=1`)** | Bypasses forge unsealing -> executes visible `decoy.jds` |
-
-## Forge-Keyed State Semantics (`--forge-state`)
-
-For `.jud` programs using JUDECCA's state-dependent operator (`~`), running with `--forge-state` initializes `(state, epoch)` from your builder's baked bias:
+## Rebuilding Your Standalone Compiler (Zero Rust)
 
 ```bash
-# Same exact source code: %u8; 10 5 ~ !;
-./builder-A run state.jud --forge-state   # e.g. 41
-./builder-B run state.jud --forge-state   # e.g. 204
-./builder-A run state.jud                 # standard portable mode: 15
+make selfhost
 ```
 
-## Overhead
-
-Benchmarked on `--release` (50 iterations, median):
-- Dual-layer `.j9` unsealing overhead: **`+0.018 ms` (18 µs)** once at source load
-- Compiled binary runtime overhead: **`0%`** (all personalization is baked at compile time)
+> **Legacy Stage-0 Note:** If you ever use the archived Rust stage-0 compiler on the [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) branch, it also supports `JUDECCA_FIR_FORGE_KEY` at compile time.

@@ -37,10 +37,10 @@
 **No.** Executables built with `judecca build --fir` are standalone native Linux ELF64 or Windows PE64 `.exe` binaries (~18–43 KB) with zero Rust runtime dependency.
 
 ### Why did my teammate get a different result from my `.j9` file?
-Because **Personal Forge** generates a unique 256-bit seed on every fresh `cargo build`. To share the exact same builder across a team or CI, generate one key with `judecca forge-keygen -o .fir_forge.key` and build with `JUDECCA_FIR_FORGE_KEY=... cargo build --release`.
+Because **Personal Forge (`FIRF1`)** seals `.j9` payloads to a specific 256-bit seed. To share the same unseal/build identity across a team or CI, store one 64-hex seed in `.fir_forge.key` and pass it to `./judecca-selfhost forge-seal` / `forge-unseal` (or `--seed`).
 
 ### Does Judecca FIR have any external Rust crate dependencies?
-**Zero.** Both `Cargo.toml` and `build.rs` use only the Rust standard library (`std`) and compile completely offline.
+**Zero.** On `main` (`v1.0.0`), there are **0 Rust files** and **0 external crates**. Download the 1.9 MB `judecca-selfhost` binary (`make download-seed`) and rebuild offline with `make selfhost` using only your system C linker (`cc`).
 
 ### Is Judecca FIR truly free for commercial use?
 **Yes.** Judecca FIR is licensed under the **MIT License**.
