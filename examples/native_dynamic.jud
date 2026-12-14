@@ -1,0 +1,18 @@
+%u8;
+
+:step<x:word> -> word [dynamic] {
+    x 1 +;
+};
+
+:choose<x:word> -> word [dynamic] {
+    x 10 > ?{ x 1 +; }:{ x 1 -; };
+};
+
+:state_step<x:word> -> word [dynamic] {
+    x 1 ~;
+};
+
+:io_step<x:word> -> word [dynamic] {
+    x !;
+    x;
+};

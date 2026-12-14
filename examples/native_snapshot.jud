@@ -1,0 +1,29 @@
+%u8;
+
+:shared0<x:word> -> word {
+    @{ x 3 ~ 0 0 ~ - };
+};
+
+:shared1<x:word> -> word {
+    @{ x 3 ~1 0 0 ~1 - };
+};
+
+:shared2<x:word> -> word {
+    @{ x 3 ~2 0 0 ~2 - };
+};
+
+:shared3<x:word> -> word {
+    @{ x 3 ~3 0 0 ~3 - };
+};
+
+:after<x:word> -> word {
+    @{ x 3 ~ 0 0 ~ - } 0 0 ~ +;
+};
+
+:capture_only<x:word> -> word {
+    @{ x 9 + };
+};
+
+:bad<x:word> -> word {
+    @{ x 0 / };
+};

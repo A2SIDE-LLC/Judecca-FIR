@@ -1,0 +1,25 @@
+%u8;
+
+:half<x:word> -> word {
+    x 2 /;
+};
+
+:remainder<x:word> -> word {
+    x 3 %;
+};
+
+:shift_left<x:word> -> word {
+    x 2 <<;
+};
+
+:shift_right<x:word> -> word {
+    x 2 >>;
+};
+
+:bad_div<x:word> -> word {
+    x 0 /;
+};
+
+:bad_shift<x:word> -> word {
+    x 8 <<;
+};

@@ -1,0 +1,9 @@
+%u8;
+
+:add_one<x:word> -> word {
+    x 1 +;
+};
+
+:forward<x:word> -> word {
+    x :add_one;
+};

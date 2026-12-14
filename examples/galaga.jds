@@ -1,0 +1,426 @@
+word u64;
+
+// Pure JUDECCA FIR Galaga Arcade
+// 100% pure .jds source (zero C lines) compiled through:
+//   .jds -> .jud -> Bytecode -> FIR2 Encrypted VM -> fir_stdlib (SDL2 / Headless PPM)
+
+fn bit_at(idx: word) -> word {
+    let mut b = 1;
+    let mut k = 0;
+    while k < idx max 24 {
+        b = b * 2;
+        k = k + 1;
+    }
+    b
+}
+
+fn draw_stars(frame: word) -> word {
+    let mut i = 0;
+    while i < 20 max 20 {
+        let sx = (i * 97 + 31) % 472 + 4;
+        let speed = 1 + (i % 3);
+        let sy = (i * 73 + frame * speed) % 580 + 48;
+        let twinkle = (frame + i * 7) % 18;
+        let col = if twinkle < 6 {
+            0x2A3B66
+        } else if twinkle < 13 {
+            0x7A93CC
+        } else {
+            0xE8F1FF
+        };
+        let sz = if i % 4 == 0 { 2 } else { 1 };
+        gui_rect(sx, sy, sz, sz, col);
+        i = i + 1;
+    }
+    0
+}
+
+fn draw_ship(px: word, py: word, frame: word) -> word {
+    // Wing outer red tips
+    gui_rect(px - 18, py + 6, 4, 10, 0xE63946);
+    gui_rect(px + 14, py + 6, 4, 10, 0xE63946);
+    // Main white wings
+    gui_rect(px - 14, py + 4, 28, 10, 0xF1F5F9);
+    gui_rect(px - 10, py, 20, 14, 0xF8FAFC);
+    // Nose cone
+    gui_rect(px - 4, py - 8, 8, 10, 0xFFFFFF);
+    gui_rect(px - 2, py - 13, 4, 6, 0xE63946);
+    // Cockpit glass
+    gui_rect(px - 3, py - 2, 6, 6, 0x38BDF8);
+    // Inner blue wing accents
+    gui_rect(px - 11, py + 6, 4, 5, 0x2563EB);
+    gui_rect(px + 7, py + 6, 4, 5, 0x2563EB);
+    // Engine thruster flame
+    let fl = if (frame / 3) % 2 == 0 { 8 } else { 5 };
+    gui_rect(px - 4, py + 14, 3, fl, 0xFF9F1C);
+    gui_rect(px + 1, py + 14, 3, fl, 0xFF9F1C);
+    gui_rect(px - 2, py + 14, 4, fl - 2, 0xFFE66D);
+    0
+}
+
+fn draw_alien(ax: word, ay: word, row: word, flap: word) -> word {
+    if row == 0 {
+        // Boss Galaga (green & gold)
+        gui_rect(ax - 10, ay - 6, 20, 4, 0xFACC15);
+        gui_rect(ax - 14, ay - 2, 28, 10, 0x22C55E);
+        gui_rect(ax - 8, ay - 8, 4, 4, 0xFACC15);
+        gui_rect(ax + 4, ay - 8, 4, 4, 0xFACC15);
+        gui_rect(ax - 7, ay, 4, 4, 0x0F172A);
+        gui_rect(ax + 3, ay, 4, 4, 0x0F172A);
+        if flap == 0 {
+            gui_rect(ax - 16, ay + 6, 6, 6, 0x16A34A);
+            gui_rect(ax + 10, ay + 6, 6, 6, 0x16A34A);
+        } else {
+            gui_rect(ax - 18, ay + 2, 6, 6, 0x4ADE80);
+            gui_rect(ax + 12, ay + 2, 6, 6, 0x4ADE80);
+        }
+    } else if row == 1 {
+        // Butterfly (crimson & white)
+        gui_rect(ax - 12, ay - 4, 24, 10, 0xEF4444);
+        gui_rect(ax - 6, ay - 6, 12, 14, 0xFCA5A5);
+        gui_rect(ax - 4, ay - 2, 3, 3, 0x0F172A);
+        gui_rect(ax + 1, ay - 2, 3, 3, 0x0F172A);
+        if flap == 0 {
+            gui_rect(ax - 16, ay - 2, 5, 8, 0xDC2626);
+            gui_rect(ax + 11, ay - 2, 5, 8, 0xDC2626);
+        } else {
+            gui_rect(ax - 16, ay + 3, 5, 8, 0xF87171);
+            gui_rect(ax + 11, ay + 3, 5, 8, 0xF87171);
+        }
+    } else {
+        // Bee (cyan & amber)
+        gui_rect(ax - 10, ay - 4, 20, 10, 0x38BDF8);
+        gui_rect(ax - 8, ay, 16, 4, 0xF59E0B);
+        gui_rect(ax - 5, ay - 2, 3, 3, 0x0F172A);
+        gui_rect(ax + 2, ay - 2, 3, 3, 0x0F172A);
+        if flap == 0 {
+            gui_rect(ax - 14, ay - 6, 5, 6, 0x7DD3FC);
+            gui_rect(ax + 9, ay - 6, 5, 6, 0x7DD3FC);
+        } else {
+            gui_rect(ax - 14, ay + 2, 5, 6, 0x0284C7);
+            gui_rect(ax + 9, ay + 2, 5, 6, 0x0284C7);
+        }
+    }
+    0
+}
+
+fn draw_explosion(ex: word, ey: word, timer: word) -> word {
+    if timer > 0 {
+        let r = (14 - timer) * 2 + 4;
+        gui_rect(ex - r, ey - 2, r * 2, 4, 0xF97316);
+        gui_rect(ex - 2, ey - r, 4, r * 2, 0xF97316);
+        gui_rect(ex - r / 2, ey - r / 2, r, r, 0xFDE047);
+        gui_rect(ex - 4, ey - 4, 8, 8, 0xFFFFFF);
+    }
+    0
+}
+
+fn draw_hud(score: word, wave: word, lives: word) -> word {
+    gui_rect(0, 0, 480, 40, 0x0B1124);
+    gui_rect(0, 40, 480, 2, 0x1E3A5F);
+    // Score (gold)
+    gui_num(18, 12, score, 0xFDE047);
+    // Wave (cyan)
+    gui_num(230, 12, wave, 0x38BDF8);
+    // Mini life ship icons (top-right)
+    let mut i = 0;
+    while i < lives max 5 {
+        let lx = 446 - i * 24;
+        gui_rect(lx - 6, 18, 12, 6, 0xF8FAFC);
+        gui_rect(lx - 2, 12, 4, 7, 0xE63946);
+        gui_rect(lx - 8, 20, 3, 5, 0xE63946);
+        gui_rect(lx + 5, 20, 3, 5, 0xE63946);
+        i = i + 1;
+    }
+    0
+}
+
+fn main() -> word {
+    gui_open(480, 640);
+
+    let headless = gui_key(254);
+
+    let mut px = 240;
+    let py = 576;
+    let mut score = 0;
+    let mut wave = 1;
+    let mut lives = 3;
+
+    // 3 rows x 6 cols = 18 aliens bitmask (2^18 - 1 = 262143)
+    let mut alive = 262143;
+    let mut form_x = 68;
+    let mut form_y = 86;
+    let mut form_dir = 1;
+
+    // 3 player laser slots (active: 0/1, x, y)
+    let mut b0_on = 0;
+    let mut b0_x = 0;
+    let mut b0_y = 0;
+    let mut b1_on = 0;
+    let mut b1_x = 0;
+    let mut b1_y = 0;
+    let mut b2_on = 0;
+    let mut b2_x = 0;
+    let mut b2_y = 0;
+    let mut fire_cd = 0;
+
+    // 2 enemy plasma bolts
+    let mut e0_on = 0;
+    let mut e0_x = 0;
+    let mut e0_y = 0;
+    let mut e1_on = 0;
+    let mut e1_x = 0;
+    let mut e1_y = 0;
+
+    // Explosion effect
+    let mut exp_x = 0;
+    let mut exp_y = 0;
+    let mut exp_t = 0;
+
+    let mut frame = 0;
+    let mut running = 1;
+    let mut tmp = 0;
+
+    while running == 1 max 216000 {
+        // Quit checks (Q=20, ESC=41, Window Close=255)
+        if gui_key(20) == 1 || gui_key(41) == 1 || gui_key(255) == 1 {
+            running = 0;
+        }
+
+        // Restart check (R=21)
+        if gui_key(21) == 1 {
+            px = 240;
+            score = 0;
+            wave = 1;
+            lives = 3;
+            alive = 262143;
+            form_x = 68;
+            form_y = 86;
+            form_dir = 1;
+            b0_on = 0;
+            b1_on = 0;
+            b2_on = 0;
+            e0_on = 0;
+            e1_on = 0;
+            exp_t = 0;
+        }
+
+        // Player movement & firing (interactive vs headless autopilot)
+        let mut want_fire = 0;
+        if headless == 1 {
+            // Smooth autopilot sweep + periodic firing for 90-frame demo capture
+            let phase = (frame / 28) % 2;
+            if phase == 0 {
+                if px < 390 { px = px + 4; }
+            } else {
+                if px > 90 { px = px - 4; }
+            }
+            if frame % 10 == 0 {
+                want_fire = 1;
+            }
+            if frame >= 90 {
+                running = 0;
+            }
+        } else {
+            if gui_key(80) == 1 && px > 28 {
+                px = px - 5;
+            }
+            if gui_key(79) == 1 && px < 452 {
+                px = px + 5;
+            }
+            if gui_key(44) == 1 {
+                want_fire = 1;
+            }
+        }
+
+        if fire_cd > 0 {
+            fire_cd = fire_cd - 1;
+        }
+        if want_fire == 1 && fire_cd == 0 {
+            if b0_on == 0 {
+                b0_on = 1;
+                b0_x = px;
+                b0_y = py - 16;
+                fire_cd = 9;
+            } else if b1_on == 0 {
+                b1_on = 1;
+                b1_x = px;
+                b1_y = py - 16;
+                fire_cd = 9;
+            } else if b2_on == 0 {
+                b2_on = 1;
+                b2_x = px;
+                b2_y = py - 16;
+                fire_cd = 9;
+            }
+        }
+
+        // Update player lasers
+        if b0_on == 1 {
+            if b0_y > 48 { b0_y = b0_y - 10; } else { b0_on = 0; }
+        }
+        if b1_on == 1 {
+            if b1_y > 48 { b1_y = b1_y - 10; } else { b1_on = 0; }
+        }
+        if b2_on == 1 {
+            if b2_y > 48 { b2_y = b2_y - 10; } else { b2_on = 0; }
+        }
+
+        // Move alien formation
+        if frame % 2 == 0 {
+            if form_dir == 1 {
+                form_x = form_x + 2;
+                if form_x >= 122 {
+                    form_dir = 0;
+                    if form_y < 240 { form_y = form_y + 8; }
+                }
+            } else {
+                if form_x > 34 {
+                    form_x = form_x - 2;
+                } else {
+                    form_dir = 1;
+                    if form_y < 240 { form_y = form_y + 8; }
+                }
+            }
+        }
+
+        // Spawn enemy plasma bolts periodically
+        if frame % 32 == 14 && e0_on == 0 {
+            let col0 = (frame / 17) % 6;
+            e0_on = 1;
+            e0_x = form_x + col0 * 64;
+            e0_y = form_y + 112;
+        }
+        if frame % 45 == 29 && e1_on == 0 {
+            let col1 = (frame / 11 + 3) % 6;
+            e1_on = 1;
+            e1_x = form_x + col1 * 64;
+            e1_y = form_y + 62;
+        }
+        if e0_on == 1 {
+            e0_y = e0_y + 5;
+            if e0_y > 630 { e0_on = 0; }
+        }
+        if e1_on == 1 {
+            e1_y = e1_y + 5;
+            if e1_y > 630 { e1_on = 0; }
+        }
+
+        // Check enemy bolt hits on player (non-headless)
+        if headless == 0 {
+            if e0_on == 1 && e0_x + 14 >= px && e0_x <= px + 14 && e0_y + 12 >= py && e0_y <= py + 14 {
+                e0_on = 0;
+                exp_x = px;
+                exp_y = py;
+                exp_t = 12;
+                if lives > 1 { lives = lives - 1; } else { lives = 3; score = 0; alive = 262143; form_y = 86; }
+            }
+            if e1_on == 1 && e1_x + 14 >= px && e1_x <= px + 14 && e1_y + 12 >= py && e1_y <= py + 14 {
+                e1_on = 0;
+                exp_x = px;
+                exp_y = py;
+                exp_t = 12;
+                if lives > 1 { lives = lives - 1; } else { lives = 3; score = 0; alive = 262143; form_y = 86; }
+            }
+        }
+
+        // Render frame
+        gui_clear(0x050814);
+        tmp = draw_stars(frame);
+
+        // Collision checks + alien rendering
+        let flap = (frame / 12) % 2;
+        let mut idx = 0;
+        while idx < 18 max 18 {
+            let bit = bit_at(idx);
+            if (alive & bit) != 0 {
+                let row = idx / 6;
+                let col = idx % 6;
+                let ax = form_x + col * 64;
+                let ay = form_y + row * 50;
+                let mut hit = 0;
+
+                if b0_on == 1 && b0_x + 16 >= ax && b0_x <= ax + 16 && b0_y + 14 >= ay && b0_y <= ay + 14 {
+                    b0_on = 0;
+                    hit = 1;
+                }
+                if hit == 0 && b1_on == 1 && b1_x + 16 >= ax && b1_x <= ax + 16 && b1_y + 14 >= ay && b1_y <= ay + 14 {
+                    b1_on = 0;
+                    hit = 1;
+                }
+                if hit == 0 && b2_on == 1 && b2_x + 16 >= ax && b2_x <= ax + 16 && b2_y + 14 >= ay && b2_y <= ay + 14 {
+                    b2_on = 0;
+                    hit = 1;
+                }
+
+                if hit == 1 {
+                    alive = alive ^ bit;
+                    exp_x = ax;
+                    exp_y = ay;
+                    exp_t = 12;
+                    if row == 0 {
+                        score = score + 150;
+                    } else if row == 1 {
+                        score = score + 100;
+                    } else {
+                        score = score + 50;
+                    }
+                } else {
+                    tmp = draw_alien(ax, ay, row, flap);
+                }
+            }
+            idx = idx + 1;
+        }
+
+        // Next wave if formation cleared
+        if alive == 0 {
+            wave = wave + 1;
+            alive = 262143;
+            form_x = 68;
+            form_y = 86;
+            form_dir = 1;
+        }
+
+        // Render player lasers
+        if b0_on == 1 {
+            gui_rect(b0_x - 2, b0_y - 10, 4, 14, 0x00F5D4);
+            gui_rect(b0_x - 1, b0_y - 12, 2, 6, 0xFFFFFF);
+        }
+        if b1_on == 1 {
+            gui_rect(b1_x - 2, b1_y - 10, 4, 14, 0x00F5D4);
+            gui_rect(b1_x - 1, b1_y - 12, 2, 6, 0xFFFFFF);
+        }
+        if b2_on == 1 {
+            gui_rect(b2_x - 2, b2_y - 10, 4, 14, 0x00F5D4);
+            gui_rect(b2_x - 1, b2_y - 12, 2, 6, 0xFFFFFF);
+        }
+
+        // Render enemy plasma bolts
+        if e0_on == 1 {
+            gui_rect(e0_x - 2, e0_y - 6, 4, 12, 0xFF4D6D);
+            gui_rect(e0_x - 1, e0_y - 4, 2, 8, 0xFFE5EC);
+        }
+        if e1_on == 1 {
+            gui_rect(e1_x - 2, e1_y - 6, 4, 12, 0xFF4D6D);
+            gui_rect(e1_x - 1, e1_y - 4, 2, 8, 0xFFE5EC);
+        }
+
+        // Render explosion & player fighter & HUD
+        if exp_t > 0 {
+            tmp = draw_explosion(exp_x, exp_y, exp_t);
+            exp_t = exp_t - 1;
+        }
+        tmp = draw_ship(px, py, frame);
+        tmp = draw_hud(score, wave, lives);
+
+        let quit_req = gui_present();
+        if quit_req == 1 {
+            running = 0;
+        }
+        gui_sleep(16);
+        frame = frame + 1;
+    }
+
+    gui_close();
+    score + tmp
+}

@@ -1,0 +1,25 @@
+%u8;
+
+:twice0<x:word> -> word {
+    [first::x 3 ~];
+    0 0 ~;
+};
+
+:twice1<x:word> -> word {
+    [first::x 3 ~1];
+    0 0 ~1;
+};
+
+:twice2<x:word> -> word {
+    [first::x 3 ~2];
+    0 0 ~2;
+};
+
+:twice3<x:word> -> word {
+    [first::x 3 ~3];
+    0 0 ~3;
+};
+
+:six<a:word b:word c:word d:word e:word f:word> -> word {
+    a b ~;
+};

@@ -1,0 +1,35 @@
+%u8;
+
+:step16<x:u16> -> u16 [dynamic] {
+    x 1 :u16_from_word :u16_add;
+};
+
+:step64<x:u64> -> u64 [dynamic] {
+    x 1 :u64_from_word :u64_add;
+};
+
+:state16<x:u16> -> u16 [dynamic] {
+    x :u16_to_word 1 ~ :u16_from_word;
+};
+
+:snapshot16<x:u16> -> u16 [dynamic] {
+    @{ x :u16_to_word 1 ~ :u16_from_word };
+};
+
+:variant16<x:u16> -> u16 [dynamic] {
+    x :u16_to_word 1 ~3 :u16_from_word;
+};
+
+:threshold32<x:u32> -> bool [dynamic] {
+    x 255 :u32_from_word :u32_gt;
+};
+
+:io16<x:u16> -> u16 [dynamic] {
+    x :u16_to_word !;
+    x;
+};
+
+:io_step<x:word> -> word [dynamic] {
+    x !;
+    x;
+};

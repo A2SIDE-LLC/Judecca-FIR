@@ -1,0 +1,1294 @@
+%u8;
+import bytecode;
+import codegen;
+import dynamic;
+import optimizer;
+import parser;
+import ir;
+import object;
+
+// Bounded self-host compiler facade. The imported JUDECCA modules perform
+// source-span parsing, typed linear lowering, arity validation, name linking,
+// and JBC0 emission; this entry point is the first single compiler surface.
+:compile_wide_source_table<source:bytes call:bytes first:word second:word> -> bytes {
+    source call first second
+        :emit_main_from_source_span_wide_named_functions;
+};
+
+// Compile a bounded typed one-parameter source unit through the same facade.
+// The imported bytecode module owns candidate ordering and fail-closed rejection.
+:compile_typed_function<source:bytes argument:word> -> bytes {
+    source argument :emit_main_from_typed_parameter_function_source;
+};
+
+// Run the bounded verified flat-IR optimizer through the compiler facade.
+:compile_typed_ir_sequence<sequence:array> -> array {
+    sequence :optimize_flat_sequence;
+};
+
+// Expose the bounded parser contract and source-to-typed-IR lowering slices
+// through one compiler entry without widening their accepted grammar.
+:check_typed_function_contract<source:bytes> -> array {
+    source :parse_function_definition;
+};
+
+:lower_typed_function_ir<source:bytes> -> array {
+    source :lower_linear_function_source;
+};
+
+// Compile a closed word-returning source unit through typed IR, the bounded
+// optimizer, and the generic JBC0 main writer. Invalid optimized shapes fall
+// back to the verified unoptimized IR, never to a different meaning.
+:compile_optimized_closed_function<source:bytes> -> bytes {
+    [raw::source :lower_linear_function_source];
+    [optimized::raw :optimize_flat_sequence];
+    [optimized_ready::optimized :array_len 3 >= ?{
+        optimized 0 :array_get 1 =;
+    }:{
+        false;
+    }];
+    [ready::optimized_ready ?{ optimized; }:{ raw; }];
+    [result::ready :emit_main_from_linear_ir];
+    raw :array_free;
+    optimized :array_free;
+    result;
+};
+
+// Build a bounded typed IR candidate from runtime rule data. This is kept
+// separate from source compilation so candidate construction remains an
+// explicit, inspectable step before validation/activation.
+:compile_dynamic_rule_candidate<rule:word constant:word> -> array {
+    rule constant :dynamic_rule_candidate;
+};
+
+// Build the bounded bool->bool dynamic candidate variant.
+:compile_dynamic_bool_rule_candidate<rule:word> -> array {
+    rule :dynamic_bool_rule_candidate;
+};
+
+// Lower an already-built candidate through the checked JBC0 function writer.
+:compile_dynamic_candidate_artifact<source:bytes candidate:array argument:word> -> bytes {
+    source candidate argument :emit_main_from_dynamic_ir_candidate;
+};
+
+
+// Expose the checked self-host machine-code slice through the compiler facade
+// so callers do not need to know the codegen module's internal entry points.
+:compile_word_binary<opcode:word> -> bytes {
+    opcode :emit_word_binary;
+};
+
+:compile_word_ir<instruction:record> -> bytes {
+    instruction :emit_word_ir;
+};
+
+// Carry a verified typed word IR record through codegen and the named ELF
+// object writer. An invalid IR record produces no object at all instead of
+// turning an empty code buffer into a publishable ELF container.
+:compile_word_ir_symbol_object<instruction:record> -> bytes {
+    [code::instruction :emit_word_ir];
+    [valid::code :bytes_len 0 >];
+    [code_len::code :bytes_len_u16];
+    [wide::128 :u16_from_word code_len :u16_lt];
+    valid ?{
+        wide ?{
+            code :emit_elf64_text_symbol_object_wide;
+        }:{
+            code :emit_elf64_text_symbol_object;
+        };
+    }:{
+        0 :bytes_new;
+    };
+    code :bytes_free;
+};
+
+
+
+
+
+// Lower the exact two-parameter leaf shape shared by the bounded source-to
+// native facades. The first two IR records must be Load(0) and Load(1), and
+// the third must be either a pure word binary or a state operation. The
+// returned array is [opcode,result,lhs,rhs,context_in,context_out,effect,origin]
+// so the compiler facade can rebuild the typed IR record at its module boundary.
+:lower_word_two_parameter_leaf_ir<source:bytes> -> array {
+    [header::source :parse_function_header];
+    [tokens::source :lex_token_stream];
+    [sequence::source :lower_linear_function_source];
+    [header_valid::header 0 :array_get 1 =];
+    [token_valid::tokens 0 :array_get 1 =];
+    [whole_source::header 7 :array_get tokens 1 :array_get =];
+    [signature_valid::header 3 :array_get 2 =
+        header 4 :array_get 1 = :and
+        header 8 :array_get 0 = :and
+        header 9 :array_get 0 = :and];
+    [sequence_valid::sequence :verify_ir_sequence];
+    [exact_count::sequence_valid sequence 1 :array_get 3 = :and];
+    [first_base::exact_count ?{ 3; }:{ 0; }];
+    [second_base::exact_count ?{ 11; }:{ 0; }];
+    [operation_base::exact_count ?{ 19; }:{ 0; }];
+
+    [first_opcode::exact_count ?{ sequence first_base :array_get; }:{ 255; }];
+    [first_result::exact_count ?{
+        sequence first_base 1 + :array_get;
+    }:{ 255; }];
+    [first_lhs::exact_count ?{
+        sequence first_base 2 + :array_get;
+    }:{ 255; }];
+    [first_rhs::exact_count ?{
+        sequence first_base 3 + :array_get;
+    }:{ 255; }];
+    [first_context_in::exact_count ?{
+        sequence first_base 4 + :array_get;
+    }:{ 255; }];
+    [first_context_out::exact_count ?{
+        sequence first_base 5 + :array_get;
+    }:{ 255; }];
+    [first_effect::exact_count ?{
+        sequence first_base 6 + :array_get;
+    }:{ 255; }];
+
+    [second_opcode::exact_count ?{
+        sequence second_base :array_get;
+    }:{ 255; }];
+    [second_result::exact_count ?{
+        sequence second_base 1 + :array_get;
+    }:{ 255; }];
+    [second_lhs::exact_count ?{
+        sequence second_base 2 + :array_get;
+    }:{ 255; }];
+    [second_rhs::exact_count ?{
+        sequence second_base 3 + :array_get;
+    }:{ 255; }];
+    [second_context_in::exact_count ?{
+        sequence second_base 4 + :array_get;
+    }:{ 255; }];
+    [second_context_out::exact_count ?{
+        sequence second_base 5 + :array_get;
+    }:{ 255; }];
+    [second_effect::exact_count ?{
+        sequence second_base 6 + :array_get;
+    }:{ 255; }];
+
+    [opcode::exact_count ?{ sequence operation_base :array_get; }:{ 255; }];
+    [result::exact_count ?{
+        sequence operation_base 1 + :array_get;
+    }:{ 0; }];
+    [lhs::exact_count ?{
+        sequence operation_base 2 + :array_get;
+    }:{ 255; }];
+    [rhs::exact_count ?{
+        sequence operation_base 3 + :array_get;
+    }:{ 255; }];
+    [context_in::exact_count ?{
+        sequence operation_base 4 + :array_get;
+    }:{ 255; }];
+    [context_out::exact_count ?{
+        sequence operation_base 5 + :array_get;
+    }:{ 255; }];
+    [effect::exact_count ?{
+        sequence operation_base 6 + :array_get;
+    }:{ 0; }];
+    [origin::exact_count ?{
+        sequence operation_base 7 + :array_get;
+    }:{ 0; }];
+
+    [first_shape::first_opcode 5 = first_result 0 = :and
+        first_lhs 0 = :and first_rhs 0 = :and
+        first_context_in 0 = :and first_context_out 0 = :and
+        first_effect 0 = :and];
+    [second_shape::second_opcode 5 = second_result 1 = :and
+        second_lhs 1 = :and second_rhs 0 = :and
+        second_context_in 0 = :and second_context_out 0 = :and
+        second_effect 0 = :and];
+
+    // The compact IR does not retain parameter provenance in its value id.
+    // Confirm both parameter identifiers occur in the original body before
+    // treating ids 0 and 1 as the native ABI registers.
+    [body_open::header 5 :array_get];
+    [body_close::header 6 :array_get];
+    [cursor::body_open 1 +];
+    [used_first::false];
+    [used_second::false];
+    63 #{
+        cursor body_close < ?{
+            tokens cursor 2 :token_is_kind ?{
+                [parameter_index::source tokens cursor header
+                    :linear_parameter_index];
+                parameter_index 0 = ?{
+                    true -> used_first;
+                }:{
+                    parameter_index 1 = ?{
+                        true -> used_second;
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+            }:{
+                0 0 + :drop;
+            };
+            cursor 1 + -> cursor;
+        }:{
+            0 0 + :drop;
+        };
+    };
+
+    [state_opcode::opcode 2 = opcode 13 = :or];
+    [binary_opcode::opcode 3 = opcode 14 = :or opcode 15 = :or];
+    [state_variant::opcode 2 = ?{ 0; }:{ result; }];
+    [state_shape::state_opcode ?{
+        context_in 0 = context_out 1 = :and
+        effect 3 = :and state_variant 3 <= :and;
+    }:{
+        false;
+    }];
+    [binary_shape::binary_opcode ?{
+        context_in context_out = effect 0 = :and;
+    }:{
+        false;
+    }];
+    [operation_shape::state_opcode ?{ state_shape; }:{ binary_shape; }];
+    [accepted::header_valid token_valid :and whole_source :and
+        signature_valid :and sequence_valid :and exact_count :and
+        first_shape :and second_shape :and operation_shape :and
+        used_first :and used_second :and];
+    [output::accepted ?{
+        [result_array::8 :array_new];
+        result_array 0 opcode :array_set;
+        result_array 1 result :array_set;
+        result_array 2 lhs :array_set;
+        result_array 3 rhs :array_set;
+        result_array 4 context_in :array_set;
+        result_array 5 context_out :array_set;
+        result_array 6 effect :array_set;
+        result_array 7 origin :array_set;
+        result_array;
+    }:{
+        0 :array_new;
+    }];
+    sequence :array_free;
+    tokens :array_free;
+    header :array_free;
+    output;
+};
+
+// Rebuild and verify a typed IR record at the compiler facade boundary, then
+// select the requested operation class: mode 0 is state, mode 1 is binary.
+:compile_word_leaf_fields_symbol_object<fields:array mode:word> -> bytes {
+    [shape::fields :array_len 8 =];
+    [instruction::shape ?{
+        fields 0 :array_get fields 1 :array_get fields 2 :array_get
+        fields 3 :array_get fields 4 :array_get fields 5 :array_get
+        fields 6 :array_get fields 7 :array_get :IRInstr_make;
+    }:{
+        0 0 0 0 0 0 8 0 :IRInstr_make;
+    }];
+    [opcode::instruction :IRInstr_opcode];
+    [state::opcode 2 = opcode 13 = :or];
+    [binary::opcode 3 = opcode 14 = :or opcode 15 = :or];
+    [class_valid::mode 0 = ?{ state; }:{
+        mode 1 = ?{ binary; }:{ false; };
+    }];
+    [valid::shape class_valid :and
+        instruction :verify_ir_instruction :and];
+    [output::valid ?{
+        instruction :compile_word_ir_symbol_object;
+    }:{
+        0 :bytes_new;
+    }];
+    fields :array_free;
+    output;
+};
+
+// Compile the narrow source-to-native state slice. The source contract is
+// exactly the state branch of lower_word_two_parameter_leaf_ir.
+:compile_word_state_source_symbol_object<source:bytes> -> bytes {
+    [fields::source :lower_word_two_parameter_leaf_ir];
+    [output::fields 0 :compile_word_leaf_fields_symbol_object];
+    output;
+};
+
+// Compile the pure two-parameter word binary branch through the same typed IR
+// and ELF object boundary. The codegen currently supports +, -, and * only.
+:compile_word_binary_source_symbol_object<source:bytes> -> bytes {
+    [fields::source :lower_word_two_parameter_leaf_ir];
+    [output::fields 1 :compile_word_leaf_fields_symbol_object];
+    output;
+};
+
+:compile_word_binary_object<opcode:word> -> bytes {
+    opcode :emit_elf64_word_binary_object;
+};
+
+:compile_word_binary_symbol_object<opcode:word> -> bytes {
+    opcode :emit_elf64_word_binary_symbol_object;
+};
+
+:compile_external_call_object<> -> bytes {
+    :emit_elf64_external_call_fixture_object;
+};
+
+:compile_external_call_object_from_code<code:bytes> -> bytes {
+    code :emit_elf64_text_relocation_object;
+};
+
+:compile_external_call_codegen_object<> -> bytes {
+    :emit_external_call_stub :emit_elf64_text_relocation_object;
+};
+
+// General source-to-native slice: one straight-line function with up to six
+// word/bool parameters and a word/bool result is lowered through typed IR and
+// the whole-sequence code generator (not a fixed byte table) into an ELF
+// object with a global `main` symbol. Constants, parameter loads,
+// + - * / %, the six comparisons, :not/:and/:or, and dup/swap/drop are
+// supported; state operations, calls, dynamic functions, trailing
+:prog_copy_code_chunk<out:bytes code:bytes index:u16 out_len:u16> -> u16 {
+    [cur::index];
+    255 #{
+        cur out_len :u16_lt ?{
+            out cur code cur :bytes_get_u16 :bytes_set_u16;
+            cur 1 :u16_from_word :u16_add -> cur;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    cur;
+};
+
+// Wide native program compiler:
+//   max_fns = 1  -> single-function entry point (emitted at offset 0, no calls)
+//   max_fns = 32 -> multi-function linker (1..32 functions, 0..12 params each,
+//                   source up to 16,320B, IR up to 512 records, .text up to 16,320B)
+:compile_wide_program_native_core<source:bytes max_fns:word ext_relocs:bytes> -> bytes {
+    [tokens::source :lex_token_stream_wide];
+    [table::source tokens max_fns :wide_parse_program_table];
+    [table_ok::table 0 :bytes_get 1 =];
+    [fn_count::table_ok ?{ table 1 :bytes_get; }:{ 0; }];
+    [valid::table_ok fn_count 1 >= :and fn_count max_fns <= :and];
+
+    // Entry function (last function) must have non-void return type (word/bool/u16/u32/u64/handle).
+    valid ?{
+        [ebase::fn_count 1 - :wtab_slot_base];
+        [eret::table ebase 88 :u16_from_word :u16_add :bytes_get_u16];
+        [is_main::table ebase :bytes_get_u16 6 =
+            table ebase 1 :u16_from_word :u16_add :bytes_get_u16 95 = :and
+            table ebase 2 :u16_from_word :u16_add :bytes_get_u16 95 = :and];
+        eret 0 != is_main :or -> valid;
+    }:{
+        0 0 + :drop;
+    };
+
+    [capacity::255 :u16_from_word 128 :u16_from_word :u16_mul];
+    [code::capacity :bytes_new_u16];
+    [at::0 :u16_from_word];
+    [use_entry_jmp::max_fns 1 >];
+    use_entry_jmp ?{
+        code at 233 0 0 0 0 :cg_put5 -> at;
+    }:{
+        0 0 + :drop;
+    };
+
+    [fn_offs::64 :bytes_new];
+    [patch_cap::2 :u16_from_word 255 :u16_from_word 3 :u16_from_word :u16_mul :u16_add];
+    [call_patches::patch_cap :bytes_new_u16];
+    [callee_limit::use_entry_jmp ?{ fn_count; }:{ 0; }];
+
+    [idx::0];
+    32 #{
+        valid idx fn_count < :and ?{
+            fn_offs idx :u16_from_word 2 :u16_from_word :u16_mul at :wbuf_set_u16;
+            [base::idx :wtab_slot_base];
+            [pcount::table base 81 :u16_from_word :u16_add :bytes_get_u16];
+            [ir::source tokens table idx :wide_lower_function];
+            [next_at::code at ir pcount callee_limit call_patches ext_relocs :emit_wide_function_into];
+            next_at 0 :u16_from_word :u16_gt ?{
+                next_at -> at;
+            }:{
+                false -> valid;
+            };
+            ir :bytes_free;
+        }:{
+            0 0 + :drop;
+        };
+        idx 1 + -> idx;
+    };
+
+    // Re-check entry function return type after inference (omitted '->' may infer void).
+    valid ?{
+        [ebase2::fn_count 1 - :wtab_slot_base];
+        [eret2::table ebase2 88 :u16_from_word :u16_add :bytes_get_u16];
+        [is_main2::table ebase2 :bytes_get_u16 6 =
+            table ebase2 1 :u16_from_word :u16_add :bytes_get_u16 95 = :and
+            table ebase2 2 :u16_from_word :u16_add :bytes_get_u16 95 = :and];
+        eret2 0 != is_main2 :or -> valid;
+    }:{
+        0 0 + :drop;
+    };
+
+    // Patch entry jump and all recorded call sites.
+    valid use_entry_jmp :and ?{
+        [entry_slot::fn_count 1 -];
+        [entry_off::fn_offs entry_slot :u16_from_word 2 :u16_from_word :u16_mul :wbuf_get_u16];
+        code 1 :u16_from_word entry_off :cg_patch_rel32_signed;
+        [cc::call_patches 0 :bytes_get];
+        [ci::0];
+        255 #{
+            ci cc < ?{
+                [poff::2 :u16_from_word ci :u16_from_word 3 :u16_from_word :u16_mul :u16_add];
+                [psite::call_patches poff :wbuf_get_u16];
+                [tgt::call_patches poff 2 :u16_from_word :u16_add :bytes_get_u16];
+                [toff::fn_offs tgt :u16_from_word 2 :u16_from_word :u16_mul :wbuf_get_u16];
+                code psite toff :cg_patch_rel32_signed;
+            }:{
+                0 0 + :drop;
+            };
+            ci 1 + -> ci;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    [out_len::valid ?{ at; }:{ 0 :u16_from_word; }];
+    [out::out_len :bytes_new_u16];
+    [copy::0 :u16_from_word];
+    64 #{
+        copy out_len :u16_lt ?{
+            out code copy out_len :prog_copy_code_chunk -> copy;
+        }:{
+            0 0 + :drop;
+        };
+    };
+
+    tokens :bytes_free;
+    table :bytes_free;
+    fn_offs :bytes_free;
+    call_patches :bytes_free;
+    code :bytes_free;
+    out;
+};
+
+:compile_wide_program_object_core<source:bytes max_fns:word> -> bytes {
+    [rcap::2 :u16_from_word 255 :u16_from_word 6 :u16_from_word :u16_mul :u16_add];
+    [ext_relocs::rcap :bytes_new_u16];
+    [code::source max_fns ext_relocs :compile_wide_program_native_core];
+    [rcnt::ext_relocs 0 :u16_from_word :wbuf_get_u16];
+    [output::rcnt 0 :u16_from_word :u16_gt ?{
+        code ext_relocs :emit_elf64_text_symbol_object_with_relocs;
+    }:{
+        code :emit_elf64_text_symbol_object_sized;
+    }];
+    code :bytes_free;
+    ext_relocs :bytes_free;
+    output;
+};
+
+// Separate compilation unit -> ELF64 ET_REL object.
+// Supports extern function declarations (`:foo<a:word> -> word;`) alongside
+// defined functions (`:bar<x:word> -> word { ... };`).
+// Defined functions are exported as `judecca_fn_<name>`; calls to extern
+// functions become R_X86_64_PLT32 relocations against UND `judecca_fn_<name>`.
+:compile_unit_symbol_object<source:bytes> -> bytes {
+    [tokens::source :lex_token_stream_wide];
+    [table::source tokens 48 :wide_parse_unit_table];
+    [table_ok::table 0 :bytes_get 1 =];
+    [fn_count::table_ok ?{ table 1 :bytes_get; }:{ 0; }];
+    [valid::table_ok fn_count 1 >= :and fn_count 48 <= :and];
+
+    [capacity::255 :u16_from_word 128 :u16_from_word :u16_mul];
+    [code::capacity :bytes_new_u16];
+    [at::0 :u16_from_word];
+    [fn_offs::96 :bytes_new];
+    [fn_sizes::96 :bytes_new];
+    [patch_cap::2 :u16_from_word 255 :u16_from_word 3 :u16_from_word :u16_mul :u16_add];
+    [call_patches::patch_cap :bytes_new_u16];
+    [rcap::2 :u16_from_word 255 :u16_from_word 6 :u16_from_word :u16_mul :u16_add];
+    [ext_relocs::rcap :bytes_new_u16];
+
+    [def_count::0];
+    [idx::0];
+    48 #{
+        valid idx fn_count < :and ?{
+            [base::idx :wtab_slot_base];
+            [bstart::table base 90 :u16_from_word :u16_add :wbuf_get_u16];
+            bstart 0 :u16_from_word :u16_gt ?{
+                fn_offs idx :u16_from_word 2 :u16_from_word :u16_mul at :wbuf_set_u16;
+                [pcount::table base 81 :u16_from_word :u16_add :bytes_get_u16];
+                [ir::source tokens table idx :wide_lower_function];
+                [next_at::code at ir pcount fn_count call_patches ext_relocs :emit_wide_function_into];
+                next_at at :u16_gt ?{
+                    fn_sizes idx :u16_from_word 2 :u16_from_word :u16_mul next_at at :u16_sub :wbuf_set_u16;
+                    next_at -> at;
+                    def_count 1 + -> def_count;
+                }:{
+                    false -> valid;
+                };
+                ir :bytes_free;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        idx 1 + -> idx;
+    };
+    valid def_count 1 >= :and -> valid;
+
+    // Resolve internal calls in-place; convert extern calls to ext_relocs (34 + slot).
+    valid ?{
+        [cc::call_patches 0 :bytes_get];
+        [ci::0];
+        255 #{
+            valid ci cc < :and ?{
+                [poff::2 :u16_from_word ci :u16_from_word 3 :u16_from_word :u16_mul :u16_add];
+                [psite::call_patches poff :wbuf_get_u16];
+                [tgt::call_patches poff 2 :u16_from_word :u16_add :bytes_get_u16];
+                [tbase::tgt :wtab_slot_base];
+                [tbstart::table tbase 90 :u16_from_word :u16_add :wbuf_get_u16];
+                tbstart 0 :u16_from_word :u16_gt ?{
+                    [toff::fn_offs tgt :u16_from_word 2 :u16_from_word :u16_mul :wbuf_get_u16];
+                    code psite toff :cg_patch_rel32_signed;
+                }:{
+                    [rok::ext_relocs psite 40 tgt + :wcg_add_ext_reloc];
+                    rok :not ?{
+                        false -> valid;
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+            }:{
+                0 0 + :drop;
+            };
+            ci 1 + -> ci;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    [out_len::valid ?{ at; }:{ 0 :u16_from_word; }];
+    [trimmed::out_len :bytes_new_u16];
+    [copy::0 :u16_from_word];
+    128 #{
+        copy out_len :u16_lt ?{
+            trimmed code copy out_len :prog_copy_code_chunk -> copy;
+        }:{
+            0 0 + :drop;
+        };
+    };
+
+    [output::valid ?{
+        trimmed table fn_offs fn_sizes ext_relocs :emit_elf64_unit_object;
+    }:{
+        0 :bytes_new;
+    }];
+
+    tokens :bytes_free;
+    table :bytes_free;
+    fn_offs :bytes_free;
+    fn_sizes :bytes_free;
+    call_patches :bytes_free;
+    ext_relocs :bytes_free;
+    code :bytes_free;
+    trimmed :bytes_free;
+    output;
+};
+
+// Diagnostic reason code for separate-compilation unit:
+//   0 = OK
+//   1 = LEX_FAIL (source > 16320B, tokens > 2040, or invalid lexeme)
+//   2 = TABLE_FAIL (header/record/fn table syntax or limit > 32 fns)
+//   3 = NO_DEF (0 defined functions in unit)
+//   5 = CODEGEN_FAIL (.text > 16065B, call_patches > 255, or ext_relocs > 510)
+//   6 = RELOC_OVERFLOW (extern call relocations exceeded 510)
+//   7 = ELF_EMIT_FAIL (ELF64 object emission failed)
+//  10 = IR_REC_OVERFLOW (> 512 IR records in one function)
+//  11 = IR_VAL_OVERFLOW (> 512 SSA values in one function)
+//  14 = IR_STACK_OVERFLOW (> 64 operand stack depth)
+//  15 = IR_LOWER_FAIL (type/call/local/nesting/syntax error inside body)
+//  16 = IR_END_FAIL (unclosed block or return stack/type mismatch)
+:diagnose_unit_compile<source:bytes> -> word {
+    [reason::0];
+    [tokens::source :lex_token_stream_wide];
+    [tok_ok::tokens 0 :bytes_get 1 =];
+    tok_ok :not ?{ 1 -> reason; }:{ 0 0 + :drop; };
+    [table::source tokens 48 :wide_parse_unit_table];
+    [table_ok::table 0 :bytes_get 1 =];
+    [fn_count::table_ok ?{ table 1 :bytes_get; }:{ 0; }];
+    reason 0 = table_ok fn_count 1 >= :and fn_count 48 <= :and :not :and ?{
+        2 -> reason;
+    }:{
+        0 0 + :drop;
+    };
+
+    [capacity::255 :u16_from_word 128 :u16_from_word :u16_mul];
+    [code::capacity :bytes_new_u16];
+    [at::0 :u16_from_word];
+    [fn_offs::96 :bytes_new];
+    [fn_sizes::96 :bytes_new];
+    [patch_cap::2 :u16_from_word 255 :u16_from_word 3 :u16_from_word :u16_mul :u16_add];
+    [call_patches::patch_cap :bytes_new_u16];
+    [rcap::2 :u16_from_word 255 :u16_from_word 6 :u16_from_word :u16_mul :u16_add];
+    [ext_relocs::rcap :bytes_new_u16];
+
+    [def_count::0];
+    [idx::0];
+    48 #{
+        reason 0 = idx fn_count < :and ?{
+            [base::idx :wtab_slot_base];
+            [bstart::table base 90 :u16_from_word :u16_add :wbuf_get_u16];
+            bstart 0 :u16_from_word :u16_gt ?{
+                fn_offs idx :u16_from_word 2 :u16_from_word :u16_mul at :wbuf_set_u16;
+                [pcount::table base 81 :u16_from_word :u16_add :bytes_get_u16];
+                [ir::source tokens table idx :wide_lower_function];
+                ir 0 :bytes_get 1 = ?{
+                    [next_at::code at ir pcount fn_count call_patches ext_relocs :emit_wide_function_into];
+                    next_at at :u16_gt ?{
+                        fn_sizes idx :u16_from_word 2 :u16_from_word :u16_mul next_at at :u16_sub :wbuf_set_u16;
+                        next_at -> at;
+                        def_count 1 + -> def_count;
+                    }:{
+                        5 -> reason;
+                    };
+                }:{
+                    ir 5 :bytes_get -> reason;
+                    reason 0 = ?{ 15 -> reason; }:{ 0 0 + :drop; };
+                };
+                ir :bytes_free;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        idx 1 + -> idx;
+    };
+    reason 0 = def_count 0 = :and ?{ 3 -> reason; }:{ 0 0 + :drop; };
+
+    reason 0 = ?{
+        [cc::call_patches 0 :bytes_get];
+        [ci::0];
+        255 #{
+            reason 0 = ci cc < :and ?{
+                [poff::2 :u16_from_word ci :u16_from_word 3 :u16_from_word :u16_mul :u16_add];
+                [psite::call_patches poff :wbuf_get_u16];
+                [tgt::call_patches poff 2 :u16_from_word :u16_add :bytes_get_u16];
+                [tbase::tgt :wtab_slot_base];
+                [tbstart::table tbase 90 :u16_from_word :u16_add :wbuf_get_u16];
+                tbstart 0 :u16_from_word :u16_gt ?{
+                    [toff::fn_offs tgt :u16_from_word 2 :u16_from_word :u16_mul :wbuf_get_u16];
+                    code psite toff :cg_patch_rel32_signed;
+                }:{
+                    [rok::ext_relocs psite 40 tgt + :wcg_add_ext_reloc];
+                    rok :not ?{ 6 -> reason; }:{ 0 0 + :drop; };
+                };
+            }:{
+                0 0 + :drop;
+            };
+            ci 1 + -> ci;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    reason 0 = ?{
+        [trimmed::at :bytes_new_u16];
+        [copy::0 :u16_from_word];
+        128 #{
+            copy at :u16_lt ?{
+                trimmed code copy at :prog_copy_code_chunk -> copy;
+            }:{
+                0 0 + :drop;
+            };
+        };
+        [obj::trimmed table fn_offs fn_sizes ext_relocs :emit_elf64_unit_object];
+        obj :bytes_len_u16 0 :u16_from_word :u16_eq ?{ 7 -> reason; }:{ 0 0 + :drop; };
+        obj :bytes_free;
+        trimmed :bytes_free;
+    }:{
+        0 0 + :drop;
+    };
+
+    tokens :bytes_free;
+    table :bytes_free;
+    fn_offs :bytes_free;
+    fn_sizes :bytes_free;
+    call_patches :bytes_free;
+    ext_relocs :bytes_free;
+    code :bytes_free;
+    reason;
+};
+
+// declarations, and anything else produce an empty object.
+:compile_linear_function_native<source:bytes> -> bytes {
+    [rcap::2 :u16_from_word 255 :u16_from_word 6 :u16_from_word :u16_mul :u16_add];
+    [ext_relocs::rcap :bytes_new_u16];
+    [code::source 1 ext_relocs :compile_wide_program_native_core];
+    ext_relocs :bytes_free;
+    code;
+};
+
+:compile_linear_function_symbol_object<source:bytes> -> bytes {
+    source 1 :compile_wide_program_object_core;
+};
+
+// Multi-function native compiler (1..32 functions, 0..12 parameters each).
+// Emits a single .text buffer with a 5-byte entry jump to the last function
+// (`main`) and patches all internal PC-relative `call rel32` sites.
+:compile_program_native<source:bytes> -> bytes {
+    [rcap::2 :u16_from_word 255 :u16_from_word 6 :u16_from_word :u16_mul :u16_add];
+    [ext_relocs::rcap :bytes_new_u16];
+    [code::source 32 ext_relocs :compile_wide_program_native_core];
+    ext_relocs :bytes_free;
+    code;
+};
+
+:compile_program_symbol_object<source:bytes> -> bytes {
+    source 32 :compile_wide_program_object_core;
+};
+
+// ---------------------------------------------------------------------------
+// Module bundle loader (`import <name>;` resolution and multi-file linking).
+//
+// A bundle carries the module files the host read from disk:
+//   byte 0: module_count (1..8), module 0 is the root
+//   per module: [name_len: u8 (1..32)][name bytes][src_len_lo][src_len_hi][src bytes]
+// Every module source starts with `%u8;` followed by zero or more
+// `import <name>;` statements. The loader resolves each import against the
+// bundle's module names, rejects unknown/duplicate/self imports, duplicate
+// module names, import cycles and modules the root never reaches, and
+// returns one merged `%u8;` source: dependency modules first (module index
+// order inside each topological layer) and the root module last, matching
+// the reference loader (`load_module_graph`). Failures return empty bytes.
+//
+// Module descriptor (16B each, in `mods`):
+//   +0..1 name_off, +2 name_len, +3..4 src_off, +5..6 src_len,
+//   +7..8 body_off (absolute, in bundle), +9 import mask, +10 ok
+// ---------------------------------------------------------------------------
+
+:bundle_copy_chunk<dst:bytes dst_at:u16 src:bytes src_at:u16 len:u16 done:u16> -> u16 {
+    [cur::done];
+    255 #{
+        cur len :u16_lt ?{
+            dst dst_at cur :u16_add src src_at cur :u16_add :bytes_get_u16 :bytes_set_u16;
+            cur 1 :u16_from_word :u16_add -> cur;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    cur;
+};
+
+:bundle_copy<dst:bytes dst_at:u16 src:bytes src_at:u16 len:u16> {
+    [done::0 :u16_from_word];
+    65 #{
+        done len :u16_lt ?{
+            dst dst_at src src_at len done :bundle_copy_chunk -> done;
+        }:{
+            0 0 + :drop;
+        };
+    };
+};
+
+:bundle_desc<mods:bytes m:word field:word> -> u16 {
+    mods m 16 * field + :u16_from_word :wbuf_get_u16;
+};
+
+// Compare bundle range [a_off, a_off+a_len) with [b_off, b_off+b_len).
+:bundle_names_equal<bundle:bytes a_off:u16 a_len:word b_off:u16 b_len:word> -> bool {
+    [same::a_len b_len =];
+    [i::0];
+    32 #{
+        same i a_len < :and ?{
+            bundle a_off i :u16_from_word :u16_add :bytes_get_u16
+            bundle b_off i :u16_from_word :u16_add :bytes_get_u16 = -> same;
+        }:{
+            0 0 + :drop;
+        };
+        i 1 + -> i;
+    };
+    same;
+};
+
+// Find the module whose name equals token `idx` of a module source.
+:bundle_find_module<bundle:bytes mods:bytes count:word source:bytes tokens:bytes idx:u16> -> word {
+    [found::255];
+    [m::0];
+    8 #{
+        found 255 = m count < :and ?{
+            [noff::mods m 0 :bundle_desc];
+            [nlen::mods m 16 * 2 + :bytes_get];
+            source tokens idx bundle noff nlen :wtok_eq_buf ?{
+                m -> found;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        m 1 + -> m;
+    };
+    found;
+};
+
+// Lex one module, check `%u8;`, resolve `import` statements, record body start.
+:bundle_scan_module<bundle:bytes mods:bytes count:word m:word> {
+    [src_off::mods m 3 :bundle_desc];
+    [src_len::mods m 5 :bundle_desc];
+    [ok::src_len 0 :u16_from_word :u16_gt];
+    [source::src_len :bytes_new_u16];
+    source 0 :u16_from_word bundle src_off src_len :bundle_copy;
+    [tokens::source :lex_token_stream_wide];
+    [tok_ok::tokens 0 :bytes_get 1 =];
+    ok tok_ok :and -> ok;
+    [tcount::ok ?{ tokens :wtok_count; }:{ 0 :u16_from_word; }];
+    ok tcount 3 :u16_from_word :u16_ge :and -> ok;
+    ok ?{
+        source tokens 0 :u16_from_word 37 :wtok_is_char
+        source tokens 1 :u16_from_word 117 56 :wtok_match2 :and
+        source tokens 2 :u16_from_word 59 :wtok_is_char :and -> ok;
+    }:{
+        0 0 + :drop;
+    };
+    [pos::3 :u16_from_word];
+    [mask::0];
+    [scanning::ok];
+    9 #{
+        scanning pos tcount :u16_lt :and ?{
+            source tokens pos 105 109 112 111 114 116 :wtok_match6 ?{
+                [has_tail::pos 2 :u16_from_word :u16_add tcount :u16_lt];
+                has_tail ?{
+                    [name_idx::pos 1 :u16_from_word :u16_add];
+                    [dep::bundle mods count source tokens name_idx :bundle_find_module];
+                    [semi::source tokens pos 2 :u16_from_word :u16_add 59 :wtok_is_char];
+                    [kind_ok::tokens name_idx :wtok_kind 2 =];
+                    dep 255 != semi :and kind_ok :and dep m != :and ?{
+                        [bit::1 dep <<];
+                        mask bit & 0 = ?{
+                            mask bit | -> mask;
+                            pos 3 :u16_from_word :u16_add -> pos;
+                        }:{
+                            false -> ok;
+                            false -> scanning;
+                        };
+                    }:{
+                        false -> ok;
+                        false -> scanning;
+                    };
+                }:{
+                    false -> ok;
+                    false -> scanning;
+                };
+            }:{
+                false -> scanning;
+            };
+        }:{
+            false -> scanning;
+        };
+    };
+    [body_rel::ok pos tcount :u16_lt :and ?{ tokens pos :wtok_start; }:{ src_len; }];
+    mods m 16 * 7 + :u16_from_word src_off body_rel :u16_add :wbuf_set_u16;
+    mods m 16 * 9 + mask :bytes_set;
+    [ok_b::ok ?{ 1; }:{ 0; }];
+    mods m 16 * 10 + ok_b :bytes_set;
+    tokens :bytes_free;
+    source :bytes_free;
+};
+
+:bundle_link_source<bundle:bytes> -> bytes {
+    [blen::bundle :bytes_len_u16];
+    [ok::blen 1 :u16_from_word :u16_ge];
+    [count::ok ?{ bundle 0 :u16_from_word :bytes_get_u16; }:{ 0; }];
+    count 1 >= count 8 <= :and ok :and -> ok;
+    [mods::128 :bytes_new];
+
+    // 1. Module descriptors.
+    [at::1 :u16_from_word];
+    [m::0];
+    8 #{
+        ok m count < :and ?{
+            [nlen::at blen :u16_lt ?{ bundle at :bytes_get_u16; }:{ 0; }];
+            nlen 1 >= nlen 32 <= :and -> ok;
+            [noff::at 1 :u16_from_word :u16_add];
+            [lpos::noff nlen :u16_from_word :u16_add];
+            lpos 2 :u16_from_word :u16_add blen :u16_le ok :and -> ok;
+            ok ?{
+                [slen::bundle lpos :wbuf_get_u16];
+                [soff::lpos 2 :u16_from_word :u16_add];
+                [room::blen soff :u16_sub];
+                slen room :u16_le -> ok;
+                ok ?{
+                    mods m 16 * :u16_from_word noff :wbuf_set_u16;
+                    mods m 16 * 2 + nlen :bytes_set;
+                    mods m 16 * 3 + :u16_from_word soff :wbuf_set_u16;
+                    mods m 16 * 5 + :u16_from_word slen :wbuf_set_u16;
+                    soff slen :u16_add -> at;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        m 1 + -> m;
+    };
+    ok at blen :u16_eq :and -> ok;
+
+    // 2. Module names must be distinct.
+    [a::0];
+    8 #{
+        [b::a 1 +];
+        8 #{
+            ok a count < :and b count < :and ?{
+                bundle mods a 0 :bundle_desc mods a 16 * 2 + :bytes_get
+                mods b 0 :bundle_desc mods b 16 * 2 + :bytes_get :bundle_names_equal ?{
+                    false -> ok;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+            b 1 + -> b;
+        };
+        a 1 + -> a;
+    };
+
+    // 3. Header and import statements of every module.
+    0 -> m;
+    8 #{
+        ok m count < :and ?{
+            bundle mods count m :bundle_scan_module;
+            mods m 16 * 10 + :bytes_get 1 = -> ok;
+        }:{
+            0 0 + :drop;
+        };
+        m 1 + -> m;
+    };
+
+    // 4. Reachability from the root; every bundled module must be reached.
+    [reach::1];
+    8 #{
+        0 -> m;
+        8 #{
+            ok m count < :and ?{
+                reach m >> 1 & 1 = ?{
+                    reach mods m 16 * 9 + :bytes_get | -> reach;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+            m 1 + -> m;
+        };
+    };
+    [all::count 8 = ?{ 255; }:{ 1 count << 1 -; }];
+    ok reach all = :and -> ok;
+
+    // 5. Topological order (dependencies first); leftovers mean a cycle.
+    [order::8 :bytes_new];
+    [emitted::0];
+    [n_out::0];
+    8 #{
+        0 -> m;
+        8 #{
+            ok m count < :and ?{
+                [deps::mods m 16 * 9 + :bytes_get];
+                emitted m >> 1 & 0 = deps 255 emitted ^ & 0 = :and ?{
+                    order n_out m :bytes_set;
+                    n_out 1 + -> n_out;
+                    emitted 1 m << | -> emitted;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+            m 1 + -> m;
+        };
+    };
+    ok emitted all = :and -> ok;
+    ok ?{
+        order count 1 - :bytes_get 0 = -> ok;
+    }:{
+        0 0 + :drop;
+    };
+
+    // 6. Merged source: "%u8;\n" + module bodies (each followed by '\n').
+    [total::5 :u16_from_word];
+    [max_src::255 :u16_from_word 64 :u16_from_word :u16_mul];
+    [k::0];
+    8 #{
+        ok k count < :and ?{
+            [mm::order k :bytes_get];
+            [body::mods mm 7 :bundle_desc];
+            [send::mods mm 3 :bundle_desc mods mm 5 :bundle_desc :u16_add];
+            [blen_k::send body :u16_sub];
+            [room::max_src total :u16_sub];
+            blen_k 1 :u16_from_word :u16_add room :u16_le ?{
+                total blen_k :u16_add 1 :u16_from_word :u16_add -> total;
+            }:{
+                false -> ok;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        k 1 + -> k;
+    };
+    [out_len::ok ?{ total; }:{ 0 :u16_from_word; }];
+    [out::out_len :bytes_new_u16];
+    ok ?{
+        out 0 :u16_from_word 37 :bytes_set_u16;
+        out 1 :u16_from_word 117 :bytes_set_u16;
+        out 2 :u16_from_word 56 :bytes_set_u16;
+        out 3 :u16_from_word 59 :bytes_set_u16;
+        out 4 :u16_from_word 10 :bytes_set_u16;
+        [wpos::5 :u16_from_word];
+        0 -> k;
+        8 #{
+            k count < ?{
+                [mm::order k :bytes_get];
+                [body::mods mm 7 :bundle_desc];
+                [send::mods mm 3 :bundle_desc mods mm 5 :bundle_desc :u16_add];
+                [blen_k::send body :u16_sub];
+                out wpos bundle body blen_k :bundle_copy;
+                wpos blen_k :u16_add -> wpos;
+                out wpos 10 :bytes_set_u16;
+                wpos 1 :u16_from_word :u16_add -> wpos;
+            }:{
+                0 0 + :drop;
+            };
+            k 1 + -> k;
+        };
+    }:{
+        0 0 + :drop;
+    };
+    order :bytes_free;
+    mods :bytes_free;
+    out;
+};
+
+// Multi-file native compiler: link the bundle, then run the 32-function
+// native pipeline on the merged source (empty object on any failure).
+:compile_bundle_symbol_object<bundle:bytes> -> bytes {
+    [merged::bundle :bundle_link_source];
+    [mlen::merged :bytes_len_u16];
+    [out::mlen 0 :u16_from_word :u16_gt ?{
+        merged 32 :compile_wide_program_object_core;
+    }:{
+        0 :bytes_new;
+    }];
+    merged :bytes_free;
+    out;
+};
+
+// ---------------------------------------------------------------------------
+// Module-to-unit splitter helpers (G7-01: moved from C/Rust drivers to JUDECCA)
+// ---------------------------------------------------------------------------
+
+// Classify a trimmed or raw source line:
+//   0 = ignore (empty, '//', '%u8', 'import ')
+//   1 = function definition header (':name<...')
+//   2 = record declaration or function body line
+:classify_module_line<line:bytes> -> word {
+    [n::line :bytes_len_u16];
+    [i::0 :u16_from_word];
+    [ws::true];
+    64 #{
+        ws i n :u16_lt :and ?{
+            line i :bytes_get_u16 32 <= ?{
+                i 1 :u16_from_word :u16_add -> i;
+            }:{
+                false -> ws;
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+    i n :u16_ge ?{
+        0;
+    }:{
+        [b0::line i :bytes_get_u16];
+        [is_cmt::i 1 :u16_from_word :u16_add n :u16_lt];
+        is_cmt ?{
+            b0 47 = line i 1 :u16_from_word :u16_add :bytes_get_u16 47 = :and -> is_cmt;
+        }:{
+            0 0 + :drop;
+        };
+        is_cmt ?{
+            0;
+        }:{
+            [is_hdr::i 2 :u16_from_word :u16_add n :u16_lt];
+            is_hdr ?{
+                b0 37 =
+                line i 1 :u16_from_word :u16_add :bytes_get_u16 117 = :and
+                line i 2 :u16_from_word :u16_add :bytes_get_u16 56 = :and -> is_hdr;
+            }:{
+                0 0 + :drop;
+            };
+            is_hdr ?{
+                0;
+            }:{
+                [is_imp::i 6 :u16_from_word :u16_add n :u16_lt];
+                is_imp ?{
+                    b0 105 =
+                    line i 1 :u16_from_word :u16_add :bytes_get_u16 109 = :and
+                    line i 2 :u16_from_word :u16_add :bytes_get_u16 112 = :and
+                    line i 3 :u16_from_word :u16_add :bytes_get_u16 111 = :and
+                    line i 4 :u16_from_word :u16_add :bytes_get_u16 114 = :and
+                    line i 5 :u16_from_word :u16_add :bytes_get_u16 116 = :and
+                    line i 6 :u16_from_word :u16_add :bytes_get_u16 32 = :and -> is_imp;
+                }:{
+                    0 0 + :drop;
+                };
+                is_imp ?{
+                    0;
+                }:{
+                    b0 58 = ?{
+                        [j::i 1 :u16_from_word :u16_add];
+                        [found_lt::false];
+                        [stop::false];
+                        84 #{
+                            stop :not j n :u16_lt :and ?{
+                                [c::line j :bytes_get_u16];
+                                c 60 = ?{
+                                    true -> found_lt;
+                                    true -> stop;
+                                }:{
+                                    c 32 <= c 123 = :or ?{
+                                        true -> stop;
+                                    }:{
+                                        j 1 :u16_from_word :u16_add -> j;
+                                    };
+                                };
+                            }:{
+                                0 0 + :drop;
+                            };
+                        };
+                        found_lt ?{ 1; }:{ 2; };
+                    }:{
+                        2;
+                    };
+                };
+            };
+        };
+    };
+};
+
+// Extract extern prototype ':name<params> -> ret;' from a function definition.
+:extract_fn_proto<fn_src:bytes> -> bytes {
+    [n::fn_src :bytes_len_u16];
+    [pos::0 :u16_from_word];
+    [found::false];
+    4 #{
+        found :not pos n :u16_lt :and ?{
+            255 #{
+                found :not pos n :u16_lt :and ?{
+                    fn_src pos :bytes_get_u16 123 = ?{
+                        true -> found;
+                    }:{
+                        pos 1 :u16_from_word :u16_add -> pos;
+                    };
+                }:{
+                    0 0 + :drop;
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+    [end::pos];
+    [trim::true];
+    64 #{
+        trim end 0 :u16_from_word :u16_gt :and ?{
+            [prev::end 1 :u16_from_word :u16_sub];
+            fn_src prev :bytes_get_u16 32 <= ?{
+                prev -> end;
+            }:{
+                false -> trim;
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+    [out::end 1 :u16_from_word :u16_add :bytes_new_u16];
+    out 0 :u16_from_word fn_src 0 :u16_from_word end :bundle_copy;
+    out end 59 :bytes_set_u16;
+    out;
+};
+
+// Scan a chunk of tokens for ':ident' calls after '{', appending 'ident\n' to buf.
+// st layout: [0..1]=tok_idx(u16), [2..3]=wpos(u16), [4]=in_body(u8)
+:extract_fn_callees_chunk<fn_src:bytes tokens:bytes tcount:u16 buf:bytes cap:u16 st:bytes> {
+    128 #{
+        [ti::st 0 :u16_from_word :wbuf_get_u16];
+        ti tcount :u16_lt ?{
+            [in_body::st 4 :bytes_get];
+            in_body 0 = ?{
+                fn_src tokens ti 123 :wtok_is_char ?{
+                    st 4 1 :bytes_set;
+                }:{
+                    0 0 + :drop;
+                };
+                st 0 :u16_from_word ti 1 :u16_from_word :u16_add :wbuf_set_u16;
+            }:{
+                [next::ti 1 :u16_from_word :u16_add];
+                fn_src tokens ti 58 :wtok_is_char next tcount :u16_lt :and ?{
+                    tokens next :wtok_kind 2 = ?{
+                        [s::tokens next :wtok_start];
+                        [l::tokens next :wtok_len :u16_from_word];
+                        [wpos::st 2 :u16_from_word :wbuf_get_u16];
+                        wpos l :u16_add 1 :u16_from_word :u16_add cap :u16_le ?{
+                            buf wpos fn_src s l :bundle_copy;
+                            [np::wpos l :u16_add];
+                            buf np 10 :bytes_set_u16;
+                            st 2 :u16_from_word np 1 :u16_from_word :u16_add :wbuf_set_u16;
+                        }:{
+                            0 0 + :drop;
+                        };
+                        st 0 :u16_from_word ti 2 :u16_from_word :u16_add :wbuf_set_u16;
+                    }:{
+                        st 0 :u16_from_word ti 1 :u16_from_word :u16_add :wbuf_set_u16;
+                    };
+                }:{
+                    st 0 :u16_from_word ti 1 :u16_from_word :u16_add :wbuf_set_u16;
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+};
+
+// Return newline-separated callee names referenced inside a function body using lex_token_stream_wide.
+:extract_fn_callees<fn_src:bytes> -> bytes {
+    [tokens::fn_src :lex_token_stream_wide];
+    [tok_ok::tokens 0 :bytes_get 1 =];
+    [tcount::tok_ok ?{ tokens :wtok_count; }:{ 0 :u16_from_word; }];
+    [cap::255 :u16_from_word 16 :u16_from_word :u16_mul];
+    [buf::cap :bytes_new_u16];
+    [st::5 :bytes_new];
+    st 0 :u16_from_word 0 :u16_from_word :wbuf_set_u16;
+    st 2 :u16_from_word 0 :u16_from_word :wbuf_set_u16;
+    st 4 0 :bytes_set;
+    32 #{
+        [ti::st 0 :u16_from_word :wbuf_get_u16];
+        ti tcount :u16_lt ?{
+            fn_src tokens tcount buf cap st :extract_fn_callees_chunk;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    [wpos::st 2 :u16_from_word :wbuf_get_u16];
+    [out::wpos :bytes_new_u16];
+    wpos 0 :u16_from_word :u16_gt ?{
+        out 0 :u16_from_word buf 0 :u16_from_word wpos :bundle_copy;
+    }:{
+        0 0 + :drop;
+    };
+    st :bytes_free;
+    buf :bytes_free;
+    tokens :bytes_free;
+    out;
+};

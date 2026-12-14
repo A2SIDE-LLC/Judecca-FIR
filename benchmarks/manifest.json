@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "warmup": 2,
+  "iterations": 5,
+  "benchmarks": [
+    {
+      "id": "raw-vm",
+      "source": "examples/raw.jud",
+      "engine": "vm",
+      "profile": "release",
+      "initial_state": 7,
+      "fuel": 1000000
+    },
+    {
+      "id": "native-main",
+      "source": "examples/native_main.jud",
+      "engine": "native",
+      "profile": "release",
+      "initial_state": 7,
+      "fuel": 1000000
+    },
+    {
+      "id": "native-add-one",
+      "source": "examples/native_add_one.jud",
+      "engine": "native",
+      "function": "add_one",
+      "profile": "debug",
+      "arguments": [41],
+      "fuel": 1000000
+    }
+  ]
+}

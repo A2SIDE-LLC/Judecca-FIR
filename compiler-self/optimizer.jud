@@ -1,0 +1,265 @@
+%u8;
+import ir;
+
+// Bounded self-host optimizer pass over the flat IR sequence format:
+// [valid, count, stride=8, IRInstr fields...]. It folds only two verified
+// pure literal instructions and preserves stateful or malformed inputs.
+:write_ir_record<sequence:array base:word instruction:record> {
+    sequence base instruction 0 :record_get :array_set;
+    sequence base 1 + instruction 1 :record_get :array_set;
+    sequence base 2 + instruction 2 :record_get :array_set;
+    sequence base 3 + instruction 3 :record_get :array_set;
+    sequence base 4 + instruction 4 :record_get :array_set;
+    sequence base 5 + instruction 5 :record_get :array_set;
+    sequence base 6 + instruction 6 :record_get :array_set;
+    sequence base 7 + instruction 7 :record_get :array_set;
+};
+
+:make_literal_pair<dummy:word> -> array {
+    [sequence::19 :array_new];
+    sequence 0 1 :array_set;
+    sequence 1 2 :array_set;
+    sequence 2 8 :array_set;
+    sequence 3 1 :array_set;
+    sequence 4 1 :array_set;
+    sequence 5 19 :array_set;
+    sequence 6 0 :array_set;
+    sequence 7 0 :array_set;
+    sequence 8 0 :array_set;
+    sequence 9 0 :array_set;
+    sequence 10 4 :array_set;
+    sequence 11 1 :array_set;
+    sequence 12 2 :array_set;
+    sequence 13 23 :array_set;
+    sequence 14 0 :array_set;
+    sequence 15 0 :array_set;
+    sequence 16 0 :array_set;
+    sequence 17 0 :array_set;
+    sequence 18 5 :array_set;
+    sequence;
+};
+
+:make_state_pair<dummy:word> -> array {
+    [sequence::19 :array_new];
+    sequence 0 1 :array_set;
+    sequence 1 2 :array_set;
+    sequence 2 8 :array_set;
+    sequence 3 2 :array_set;
+    sequence 4 1 :array_set;
+    sequence 5 7 :array_set;
+    sequence 6 23 :array_set;
+    sequence 7 0 :array_set;
+    sequence 8 1 :array_set;
+    sequence 9 3 :array_set;
+    sequence 10 6 :array_set;
+    sequence 11 2 :array_set;
+    sequence 12 2 :array_set;
+    sequence 13 9 :array_set;
+    sequence 14 11 :array_set;
+    sequence 15 1 :array_set;
+    sequence 16 2 :array_set;
+    sequence 17 3 :array_set;
+    sequence 18 7 :array_set;
+    sequence;
+};
+
+:optimize_flat_pair<sequence:array> -> array {
+    [size::sequence :array_len];
+    [shape::size 19 = ?{
+        sequence 0 :array_get 1 =
+        sequence 1 :array_get 2 =
+        sequence 2 :array_get 8 = :and :and;
+    }:{
+        false;
+    }];
+    [valid::shape ?{ sequence :verify_ir_sequence; }:{ false; }];
+    [left::valid ?{
+        sequence 3 :array_get
+        sequence 4 :array_get
+        sequence 5 :array_get
+        sequence 6 :array_get
+        sequence 7 :array_get
+        sequence 8 :array_get
+        sequence 9 :array_get
+        sequence 10 :array_get
+        :IRInstr_make;
+    }:{
+        0 0 0 0 0 0 8 0 :IRInstr_make;
+    }];
+    [right::valid ?{
+        sequence 11 :array_get
+        sequence 12 :array_get
+        sequence 13 :array_get
+        sequence 14 :array_get
+        sequence 15 :array_get
+        sequence 16 :array_get
+        sequence 17 :array_get
+        sequence 18 :array_get
+        :IRInstr_make;
+    }:{
+        0 0 0 0 0 0 8 0 :IRInstr_make;
+    }];
+    [foldable::valid ?{
+        [pure::left 6 :record_get 0 = right 6 :record_get 0 = :and];
+        [literals::left 0 :record_get 1 = right 0 :record_get 1 = :and];
+        [chain::left 5 :record_get right 4 :record_get =];
+        pure literals :and chain :and;
+    }:{
+        false;
+    }];
+    [result::valid ?{
+        foldable ?{ 11 :array_new; }:{ 19 :array_new; };
+    }:{
+        0 :array_new;
+    }];
+    valid ?{
+        result 0 1 :array_set;
+        result 2 8 :array_set;
+        foldable ?{
+            [folded::1 left 1 :record_get
+                left 2 :record_get right 2 :record_get +
+                0 left 4 :record_get right 5 :record_get
+                0 left 7 :record_get :IRInstr_make];
+            result 1 1 :array_set;
+            result 3 folded :write_ir_record;
+        }:{
+            result 1 2 :array_set;
+            result 3 left :write_ir_record;
+            result 11 right :write_ir_record;
+        };
+    }:{
+        0 0 + :drop;
+    };
+    result;
+};
+
+
+
+// Fold one verified three-instruction pure literal binary shape.
+// The result is a single literal only for non-trapping add/sub/mul; every
+// other valid shape is copied unchanged so state and error behavior survive.
+:optimize_flat_literal_binary<sequence:array> -> array {
+    [size::sequence :array_len];
+    [shape::size 27 = ?{
+        sequence 0 :array_get 1 = sequence 2 :array_get 8 = :and;
+    }:{
+        false;
+    }];
+    [valid::shape ?{ sequence :verify_ir_sequence; }:{ false; }];
+    [left::valid ?{
+        sequence 3 :array_get sequence 4 :array_get sequence 5 :array_get
+        sequence 6 :array_get sequence 7 :array_get sequence 8 :array_get
+        sequence 9 :array_get sequence 10 :array_get :IRInstr_make;
+    }:{
+        0 0 0 0 0 0 0 0 :IRInstr_make;
+    }];
+    [middle::valid ?{
+        sequence 11 :array_get sequence 12 :array_get sequence 13 :array_get
+        sequence 14 :array_get sequence 15 :array_get sequence 16 :array_get
+        sequence 17 :array_get sequence 18 :array_get :IRInstr_make;
+    }:{
+        0 0 0 0 0 0 0 0 :IRInstr_make;
+    }];
+    [binary::valid ?{
+        sequence 19 :array_get sequence 20 :array_get sequence 21 :array_get
+        sequence 22 :array_get sequence 23 :array_get sequence 24 :array_get
+        sequence 25 :array_get sequence 26 :array_get :IRInstr_make;
+    }:{
+        0 0 0 0 0 0 0 0 :IRInstr_make;
+    }];
+    [binary_opcode::binary 0 :record_get];
+    [binary_allowed::binary_opcode 3 = binary_opcode 14 = :or
+        binary_opcode 15 = :or];
+    [operand_links::binary 2 :record_get left 1 :record_get =
+        binary 3 :record_get middle 1 :record_get = :and];
+    [context_links::left 5 :record_get middle 4 :record_get =
+        middle 5 :record_get binary 4 :record_get = :and];
+    [pure_effects::left 6 :record_get 0 =
+        middle 6 :record_get 0 = :and
+        binary 6 :record_get 0 = :and];
+    [literal_shape::left 0 :record_get 1 =
+        middle 0 :record_get 1 = :and];
+    [foldable::valid binary_allowed :and operand_links :and
+        context_links :and pure_effects :and literal_shape :and];
+    [folded_value::binary_allowed ?{
+        binary_opcode 3 = ?{
+            left 2 :record_get middle 2 :record_get +;
+        }:{
+            binary_opcode 14 = ?{
+                left 2 :record_get middle 2 :record_get -;
+            }:{
+                left 2 :record_get middle 2 :record_get *;
+            };
+        };
+    }:{
+        0;
+    }];
+    [result::valid ?{
+        foldable ?{ 11 :array_new; }:{ 27 :array_new; };
+    }:{
+        0 :array_new;
+    }];
+    valid ?{
+        foldable ?{
+            [folded::1 binary 1 :record_get folded_value 0
+                left 4 :record_get binary 5 :record_get 0
+                left 7 :record_get :IRInstr_make];
+            result 0 1 :array_set;
+            result 1 1 :array_set;
+            result 2 8 :array_set;
+            result 3 folded :write_ir_record;
+        }:{
+            result 0 1 :array_set;
+            result 1 3 :array_set;
+            result 2 8 :array_set;
+            [index::0];
+            24 #{
+                result 3 index + sequence 3 index + :array_get :array_set;
+                index 1 + -> index;
+            };
+        };
+    }:{
+        0 0 + :drop;
+    };
+    result;
+};
+
+// Dispatch the bounded pass for one-, two-, or three-instruction sequences. A single
+// instruction is copied after verification; two instructions use the literal
+// fold/state-preserving pair pass and three use the pure literal-binary pass.
+:optimize_flat_sequence<sequence:array> -> array {
+    [size::sequence :array_len];
+    [shape::size 3 >= ?{
+        sequence 0 :array_get 1 = sequence 2 :array_get 8 = :and;
+    }:{
+        false;
+    }];
+    [count::shape ?{ sequence 1 :array_get; }:{ 0; }];
+    [bounded::shape ?{ count 0 > count 3 <= :and; }:{ false; }];
+    [expected::bounded ?{ count 8 * 3 +; }:{ 0; }];
+    [valid::shape bounded :and expected size = :and];
+    [checked::valid ?{ sequence :verify_ir_sequence; }:{ false; }];
+    [result::checked ?{
+        count 2 = ?{
+            sequence :optimize_flat_pair;
+        }:{
+            count 3 = ?{
+                sequence :optimize_flat_literal_binary;
+            }:{
+                [one::11 :array_new];
+                one 0 1 :array_set;
+                one 1 1 :array_set;
+                one 2 8 :array_set;
+                [index::0];
+                8 #{
+                    one 3 index + sequence 3 index + :array_get :array_set;
+                    index 1 + -> index;
+                };
+                one;
+            };
+        };
+    }:{
+        0 :array_new;
+    }];
+    result;
+};

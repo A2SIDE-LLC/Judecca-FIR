@@ -1,0 +1,109 @@
+{
+  "name": "judecca-lang",
+  "displayName": "JUDECCA 5-Tier Language",
+  "description": "Syntax highlighting, real-time diagnostics, and 5-Tier transpiler/Ghost X-Ray tools for JUDECCA (.jds, .jai, .jud, .j9)",
+  "version": "0.1.0-fir",
+  "license": "MIT",
+  "publisher": "judecca",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "activationEvents": [
+    "onLanguage:judecca-jds",
+    "onLanguage:judecca-jai",
+    "onLanguage:judecca-jud",
+    "onLanguage:judecca-j9"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "judecca-jds",
+        "aliases": [
+          "JUDECCA Heaven (.jds)"
+        ],
+        "extensions": [
+          ".jds"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "judecca-jai",
+        "aliases": [
+          "JUDECCA AI-Only (.jai)"
+        ],
+        "extensions": [
+          ".jai"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "judecca-jud",
+        "aliases": [
+          "JUDECCA Purgatory (.jud)"
+        ],
+        "extensions": [
+          ".jud"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "judecca-j9",
+        "aliases": [
+          "JUDECCA Inferno/Ghost (.j9)"
+        ],
+        "extensions": [
+          ".j9"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "judecca-jds",
+        "scopeName": "source.judecca.jds",
+        "path": "./syntaxes/jds.tmLanguage.json"
+      },
+      {
+        "language": "judecca-jai",
+        "scopeName": "source.judecca.jai",
+        "path": "./syntaxes/jai.tmLanguage.json"
+      },
+      {
+        "language": "judecca-jud",
+        "scopeName": "source.judecca.jud",
+        "path": "./syntaxes/jud.tmLanguage.json"
+      },
+      {
+        "language": "judecca-j9",
+        "scopeName": "source.judecca.j9",
+        "path": "./syntaxes/j9.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "judecca.revealStealth",
+        "title": "JUDECCA: Reveal Ghost / Transpile to Heaven (.jds)"
+      },
+      {
+        "command": "judecca.transpileTo",
+        "title": "JUDECCA: Transpile Current File to Tier..."
+      }
+    ],
+    "configuration": {
+      "title": "JUDECCA",
+      "properties": {
+        "judecca.binaryPath": {
+          "type": "string",
+          "default": "judecca",
+          "description": "Path to the judecca CLI binary"
+        }
+      }
+    }
+  },
+  "icon": "media/icon.png"
+}

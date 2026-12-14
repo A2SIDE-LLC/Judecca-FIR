@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "plan_revision": "2.0",
+  "language_release": "0.3.0-dev",
+  "status": "PREPARED",
+  "purpose": "G2-08 baseline inventory and measurement policy; not P01-P16 performance evidence",
+  "rust_comparison_policy": {
+    "algorithm": "The Rust baseline must implement the same algorithm and consume the same final value, state, epoch, memory, error, and output observations.",
+    "safety": [
+      "fixed-width wrapping arithmetic",
+      "logical memory bounds, type, generation, and lifetime checks",
+      "the same state and epoch transitions",
+      "the same capability and output policy"
+    ],
+    "profiles": [
+      "release-poll",
+      "release-fuel"
+    ],
+    "record": [
+      "CPU and toolchain manifest",
+      "warm-up and cross-order repetitions",
+      "median, p95, variance, CPU time, wall time, peak RSS",
+      "raw samples, code bytes, allocation counters, and trace bytes"
+    ],
+    "final_gate_note": "Rust timings and P01-P16 pass/fail decisions remain NOT_RUN until the full benchmark corpus and fixed hardware manifest are locked."
+  },
+  "workloads": [
+    {
+      "id": "B01",
+      "name": "integer accumulation and bit calculation",
+      "fixture": "examples/raw.jud",
+      "status": "PREPARED"
+    },
+    {
+      "id": "B02",
+      "name": "branch distribution",
+      "fixture": "examples/native_choose.jud",
+      "status": "PREPARED"
+    },
+    {
+      "id": "B03",
+      "name": "static function call",
+      "fixture": "examples/native_forward.jud",
+      "status": "PREPARED"
+    },
+    {
+      "id": "B04",
+      "name": "array traversal",
+      "fixture": "examples/array.jud",
+      "status": "PREPARED"
+    },
+    {
+      "id": "B05",
+      "name": "sorting",
+      "fixture": null,
+      "status": "SPEC_ONLY",
+      "note": "sorting fixture is not implemented in 0.3.0-dev"
+    },
+    {
+      "id": "B06",
+      "name": "bytes search",
+      "fixture": "examples/bytes.jud",
+      "status": "PREPARED",
+      "note": "search kernel is represented by the bytes surface; final corpus still pending"
+    },
+    {
+      "id": "B07",
+      "name": "text parser",
+      "fixture": "examples/utf8.jud",
+      "status": "PREPARED",
+      "note": "UTF-8 validation/copy surface; parser corpus still pending"
+    },
+    {
+      "id": "B08",
+      "name": "region tree traversal",
+      "fixture": null,
+      "status": "SPEC_ONLY",
+      "note": "region-tree fixture is not implemented in 0.3.0-dev"
+    },
+    {
+      "id": "B09",
+      "name": "raw state operations",
+      "fixture": "examples/state_ops.jud",
+      "status": "PREPARED"
+    },
+    {
+      "id": "B10",
+      "name": "snapshot correction and function composition",
+      "fixture": "examples/stable_sum.jud",
+      "status": "PREPARED"
+    },
+    {
+      "id": "B11",
+      "name": "session state machine",
+      "fixture": "examples/session_bytes.jud",
+      "status": "PREPARED"
+    }
+  ]
+}

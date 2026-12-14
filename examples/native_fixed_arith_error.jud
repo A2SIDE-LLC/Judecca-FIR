@@ -1,0 +1,2 @@
+%u8;
+1 :u16_from_word 0 :u16_from_word :u16_div :u16_to_word !;

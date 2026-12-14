@@ -1,0 +1,18 @@
+%u8;
+
+:read<x:word> -> result {
+    x 0 = ?{
+        100 :result_err;
+    }:{
+        x :result_ok;
+    };
+};
+
+0 :read 9 :result_unwrap_or !;
+7 :read :result_is_ok ?{
+    1 !;
+}:{
+    0 !;
+};
+7 :read :result_unwrap !;
+0 :read :result_error !;

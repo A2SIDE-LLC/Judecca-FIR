@@ -1,0 +1,11 @@
+/target/
+/benchmarks/rust_baseline/target/
+/out/
+/tmp/
+/ci/__pycache__/
+*.pyc
+/\{
+.scratch/
+.fir_forge.key
+*.key
+*.pem

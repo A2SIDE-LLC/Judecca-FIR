@@ -1,0 +1,6 @@
+%u8;
+
+:emit<x:word> -> word {
+    x !;
+    x 1 +;
+};

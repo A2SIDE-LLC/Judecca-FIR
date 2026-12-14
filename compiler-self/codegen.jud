@@ -1,0 +1,2936 @@
+%u8;
+
+// Small self-hosting code-emission slice. The emitted bytes are
+// x86-64: mov eax, imm32; ret. This does not claim to be the full backend.
+:emit_return_const<value:word> -> bytes {
+    [code::6 :bytes_new];
+    code 0 184 :bytes_set;
+    code 1 value :bytes_set;
+    code 2 0 :bytes_set;
+    code 3 0 :bytes_set;
+    code 4 0 :bytes_set;
+    code 5 195 :bytes_set;
+    code;
+};
+
+// Emit a small external-call stub for the self-host object pipeline. The
+// five-byte call has a zero rel32 placeholder and the trailing ret is not a
+// relocation site; object.jud validates and records the call fixup.
+:emit_external_call_stub<> -> bytes {
+    [code::6 :bytes_new];
+    code 0 232 :bytes_set;
+    code 1 0 :bytes_set;
+    code 2 0 :bytes_set;
+    code 3 0 :bytes_set;
+    code 4 0 :bytes_set;
+    code 5 195 :bytes_set;
+    code;
+};
+
+// Emit a checked word binary leaf using the System V first two integer
+// argument registers (EDI/ESI). The IR opcodes are the private linear
+// lowering codes: 3=add, 14=sub, 15=mul. EAX is masked to the 0.1 word
+// width before return, so arbitrary incoming register high bits cannot change
+// the observable wrapping result.
+:emit_word_binary<opcode:word> -> bytes {
+    [supported::opcode 3 = opcode 14 = :or opcode 15 = :or];
+    [length::opcode 15 = ?{ 13; }:{ 12; }];
+    [code::supported ?{ length :bytes_new; }:{ 0 :bytes_new; }];
+    supported ?{
+        code 0 137 :bytes_set;
+        code 1 248 :bytes_set;
+        code 2 137 :bytes_set;
+        code 3 241 :bytes_set;
+        opcode 15 = ?{
+            code 4 15 :bytes_set;
+            code 5 175 :bytes_set;
+            code 6 193 :bytes_set;
+            code 7 37 :bytes_set;
+            code 8 255 :bytes_set;
+            code 9 0 :bytes_set;
+            code 10 0 :bytes_set;
+            code 11 0 :bytes_set;
+            code 12 195 :bytes_set;
+        }:{
+            opcode 3 = ?{ code 4 1 :bytes_set; }:{ code 4 41 :bytes_set; };
+            code 5 200 :bytes_set;
+            code 6 37 :bytes_set;
+            code 7 255 :bytes_set;
+            code 8 0 :bytes_set;
+            code 9 0 :bytes_set;
+            code 10 0 :bytes_set;
+            code 11 195 :bytes_set;
+        };
+    }:{
+        0 0 + :drop;
+    };
+    code;
+};
+
+// Emit the state operation variants using the native context ABI:
+// R10 carries the current u8 state, R11 the u64 epoch, RAX the value,
+// and RDX is zero on success or nonzero on an E3001 arithmetic/context
+// trap. The epoch guard runs before any state mutation.
+:emit_word_state_zero<> -> bytes {
+    [code::63 :bytes_new];
+        code 0 73 :bytes_set;
+        code 1 131 :bytes_set;
+        code 2 251 :bytes_set;
+        code 3 255 :bytes_set;
+        code 4 15 :bytes_set;
+        code 5 132 :bytes_set;
+        code 6 42 :bytes_set;
+        code 7 0 :bytes_set;
+        code 8 0 :bytes_set;
+        code 9 0 :bytes_set;
+        code 10 49 :bytes_set;
+        code 11 210 :bytes_set;
+        code 12 137 :bytes_set;
+        code 13 248 :bytes_set;
+        code 14 1 :bytes_set;
+        code 15 240 :bytes_set;
+        code 16 68 :bytes_set;
+        code 17 1 :bytes_set;
+        code 18 208 :bytes_set;
+        code 19 37 :bytes_set;
+        code 20 255 :bytes_set;
+        code 21 0 :bytes_set;
+        code 22 0 :bytes_set;
+        code 23 0 :bytes_set;
+        code 24 69 :bytes_set;
+        code 25 137 :bytes_set;
+        code 26 208 :bytes_set;
+        code 27 69 :bytes_set;
+        code 28 1 :bytes_set;
+        code 29 210 :bytes_set;
+        code 30 69 :bytes_set;
+        code 31 1 :bytes_set;
+        code 32 210 :bytes_set;
+        code 33 69 :bytes_set;
+        code 34 1 :bytes_set;
+        code 35 194 :bytes_set;
+        code 36 65 :bytes_set;
+        code 37 131 :bytes_set;
+        code 38 194 :bytes_set;
+        code 39 1 :bytes_set;
+        code 40 65 :bytes_set;
+        code 41 129 :bytes_set;
+        code 42 226 :bytes_set;
+        code 43 255 :bytes_set;
+        code 44 0 :bytes_set;
+        code 45 0 :bytes_set;
+        code 46 0 :bytes_set;
+        code 47 73 :bytes_set;
+        code 48 131 :bytes_set;
+        code 49 195 :bytes_set;
+        code 50 1 :bytes_set;
+        code 51 195 :bytes_set;
+        code 52 184 :bytes_set;
+        code 53 1 :bytes_set;
+        code 54 48 :bytes_set;
+        code 55 0 :bytes_set;
+        code 56 0 :bytes_set;
+        code 57 186 :bytes_set;
+        code 58 1 :bytes_set;
+        code 59 0 :bytes_set;
+        code 60 0 :bytes_set;
+        code 61 0 :bytes_set;
+        code 62 195 :bytes_set;
+    code;
+};
+:emit_word_state_one<> -> bytes {
+    [code::80 :bytes_new];
+    code 0 73 :bytes_set;
+    code 1 131 :bytes_set;
+    code 2 251 :bytes_set;
+    code 3 255 :bytes_set;
+    code 4 15 :bytes_set;
+    code 5 132 :bytes_set;
+    code 6 59 :bytes_set;
+    code 7 0 :bytes_set;
+    code 8 0 :bytes_set;
+    code 9 0 :bytes_set;
+    code 10 49 :bytes_set;
+    code 11 210 :bytes_set;
+    code 12 137 :bytes_set;
+    code 13 248 :bytes_set;
+    code 14 68 :bytes_set;
+    code 15 49 :bytes_set;
+    code 16 214 :bytes_set;
+    code 17 69 :bytes_set;
+    code 18 137 :bytes_set;
+    code 19 208 :bytes_set;
+    code 20 65 :bytes_set;
+    code 21 131 :bytes_set;
+    code 22 224 :bytes_set;
+    code 23 7 :bytes_set;
+    code 24 68 :bytes_set;
+    code 25 137 :bytes_set;
+    code 26 193 :bytes_set;
+    code 27 64 :bytes_set;
+    code 28 210 :bytes_set;
+    code 29 198 :bytes_set;
+    code 30 64 :bytes_set;
+    code 31 15 :bytes_set;
+    code 32 182 :bytes_set;
+    code 33 246 :bytes_set;
+    code 34 49 :bytes_set;
+    code 35 240 :bytes_set;
+    code 36 37 :bytes_set;
+    code 37 255 :bytes_set;
+    code 38 0 :bytes_set;
+    code 39 0 :bytes_set;
+    code 40 0 :bytes_set;
+    code 41 69 :bytes_set;
+    code 42 137 :bytes_set;
+    code 43 208 :bytes_set;
+    code 44 69 :bytes_set;
+    code 45 1 :bytes_set;
+    code 46 210 :bytes_set;
+    code 47 69 :bytes_set;
+    code 48 1 :bytes_set;
+    code 49 210 :bytes_set;
+    code 50 69 :bytes_set;
+    code 51 1 :bytes_set;
+    code 52 194 :bytes_set;
+    code 53 65 :bytes_set;
+    code 54 131 :bytes_set;
+    code 55 194 :bytes_set;
+    code 56 1 :bytes_set;
+    code 57 65 :bytes_set;
+    code 58 129 :bytes_set;
+    code 59 226 :bytes_set;
+    code 60 255 :bytes_set;
+    code 61 0 :bytes_set;
+    code 62 0 :bytes_set;
+    code 63 0 :bytes_set;
+    code 64 73 :bytes_set;
+    code 65 131 :bytes_set;
+    code 66 195 :bytes_set;
+    code 67 1 :bytes_set;
+    code 68 195 :bytes_set;
+    code 69 184 :bytes_set;
+    code 70 1 :bytes_set;
+    code 71 48 :bytes_set;
+    code 72 0 :bytes_set;
+    code 73 0 :bytes_set;
+    code 74 186 :bytes_set;
+    code 75 1 :bytes_set;
+    code 76 0 :bytes_set;
+    code 77 0 :bytes_set;
+    code 78 0 :bytes_set;
+    code 79 195 :bytes_set;
+    code;
+};
+:emit_word_state_two<> -> bytes {
+    [code::74 :bytes_new];
+    code 0 73 :bytes_set;
+    code 1 131 :bytes_set;
+    code 2 251 :bytes_set;
+    code 3 255 :bytes_set;
+    code 4 15 :bytes_set;
+    code 5 132 :bytes_set;
+    code 6 53 :bytes_set;
+    code 7 0 :bytes_set;
+    code 8 0 :bytes_set;
+    code 9 0 :bytes_set;
+    code 10 49 :bytes_set;
+    code 11 210 :bytes_set;
+    code 12 137 :bytes_set;
+    code 13 248 :bytes_set;
+    code 14 1 :bytes_set;
+    code 15 240 :bytes_set;
+    code 16 69 :bytes_set;
+    code 17 137 :bytes_set;
+    code 18 208 :bytes_set;
+    code 19 69 :bytes_set;
+    code 20 1 :bytes_set;
+    code 21 192 :bytes_set;
+    code 22 65 :bytes_set;
+    code 23 131 :bytes_set;
+    code 24 192 :bytes_set;
+    code 25 1 :bytes_set;
+    code 26 65 :bytes_set;
+    code 27 15 :bytes_set;
+    code 28 175 :bytes_set;
+    code 29 192 :bytes_set;
+    code 30 37 :bytes_set;
+    code 31 255 :bytes_set;
+    code 32 0 :bytes_set;
+    code 33 0 :bytes_set;
+    code 34 0 :bytes_set;
+    code 35 69 :bytes_set;
+    code 36 137 :bytes_set;
+    code 37 208 :bytes_set;
+    code 38 69 :bytes_set;
+    code 39 1 :bytes_set;
+    code 40 210 :bytes_set;
+    code 41 69 :bytes_set;
+    code 42 1 :bytes_set;
+    code 43 210 :bytes_set;
+    code 44 69 :bytes_set;
+    code 45 1 :bytes_set;
+    code 46 194 :bytes_set;
+    code 47 65 :bytes_set;
+    code 48 131 :bytes_set;
+    code 49 194 :bytes_set;
+    code 50 1 :bytes_set;
+    code 51 65 :bytes_set;
+    code 52 129 :bytes_set;
+    code 53 226 :bytes_set;
+    code 54 255 :bytes_set;
+    code 55 0 :bytes_set;
+    code 56 0 :bytes_set;
+    code 57 0 :bytes_set;
+    code 58 73 :bytes_set;
+    code 59 131 :bytes_set;
+    code 60 195 :bytes_set;
+    code 61 1 :bytes_set;
+    code 62 195 :bytes_set;
+    code 63 184 :bytes_set;
+    code 64 1 :bytes_set;
+    code 65 48 :bytes_set;
+    code 66 0 :bytes_set;
+    code 67 0 :bytes_set;
+    code 68 186 :bytes_set;
+    code 69 1 :bytes_set;
+    code 70 0 :bytes_set;
+    code 71 0 :bytes_set;
+    code 72 0 :bytes_set;
+    code 73 195 :bytes_set;
+    code;
+};
+:emit_word_state_three<> -> bytes {
+    [code::193 :bytes_new];
+    code 0 73 :bytes_set;
+    code 1 131 :bytes_set;
+    code 2 251 :bytes_set;
+    code 3 255 :bytes_set;
+    code 4 15 :bytes_set;
+    code 5 132 :bytes_set;
+    code 6 172 :bytes_set;
+    code 7 0 :bytes_set;
+    code 8 0 :bytes_set;
+    code 9 0 :bytes_set;
+    code 10 49 :bytes_set;
+    code 11 210 :bytes_set;
+    code 12 69 :bytes_set;
+    code 13 137 :bytes_set;
+    code 14 208 :bytes_set;
+    code 15 65 :bytes_set;
+    code 16 131 :bytes_set;
+    code 17 224 :bytes_set;
+    code 18 3 :bytes_set;
+    code 19 69 :bytes_set;
+    code 20 133 :bytes_set;
+    code 21 192 :bytes_set;
+    code 22 15 :bytes_set;
+    code 23 132 :bytes_set;
+    code 24 52 :bytes_set;
+    code 25 0 :bytes_set;
+    code 26 0 :bytes_set;
+    code 27 0 :bytes_set;
+    code 28 65 :bytes_set;
+    code 29 131 :bytes_set;
+    code 30 248 :bytes_set;
+    code 31 1 :bytes_set;
+    code 32 15 :bytes_set;
+    code 33 132 :bytes_set;
+    code 34 59 :bytes_set;
+    code 35 0 :bytes_set;
+    code 36 0 :bytes_set;
+    code 37 0 :bytes_set;
+    code 38 65 :bytes_set;
+    code 39 131 :bytes_set;
+    code 40 248 :bytes_set;
+    code 41 2 :bytes_set;
+    code 42 15 :bytes_set;
+    code 43 132 :bytes_set;
+    code 44 83 :bytes_set;
+    code 45 0 :bytes_set;
+    code 46 0 :bytes_set;
+    code 47 0 :bytes_set;
+    code 48 137 :bytes_set;
+    code 49 248 :bytes_set;
+    code 50 1 :bytes_set;
+    code 51 240 :bytes_set;
+    code 52 69 :bytes_set;
+    code 53 137 :bytes_set;
+    code 54 208 :bytes_set;
+    code 55 65 :bytes_set;
+    code 56 131 :bytes_set;
+    code 57 224 :bytes_set;
+    code 58 7 :bytes_set;
+    code 59 68 :bytes_set;
+    code 60 137 :bytes_set;
+    code 61 193 :bytes_set;
+    code 62 210 :bytes_set;
+    code 63 192 :bytes_set;
+    code 64 15 :bytes_set;
+    code 65 182 :bytes_set;
+    code 66 192 :bytes_set;
+    code 67 68 :bytes_set;
+    code 68 49 :bytes_set;
+    code 69 208 :bytes_set;
+    code 70 37 :bytes_set;
+    code 71 255 :bytes_set;
+    code 72 0 :bytes_set;
+    code 73 0 :bytes_set;
+    code 74 0 :bytes_set;
+    code 75 233 :bytes_set;
+    code 76 74 :bytes_set;
+    code 77 0 :bytes_set;
+    code 78 0 :bytes_set;
+    code 79 0 :bytes_set;
+    code 80 137 :bytes_set;
+    code 81 248 :bytes_set;
+    code 82 1 :bytes_set;
+    code 83 240 :bytes_set;
+    code 84 68 :bytes_set;
+    code 85 1 :bytes_set;
+    code 86 208 :bytes_set;
+    code 87 37 :bytes_set;
+    code 88 255 :bytes_set;
+    code 89 0 :bytes_set;
+    code 90 0 :bytes_set;
+    code 91 0 :bytes_set;
+    code 92 233 :bytes_set;
+    code 93 57 :bytes_set;
+    code 94 0 :bytes_set;
+    code 95 0 :bytes_set;
+    code 96 0 :bytes_set;
+    code 97 137 :bytes_set;
+    code 98 248 :bytes_set;
+    code 99 68 :bytes_set;
+    code 100 49 :bytes_set;
+    code 101 214 :bytes_set;
+    code 102 69 :bytes_set;
+    code 103 137 :bytes_set;
+    code 104 208 :bytes_set;
+    code 105 65 :bytes_set;
+    code 106 131 :bytes_set;
+    code 107 224 :bytes_set;
+    code 108 7 :bytes_set;
+    code 109 68 :bytes_set;
+    code 110 137 :bytes_set;
+    code 111 193 :bytes_set;
+    code 112 64 :bytes_set;
+    code 113 210 :bytes_set;
+    code 114 198 :bytes_set;
+    code 115 64 :bytes_set;
+    code 116 15 :bytes_set;
+    code 117 182 :bytes_set;
+    code 118 246 :bytes_set;
+    code 119 49 :bytes_set;
+    code 120 240 :bytes_set;
+    code 121 37 :bytes_set;
+    code 122 255 :bytes_set;
+    code 123 0 :bytes_set;
+    code 124 0 :bytes_set;
+    code 125 0 :bytes_set;
+    code 126 233 :bytes_set;
+    code 127 23 :bytes_set;
+    code 128 0 :bytes_set;
+    code 129 0 :bytes_set;
+    code 130 0 :bytes_set;
+    code 131 137 :bytes_set;
+    code 132 248 :bytes_set;
+    code 133 1 :bytes_set;
+    code 134 240 :bytes_set;
+    code 135 69 :bytes_set;
+    code 136 137 :bytes_set;
+    code 137 208 :bytes_set;
+    code 138 69 :bytes_set;
+    code 139 1 :bytes_set;
+    code 140 192 :bytes_set;
+    code 141 65 :bytes_set;
+    code 142 131 :bytes_set;
+    code 143 192 :bytes_set;
+    code 144 1 :bytes_set;
+    code 145 65 :bytes_set;
+    code 146 15 :bytes_set;
+    code 147 175 :bytes_set;
+    code 148 192 :bytes_set;
+    code 149 37 :bytes_set;
+    code 150 255 :bytes_set;
+    code 151 0 :bytes_set;
+    code 152 0 :bytes_set;
+    code 153 0 :bytes_set;
+    code 154 69 :bytes_set;
+    code 155 137 :bytes_set;
+    code 156 208 :bytes_set;
+    code 157 69 :bytes_set;
+    code 158 1 :bytes_set;
+    code 159 210 :bytes_set;
+    code 160 69 :bytes_set;
+    code 161 1 :bytes_set;
+    code 162 210 :bytes_set;
+    code 163 69 :bytes_set;
+    code 164 1 :bytes_set;
+    code 165 194 :bytes_set;
+    code 166 65 :bytes_set;
+    code 167 131 :bytes_set;
+    code 168 194 :bytes_set;
+    code 169 1 :bytes_set;
+    code 170 65 :bytes_set;
+    code 171 129 :bytes_set;
+    code 172 226 :bytes_set;
+    code 173 255 :bytes_set;
+    code 174 0 :bytes_set;
+    code 175 0 :bytes_set;
+    code 176 0 :bytes_set;
+    code 177 73 :bytes_set;
+    code 178 131 :bytes_set;
+    code 179 195 :bytes_set;
+    code 180 1 :bytes_set;
+    code 181 195 :bytes_set;
+    code 182 184 :bytes_set;
+    code 183 1 :bytes_set;
+    code 184 48 :bytes_set;
+    code 185 0 :bytes_set;
+    code 186 0 :bytes_set;
+    code 187 186 :bytes_set;
+    code 188 1 :bytes_set;
+    code 189 0 :bytes_set;
+    code 190 0 :bytes_set;
+    code 191 0 :bytes_set;
+    code 192 195 :bytes_set;
+    code;
+};
+:emit_word_state<variant:word> -> bytes {
+    variant 0 = ?{ :emit_word_state_zero; }:{
+        variant 1 = ?{ :emit_word_state_one; }:{
+            variant 2 = ?{ :emit_word_state_two; }:{
+                variant 3 = ?{ :emit_word_state_three; }:{
+                    0 :bytes_new;
+                };
+            };
+        };
+    };
+};
+
+// The IR-facing entry point uses the generic record boundary shared by the
+// current self-host modules. It repeats the small verifier obligations here:
+// malformed effect/token metadata or an unsupported opcode produces an empty
+// byte handle instead of executable bytes. Pure context-preserving word
+// binaries and state variants 0-3 reach the encoder; higher variants remain
+// explicitly unsupported.
+:emit_word_ir<instruction:record> -> bytes {
+    [opcode::instruction 0 :record_get];
+    [effect::instruction 6 :record_get];
+    [context_in::instruction 4 :record_get];
+    [context_out::instruction 5 :record_get];
+    [pure_valid::effect 0 = context_in context_out = :and
+        opcode 3 = opcode 14 = :or opcode 15 = :or :and];
+    [state_variant::opcode 2 = ?{ 0; }:{ instruction 1 :record_get; }];
+    [state_valid::opcode 2 = opcode 13 = :or
+        effect 3 = :and
+        context_in 255 < :and
+        context_out context_in 1 + = :and
+        state_variant 3 <= :and];
+    pure_valid ?{
+        opcode :emit_word_binary;
+    }:{
+        state_valid ?{
+            state_variant :emit_word_state;
+        }:{
+            0 :bytes_new;
+        };
+    };
+};
+
+// ---------------------------------------------------------------------------
+// General straight-line code generator.
+//
+// Unlike the fixed byte tables above, this walks a whole verified linear IR
+// sequence and emits one x86-64 System V function for it. Frame layout:
+//
+//   push rbp; push r9; push r8; push rcx; push rdx; push rsi; push rdi
+//   mov rbp, rsp; sub rsp, 128
+//
+// so parameter p lives at [rbp + 8*p] and value id v at [rbp - 4*(v+1)].
+// Every access therefore fits a disp8, and parameter registers survive the
+// EDX/ECX clobbers of division. Word results are re-masked with movzx after
+// each operation so the observable u8 wrapping matches the VM. Success returns
+// RDX=0; division or remainder by zero returns RAX=0x3001, RDX=1 (E3001).
+// ---------------------------------------------------------------------------
+
+:cg_put<code:bytes at:u16 value:word> -> u16 {
+    code at value :bytes_set_u16;
+    at 1 :u16_from_word :u16_add;
+};
+
+:cg_put2<code:bytes at:u16 a:word b:word> -> u16 {
+    [next::code at a :cg_put];
+    code next b :cg_put;
+};
+
+:cg_put3<code:bytes at:u16 a:word b:word c:word> -> u16 {
+    [next::code at a b :cg_put2];
+    code next c :cg_put;
+};
+
+:cg_put4<code:bytes at:u16 a:word b:word c:word d:word> -> u16 {
+    [next::code at a b :cg_put2];
+    code next c d :cg_put2;
+};
+
+:cg_put5<code:bytes at:u16 a:word b:word c:word d:word e:word> -> u16 {
+    [next::code at a b c :cg_put3];
+    code next d e :cg_put2;
+};
+
+// disp8 of value slot v, i.e. the two's complement byte of -4*(v+1).
+:cg_slot<value:word> -> word {
+    value 1 + 4 * 255 ^ 1 +;
+};
+
+// mov eax, [rbp + slot(v)]
+:cg_load_eax<code:bytes at:u16 value:word> -> u16 {
+    code at 139 69 value :cg_slot :cg_put3;
+};
+
+// mov ecx, [rbp + slot(v)]
+:cg_load_ecx<code:bytes at:u16 value:word> -> u16 {
+    code at 139 77 value :cg_slot :cg_put3;
+};
+
+// mov edx, [rbp + slot(v)]
+:cg_load_edx<code:bytes at:u16 value:word> -> u16 {
+    code at 139 85 value :cg_slot :cg_put3;
+};
+
+// mov [rbp + slot(v)], eax
+:cg_store_eax<code:bytes at:u16 value:word> -> u16 {
+    code at 137 69 value :cg_slot :cg_put3;
+};
+
+// movzx eax, al
+:cg_mask_eax<code:bytes at:u16> -> u16 {
+    code at 15 182 192 :cg_put3;
+};
+
+// mov rsp, rbp; add rsp, 48; pop rbp; ret
+:cg_leave<code:bytes at:u16> -> u16 {
+    [next::code at 72 137 236 :cg_put3];
+    [after::code next 72 131 196 48 :cg_put4];
+    code after 93 195 :cg_put2;
+};
+
+// test ecx, ecx; jnz +19; mov eax, 0x3001; mov edx, 1; <leave>
+:cg_zero_divisor_guard<code:bytes at:u16> -> u16 {
+    [guard::code at 133 201 117 19 :cg_put4];
+    [status::code guard 184 1 48 0 0 :cg_put5];
+    [flag::code status 186 1 0 0 0 :cg_put5];
+    code flag :cg_leave;
+};
+
+// setcc opcode byte for the linear comparison IR opcodes 18..23
+// (=, !=, <, <=, >, >=) using unsigned conditions.
+:cg_setcc<opcode:word> -> word {
+    opcode 18 = ?{ 148; }:{
+        opcode 19 = ?{ 149; }:{
+            opcode 20 = ?{ 146; }:{
+                opcode 21 = ?{ 150; }:{
+                    opcode 22 = ?{ 151; }:{ 147; };
+                };
+            };
+        };
+    };
+};
+
+:cg_pure_binary_opcode<opcode:word> -> bool {
+    opcode 3 = opcode 14 = :or opcode 15 = :or
+    opcode 16 = :or opcode 17 = :or
+    opcode 18 >= opcode 23 <= :and :or
+    opcode 25 = :or opcode 26 = :or;
+};
+
+:cg_u16_hi<value:u16> -> word {
+    [base::255 :u16_from_word 1 :u16_from_word :u16_add];
+    value base :u16_div :u16_to_word;
+};
+
+:cg_u16_lo<value:u16> -> word {
+    [base::255 :u16_from_word 1 :u16_from_word :u16_add];
+    value base :u16_rem :u16_to_word;
+};
+
+:cg_u16_from_hi_lo<hi:word lo:word> -> u16 {
+    [base::255 :u16_from_word 1 :u16_from_word :u16_add];
+    hi :u16_from_word base :u16_mul lo :u16_from_word :u16_add;
+};
+
+// Patch a forward rel32 displacement at patch_site to reach target.
+:cg_patch_rel32<code:bytes patch_site:u16 target:u16> {
+    [after::patch_site 4 :u16_from_word :u16_add];
+    [rel::target after :u16_sub];
+    [lo::rel :cg_u16_lo];
+    [hi::rel :cg_u16_hi];
+    [p1::patch_site 1 :u16_from_word :u16_add];
+    [p2::patch_site 2 :u16_from_word :u16_add];
+    [p3::patch_site 3 :u16_from_word :u16_add];
+    code patch_site lo :bytes_set_u16;
+    code p1 hi :bytes_set_u16;
+    code p2 0 :bytes_set_u16;
+    code p3 0 :bytes_set_u16;
+};
+
+:cg_copy32<dst:array dst_base:word src:array src_base:word> {
+    [i::0];
+    32 #{
+        dst dst_base i + src src_base i + :array_get :array_set;
+        i 1 + -> i;
+    };
+};
+
+:cg_emit_value_op<code:bytes at:u16 opcode:word result:word lhs:word rhs:word> -> u16 {
+    [pos::at];
+    [constant_op::opcode 1 = opcode 6 = :or];
+    [load_op::opcode 5 =];
+    [not_op::opcode 24 =];
+    [divide_op::opcode 16 = opcode 17 = :or];
+    constant_op ?{
+        code pos 184 lhs 0 0 0 :cg_put5 -> pos;
+    }:{
+        load_op ?{
+            code pos 139 69 lhs 8 * :cg_put3 -> pos;
+            code pos :cg_mask_eax -> pos;
+        }:{
+            not_op ?{
+                code pos lhs :cg_load_eax -> pos;
+                code pos 131 240 1 :cg_put3 -> pos;
+            }:{
+                code pos lhs :cg_load_eax -> pos;
+                code pos rhs :cg_load_ecx -> pos;
+                opcode 3 = ?{
+                    code pos 1 200 :cg_put2 -> pos;
+                }:{
+                    opcode 14 = ?{
+                        code pos 41 200 :cg_put2 -> pos;
+                    }:{
+                        opcode 15 = ?{
+                            code pos 15 175 193 :cg_put3 -> pos;
+                        }:{
+                            divide_op ?{
+                                code pos :cg_zero_divisor_guard -> pos;
+                                code pos 49 210 247 241 :cg_put4 -> pos;
+                                opcode 17 = ?{
+                                    code pos 137 208 :cg_put2 -> pos;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                            }:{
+                                opcode 25 = ?{
+                                    code pos 33 200 :cg_put2 -> pos;
+                                }:{
+                                    opcode 26 = ?{
+                                        code pos 9 200 :cg_put2 -> pos;
+                                    }:{
+                                        code pos 57 200 :cg_put2 -> pos;
+                                        code pos 15 opcode :cg_setcc 192
+                                            :cg_put3 -> pos;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+                code pos :cg_mask_eax -> pos;
+            };
+        };
+    };
+    code pos result :cg_store_eax;
+};
+
+:cg_emit_then_phis<code:bytes at:u16 sequence:array pstart:word pcount:word> -> u16 {
+    [pos::at];
+    [k::0];
+    31 #{
+        k pcount < ?{
+            [pbase::pstart k + 8 * 3 +];
+            [pres::sequence pbase 1 + :array_get];
+            [pthen::sequence pbase 2 + :array_get];
+            code pos pthen :cg_load_eax -> pos;
+            code pos pres :cg_store_eax -> pos;
+        }:{
+            0 0 + :drop;
+        };
+        k 1 + -> k;
+    };
+    pos;
+};
+
+:cg_zero32<dst:array dst_base:word> {
+    [i::0];
+    32 #{
+        dst dst_base i + 0 :array_set;
+        i 1 + -> i;
+    };
+};
+
+:cg_copy8<dst:array dst_base:word src:array src_base:word> {
+    [i::0];
+    8 #{
+        dst dst_base i + src src_base i + :array_get :array_set;
+        i 1 + -> i;
+    };
+};
+
+// Low byte of negative disp32 = -(148 + slot * 4) for 8 local slots.
+:cg_local_disp0<slot:word> -> word {
+    108 slot 4 * -;
+};
+
+// mov [rbp + local_disp32(slot)], eax
+:cg_local_store_eax<code:bytes at:u16 slot:word> -> u16 {
+    [b0::slot :cg_local_disp0];
+    [next::code at 137 133 b0 :cg_put3];
+    code next 255 255 255 :cg_put3;
+};
+
+// mov eax, [rbp + local_disp32(slot)]
+:cg_local_load_eax<code:bytes at:u16 slot:word> -> u16 {
+    [b0::slot :cg_local_disp0];
+    [next::code at 139 133 b0 :cg_put3];
+    code next 255 255 255 :cg_put3;
+};
+
+// Check epoch overflow (r11 == u64::MAX -> E3001) and advance r10/r11.
+:cg_emit_context_commit<code:bytes at:u16> -> u16 {
+    [pos::at];
+    code pos 73 131 251 255 :cg_put4 -> pos;
+    code pos 117 19 :cg_put2 -> pos;
+    code pos 184 1 48 0 0 :cg_put5 -> pos;
+    code pos 186 1 0 0 0 :cg_put5 -> pos;
+    code pos :cg_leave -> pos;
+    code pos 69 107 210 5 :cg_put4 -> pos;
+    code pos 65 131 194 1 :cg_put4 -> pos;
+    code pos 65 129 226 255 :cg_put4 -> pos;
+    code pos 0 0 0 :cg_put3 -> pos;
+    code pos 73 131 195 1 :cg_put4;
+};
+
+:cg_emit_state_v0<code:bytes at:u16> -> u16 {
+    [pos::at];
+    code pos 1 208 1 240 :cg_put4 -> pos;
+    code pos :cg_mask_eax;
+};
+
+:cg_emit_state_v1<code:bytes at:u16> -> u16 {
+    [pos::at];
+    code pos 49 242 137 241 :cg_put4 -> pos;
+    code pos 131 225 7 210 194 :cg_put5 -> pos;
+    code pos 49 208 :cg_put2 -> pos;
+    code pos :cg_mask_eax;
+};
+
+:cg_emit_state_v2<code:bytes at:u16> -> u16 {
+    [pos::at];
+    code pos 1 208 137 241 :cg_put4 -> pos;
+    code pos 1 201 131 193 1 :cg_put5 -> pos;
+    code pos 15 175 193 :cg_put3 -> pos;
+    code pos :cg_mask_eax;
+};
+
+:cg_emit_state_v3_arm<code:bytes at:u16> -> u16 {
+    [pos::at];
+    code pos 1 208 137 241 :cg_put4 -> pos;
+    code pos 131 225 7 210 192 :cg_put5 -> pos;
+    code pos 49 240 :cg_put2 -> pos;
+    code pos :cg_mask_eax;
+};
+
+// Emit state operation (~0..~3) using R10 (outside snapshot) or [rbp - 180]
+// (inside snapshot), then store to result and optionally commit R10/R11.
+:cg_emit_state_op<code:bytes at:u16 variant:word result:word lhs:word rhs:word in_snap:bool> -> u16 {
+    [pos::at];
+    code pos lhs :cg_load_eax -> pos;
+    code pos rhs :cg_load_edx -> pos;
+    in_snap ?{
+        code pos 139 181 76 :cg_put3 -> pos;
+        code pos 255 255 255 :cg_put3 -> pos;
+    }:{
+        code pos 68 137 214 :cg_put3 -> pos;
+        code pos 129 230 255 :cg_put3 -> pos;
+        code pos 0 0 0 :cg_put3 -> pos;
+    };
+    variant 0 = ?{
+        code pos :cg_emit_state_v0 -> pos;
+    }:{
+        variant 1 = ?{
+            code pos :cg_emit_state_v1 -> pos;
+        }:{
+            variant 2 = ?{
+                code pos :cg_emit_state_v2 -> pos;
+            }:{
+                // Dynamic dispatch on (esi & 3)
+                code pos 137 241 131 225 3 :cg_put5 -> pos;
+                code pos 131 249 0 15 132 :cg_put5 -> pos;
+                [p0::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code pos 131 249 1 15 132 :cg_put5 -> pos;
+                [p1::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code pos 131 249 2 15 132 :cg_put5 -> pos;
+                [p2::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code pos :cg_emit_state_v3_arm -> pos;
+                code pos 233 :cg_put -> pos;
+                [j3::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code p0 pos :cg_patch_rel32;
+                code pos :cg_emit_state_v0 -> pos;
+                code pos 233 :cg_put -> pos;
+                [j0::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code p1 pos :cg_patch_rel32;
+                code pos :cg_emit_state_v1 -> pos;
+                code pos 233 :cg_put -> pos;
+                [j1::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code p2 pos :cg_patch_rel32;
+                code pos :cg_emit_state_v2 -> pos;
+                code j3 pos :cg_patch_rel32;
+                code j0 pos :cg_patch_rel32;
+                code j1 pos :cg_patch_rel32;
+            };
+        };
+    };
+    code pos result :cg_store_eax -> pos;
+    in_snap ?{
+        0 0 + :drop;
+    }:{
+        code pos :cg_emit_context_commit -> pos;
+    };
+    pos;
+};
+
+// Low byte of negative disp32 = -(132 + level * 4) for repeat counters.
+:cg_counter_disp0<level:word> -> word {
+    124 level 4 * -;
+};
+
+// Emit loop counter initialization, loop head label, zero check, and jz rel32.
+:cg_emit_repeat_header<code:bytes at:u16 level:word count:word head_lo:array head_hi:array patch_lo:array patch_hi:array> -> u16 {
+    [pos::at];
+    [b0::level :cg_counter_disp0];
+    code pos 199 133 b0 255 255 :cg_put5 -> pos;
+    code pos 255 count 0 0 0 :cg_put5 -> pos;
+    head_lo level pos :cg_u16_lo :array_set;
+    head_hi level pos :cg_u16_hi :array_set;
+    code pos 131 189 b0 255 :cg_put4 -> pos;
+    code pos 255 255 0 :cg_put3 -> pos;
+    code pos 15 132 :cg_put2 -> pos;
+    patch_lo level pos :cg_u16_lo :array_set;
+    patch_hi level pos :cg_u16_hi :array_set;
+    code pos 0 0 0 0 :cg_put4;
+};
+
+// Pop staged LOOP_NEXT values in reverse order into their LOOP_PHI slots.
+:cg_emit_loop_pops<code:bytes at:u16 sequence:array nstart:word ncount:word> -> u16 {
+    [pos::at];
+    [k::0];
+    31 #{
+        k ncount < ?{
+            [rev::ncount 1 - k -];
+            [nbase::nstart rev + 8 * 3 +];
+            [target_phi::sequence nbase 2 + :array_get];
+            code pos 88 :cg_put -> pos;
+            code pos target_phi :cg_store_eax -> pos;
+        }:{
+            0 0 + :drop;
+        };
+        k 1 + -> k;
+    };
+    pos;
+};
+
+// Emit dec counter and backward jmp rel32 to head.
+:cg_emit_repeat_tail<code:bytes at:u16 level:word head:u16> -> u16 {
+    [pos::at];
+    [b0::level :cg_counter_disp0];
+    code pos 255 141 b0 :cg_put3 -> pos;
+    code pos 255 255 255 :cg_put3 -> pos;
+    [next_ip::pos 5 :u16_from_word :u16_add];
+    [dist::next_ip head :u16_sub];
+    [base::255 :u16_from_word 1 :u16_from_word :u16_add];
+    [max16::255 :u16_from_word base :u16_mul 255 :u16_from_word :u16_add];
+    [neg16::max16 dist :u16_sub 1 :u16_from_word :u16_add];
+    [lo::neg16 :cg_u16_lo];
+    [hi::neg16 :cg_u16_hi];
+    code pos 233 lo hi 255 255 :cg_put5;
+};
+
+// Patch a signed 4-byte rel32 displacement (forward or backward) at patch_site.
+:cg_patch_rel32_signed<code:bytes patch_site:u16 target:u16> {
+    [after::patch_site 4 :u16_from_word :u16_add];
+    [p1::patch_site 1 :u16_from_word :u16_add];
+    [p2::patch_site 2 :u16_from_word :u16_add];
+    [p3::patch_site 3 :u16_from_word :u16_add];
+    target after :u16_lt ?{
+        [dist::after target :u16_sub];
+        [base::255 :u16_from_word 1 :u16_from_word :u16_add];
+        [max16::255 :u16_from_word base :u16_mul 255 :u16_from_word :u16_add];
+        [neg16::max16 dist :u16_sub 1 :u16_from_word :u16_add];
+        code patch_site neg16 :cg_u16_lo :bytes_set_u16;
+        code p1 neg16 :cg_u16_hi :bytes_set_u16;
+        code p2 255 :bytes_set_u16;
+        code p3 255 :bytes_set_u16;
+    }:{
+        [rel::target after :u16_sub];
+        code patch_site rel :cg_u16_lo :bytes_set_u16;
+        code p1 rel :cg_u16_hi :bytes_set_u16;
+        code p2 0 :bytes_set_u16;
+        code p3 0 :bytes_set_u16;
+    };
+};
+
+// Load value slot into the arg_idx-th System V argument register (edi..r9d).
+:cg_load_arg_reg<code:bytes at:u16 arg_idx:word val_id:word> -> u16 {
+    [slot::val_id :cg_slot];
+    arg_idx 0 = ?{
+        code at 139 125 slot :cg_put3;
+    }:{
+        arg_idx 1 = ?{
+            code at 139 117 slot :cg_put3;
+        }:{
+            arg_idx 2 = ?{
+                code at 139 85 slot :cg_put3;
+            }:{
+                arg_idx 3 = ?{
+                    code at 139 77 slot :cg_put3;
+                }:{
+                    arg_idx 4 = ?{
+                        code at 68 139 69 slot :cg_put4;
+                    }:{
+                        code at 68 139 77 slot :cg_put4;
+                    };
+                };
+            };
+        };
+    };
+};
+
+:cg_emit_linear_value_step<code:bytes at:u16 sequence:array base:word parameter_count:word in_phi:bool vis:array next_val:word> -> u16 {
+    [opcode::sequence base :array_get];
+    [result::sequence base 1 + :array_get];
+    [lhs::sequence base 2 + :array_get];
+    [rhs::sequence base 3 + :array_get];
+    [context_in::sequence base 4 + :array_get];
+    [context_out::sequence base 5 + :array_get];
+    [effect::sequence base 6 + :array_get];
+    [constant_op::opcode 1 = opcode 6 = :or];
+    [load_op::opcode 5 =];
+    [binary_op::opcode :cg_pure_binary_opcode];
+    [divide_op::opcode 16 = opcode 17 = :or];
+    [expected_effect::divide_op ?{ 8; }:{ 0; }];
+    [operands_ok::constant_op ?{
+        opcode 6 = ?{ lhs 1 <=; }:{ true; };
+    }:{
+        load_op ?{ lhs parameter_count <; }:{
+            binary_op ?{
+                lhs next_val < rhs next_val < :and ?{
+                    vis lhs :array_get 1 = vis rhs :array_get 1 = :and;
+                }:{
+                    false;
+                };
+            }:{
+                lhs next_val < ?{
+                    vis lhs :array_get 1 =;
+                }:{
+                    false;
+                };
+            };
+        };
+    }];
+    [record_ok::in_phi :not result next_val = :and next_val 31 < :and
+        context_in context_out = :and
+        effect expected_effect = :and operands_ok :and];
+    record_ok ?{
+        [next_at::code at opcode result lhs rhs :cg_emit_value_op];
+        vis result 1 :array_set;
+        next_at;
+    }:{
+        0 :u16_from_word;
+    };
+};
+
+:cg_emit_linear_local_step<code:bytes at:u16 sequence:array base:word in_phi:bool vis:array local_init:array next_val:word> -> u16 {
+    [opcode::sequence base :array_get];
+    [result::sequence base 1 + :array_get];
+    [lhs::sequence base 2 + :array_get];
+    [rhs::sequence base 3 + :array_get];
+    [context_in::sequence base 4 + :array_get];
+    [context_out::sequence base 5 + :array_get];
+    [effect::sequence base 6 + :array_get];
+    opcode 48 = ?{
+        [val_ok::rhs next_val < ?{
+            vis rhs :array_get 1 =;
+        }:{
+            false;
+        }];
+        [record_ok::in_phi :not result 0 = :and
+            lhs 8 < :and context_in context_out = :and
+            effect 0 = :and val_ok :and];
+        record_ok ?{
+            [p::code at rhs :cg_load_eax];
+            code p lhs :cg_local_store_eax -> p;
+            local_init lhs 1 :array_set;
+            p;
+        }:{
+            0 :u16_from_word;
+        };
+    }:{
+        [slot_ok::lhs 8 < ?{
+            local_init lhs :array_get 1 =;
+        }:{
+            false;
+        }];
+        [record_ok::in_phi :not result next_val = :and
+            next_val 31 < :and rhs 0 = :and
+            context_in context_out = :and
+            effect 0 = :and slot_ok :and];
+        record_ok ?{
+            [p::code at lhs :cg_local_load_eax];
+            code p result :cg_store_eax -> p;
+            vis result 1 :array_set;
+            p;
+        }:{
+            0 :u16_from_word;
+        };
+    };
+};
+
+:cg_emit_linear_state_step<code:bytes at:u16 sequence:array base:word in_phi:bool snap_depth:word vis:array next_val:word> -> u16 {
+    [opcode::sequence base :array_get];
+    [result::sequence base 1 + :array_get];
+    [lhs::sequence base 2 + :array_get];
+    [rhs::sequence base 3 + :array_get];
+    [context_in::sequence base 4 + :array_get];
+    [context_out::sequence base 5 + :array_get];
+    [effect::sequence base 6 + :array_get];
+    [in_snap::snap_depth 0 >];
+    [exp_ctx::in_snap ?{ context_in; }:{ context_in 1 +; }];
+    [exp_eff::in_snap ?{ 1; }:{ 3; }];
+    [args_ok::lhs next_val < rhs next_val < :and ?{
+        vis lhs :array_get 1 =
+        vis rhs :array_get 1 = :and;
+    }:{
+        false;
+    }];
+    [record_ok::in_phi :not result next_val = :and
+        next_val 31 < :and context_out exp_ctx = :and
+        effect exp_eff = :and args_ok :and];
+    record_ok ?{
+        [p::code at opcode 50 - result lhs rhs in_snap :cg_emit_state_op];
+        vis result 1 :array_set;
+        p;
+    }:{
+        0 :u16_from_word;
+    };
+};
+
+:cg_emit_linear_snap_step<code:bytes at:u16 sequence:array base:word in_phi:bool depth:word snap_depth:word phase:array local_init:array entry_local_init:array> -> u16 {
+    [opcode::sequence base :array_get];
+    [result::sequence base 1 + :array_get];
+    [lhs::sequence base 2 + :array_get];
+    [rhs::sequence base 3 + :array_get];
+    [context_in::sequence base 4 + :array_get];
+    [context_out::sequence base 5 + :array_get];
+    [effect::sequence base 6 + :array_get];
+    opcode 54 = ?{
+        [record_ok::in_phi :not depth 4 < :and
+            result 0 = :and lhs 0 = :and rhs 0 = :and
+            context_in context_out = :and effect 0 = :and];
+        record_ok ?{
+            [p::at];
+            snap_depth 0 = ?{
+                code p 68 137 208 :cg_put3 -> p;
+                code p :cg_mask_eax -> p;
+                code p 137 133 76 :cg_put3 -> p;
+                code p 255 255 255 :cg_put3 -> p;
+            }:{
+                0 0 + :drop;
+            };
+            entry_local_init depth 8 * local_init 0 :cg_copy8;
+            phase depth 6 :array_set;
+            p;
+        }:{
+            0 :u16_from_word;
+        };
+    }:{
+        [level::depth 0 > ?{ depth 1 -; }:{ 0; }];
+        [in_snap_frame::depth 0 > snap_depth 0 > :and ?{
+            phase level :array_get 6 =;
+        }:{
+            false;
+        }];
+        [outermost::snap_depth 1 =];
+        [exp_ctx::outermost ?{ context_in 1 +; }:{ context_in; }];
+        [exp_eff::outermost ?{ 11; }:{ 0; }];
+        [record_ok::in_snap_frame result 0 = :and
+            lhs 0 = :and rhs 0 = :and
+            context_out exp_ctx = :and
+            effect exp_eff = :and];
+        record_ok ?{
+            [p::at];
+            outermost ?{
+                code p :cg_emit_context_commit -> p;
+            }:{
+                0 0 + :drop;
+            };
+            local_init 0 entry_local_init level 8 * :cg_copy8;
+            p;
+        }:{
+            0 :u16_from_word;
+        };
+    };
+};
+
+:cg_emit_linear_call_op<code:bytes at:u16 sequence:array base:word callee_count:word staged_args:word snap_depth:word next_val:word cc:word vis:array call_patch_lo:array call_patch_hi:array> -> u16 {
+    [result::sequence base 1 + :array_get];
+    [lhs::sequence base 2 + :array_get];
+    [rhs::sequence base 3 + :array_get];
+    [context_in::sequence base 4 + :array_get];
+    [context_out::sequence base 5 + :array_get];
+    [effect::sequence base 6 + :array_get];
+    [eff_ok::effect 0 = effect 3 = :or effect 8 = :or];
+    [exp_ctx::effect 3 = ?{ context_in 1 +; }:{ context_in; }];
+    [snap_ok::effect 3 = ?{ snap_depth 0 =; }:{ true; }];
+    [record_ok::callee_count 0 >
+        result next_val = :and next_val 31 < :and
+        lhs callee_count < :and rhs staged_args = :and
+        cc 16 < :and eff_ok :and
+        context_out exp_ctx = :and snap_ok :and];
+    record_ok ?{
+        [p::code at 232 :cg_put];
+        call_patch_lo cc p :cg_u16_lo :array_set;
+        call_patch_hi cc p :cg_u16_hi :array_set;
+        code p 0 0 0 0 :cg_put4 -> p;
+        code p 133 210 116 9 :cg_put4 -> p;
+        code p :cg_leave -> p;
+        code p result :cg_store_eax -> p;
+        vis result 1 :array_set;
+        p;
+    }:{
+        0 :u16_from_word;
+    };
+};
+
+:cg_emit_linear_end_step<code:bytes at:u16 sequence:array base:word depth:word phase:array phi_count:array phi_start:array then_patch_lo:array then_patch_hi:array vis:array entry_vis:array> -> u16 {
+    [result::sequence base 1 + :array_get];
+    [lhs::sequence base 2 + :array_get];
+    [rhs::sequence base 3 + :array_get];
+    [context_in::sequence base 4 + :array_get];
+    [context_out::sequence base 5 + :array_get];
+    [effect::sequence base 6 + :array_get];
+    [level::depth 0 > ?{ depth 1 -; }:{ 0; }];
+    [cur_phase::depth 0 > ?{ phase level :array_get; }:{ 99; }];
+    [phase_ok::cur_phase 1 = cur_phase 2 = :or];
+    [record_ok::phase_ok result 0 = :and lhs 0 = :and rhs 0 = :and
+        context_in context_out = :and effect 0 = :and];
+    record_ok ?{
+        [p::at];
+        [pcount::phi_count level :array_get];
+        [tp::then_patch_hi level :array_get
+            then_patch_lo level :array_get :cg_u16_from_hi_lo];
+        pcount 0 = ?{
+            vis 0 entry_vis level 32 * :cg_copy32;
+            code tp p :cg_patch_rel32;
+        }:{
+            code p 233 :cg_put -> p;
+            [end_patch::p];
+            code p 0 0 0 0 :cg_put4 -> p;
+            code tp p :cg_patch_rel32;
+            [pstart::phi_start level :array_get];
+            code p sequence pstart pcount :cg_emit_then_phis -> p;
+            code end_patch p :cg_patch_rel32;
+        };
+        p;
+    }:{
+        0 :u16_from_word;
+    };
+};
+
+:cg_emit_linear_loop_phi_step<code:bytes at:u16 sequence:array base:word depth:word next_val:word phase:array vis:array entry_vis:array loop_phi_mask:array> -> u16 {
+    [result::sequence base 1 + :array_get];
+    [lhs::sequence base 2 + :array_get];
+    [rhs::sequence base 3 + :array_get];
+    [context_in::sequence base 4 + :array_get];
+    [context_out::sequence base 5 + :array_get];
+    [effect::sequence base 6 + :array_get];
+    [level::depth 0 > ?{ depth 1 -; }:{ 0; }];
+    [in_init::depth 0 > ?{ phase level :array_get 3 =; }:{ false; }];
+    [src_ok::in_init lhs next_val < :and ?{
+        entry_vis level 32 * lhs + :array_get 1 =
+        loop_phi_mask level 32 * lhs + :array_get 0 = :and;
+    }:{
+        false;
+    }];
+    [record_ok::in_init result next_val = :and next_val 31 < :and
+        rhs 0 = :and context_in context_out = :and
+        effect 0 = :and src_ok :and];
+    record_ok ?{
+        [p::code at lhs :cg_load_eax];
+        code p result :cg_store_eax -> p;
+        vis result 1 :array_set;
+        entry_vis level 32 * result + 1 :array_set;
+        loop_phi_mask level 32 * result + 1 :array_set;
+        p;
+    }:{
+        0 :u16_from_word;
+    };
+};
+
+:cg_emit_linear_loop_next_step<code:bytes at:u16 sequence:array base:word index:word depth:word next_val:word phase:array vis:array loop_phi_mask:array phi_start:array phi_count:array> -> u16 {
+    [result::sequence base 1 + :array_get];
+    [lhs::sequence base 2 + :array_get];
+    [rhs::sequence base 3 + :array_get];
+    [context_in::sequence base 4 + :array_get];
+    [context_out::sequence base 5 + :array_get];
+    [effect::sequence base 6 + :array_get];
+    [level::depth 0 > ?{ depth 1 -; }:{ 0; }];
+    [cur_phase::depth 0 > ?{ phase level :array_get; }:{ 99; }];
+    [phase_ok::cur_phase 4 = cur_phase 5 = :or];
+    [args_ok::phase_ok lhs next_val < :and rhs next_val < :and ?{
+        loop_phi_mask level 32 * lhs + :array_get 1 =
+        vis rhs :array_get 1 = :and;
+    }:{
+        false;
+    }];
+    [record_ok::phase_ok result 0 = :and
+        context_in context_out = :and effect 0 = :and args_ok :and];
+    record_ok ?{
+        cur_phase 4 = ?{
+            phi_start level index :array_set;
+            phase level 5 :array_set;
+        }:{
+            0 0 + :drop;
+        };
+        [p::code at rhs :cg_load_eax];
+        code p 80 :cg_put -> p;
+        phi_count level phi_count level :array_get 1 + :array_set;
+        p;
+    }:{
+        0 :u16_from_word;
+    };
+};
+
+:cg_emit_linear_repeat_end_step<code:bytes at:u16 sequence:array base:word depth:word phase:array phi_count:array phi_start:array loop_head_lo:array loop_head_hi:array else_patch_lo:array else_patch_hi:array> -> u16 {
+    [result::sequence base 1 + :array_get];
+    [lhs::sequence base 2 + :array_get];
+    [rhs::sequence base 3 + :array_get];
+    [context_in::sequence base 4 + :array_get];
+    [context_out::sequence base 5 + :array_get];
+    [effect::sequence base 6 + :array_get];
+    [level::depth 0 > ?{ depth 1 -; }:{ 0; }];
+    [cur_phase::depth 0 > ?{ phase level :array_get; }:{ 99; }];
+    [phase_ok::cur_phase 4 = cur_phase 5 = :or];
+    [record_ok::phase_ok result 0 = :and lhs 0 = :and
+        rhs 0 = :and context_in context_out = :and effect 0 = :and];
+    record_ok ?{
+        [p::at];
+        [ncount::phi_count level :array_get];
+        ncount 0 > ?{
+            [nstart::phi_start level :array_get];
+            code p sequence nstart ncount :cg_emit_loop_pops -> p;
+        }:{
+            0 0 + :drop;
+        };
+        [head::loop_head_hi level :array_get
+            loop_head_lo level :array_get :cg_u16_from_hi_lo];
+        code p level head :cg_emit_repeat_tail -> p;
+        [ep::else_patch_hi level :array_get
+            else_patch_lo level :array_get :cg_u16_from_hi_lo];
+        code ep p :cg_patch_rel32;
+        p;
+    }:{
+        0 :u16_from_word;
+    };
+};
+
+// Emit one verified with-return IR function into `code` starting at `start_at`.
+// Returns the new byte offset on success, or 0 on any validation failure.
+:emit_linear_function_into<code:bytes start_at:u16 sequence:array parameter_count:word callee_count:word call_patch_lo:array call_patch_hi:array call_target:array call_count_box:array> -> u16 {
+    [size::sequence :array_len];
+    [shape::size 12 >= ?{
+        sequence 0 :array_get 1 = sequence 2 :array_get 8 = :and;
+    }:{
+        false;
+    }];
+    [count::shape ?{ sequence 1 :array_get; }:{ 0; }];
+    [sized::shape count 0 > :and count 31 <= :and ?{
+        count 8 * 4 + size =;
+    }:{
+        false;
+    }];
+    [return_value::sized ?{ sequence count 8 * 3 + :array_get; }:{ 255; }];
+    [valid::sized return_value count < :and parameter_count 6 <= :and];
+    [at::start_at];
+
+    [vis::32 :array_new];
+    [entry_vis::128 :array_new];
+    [then_vis::128 :array_new];
+    [else_vis::128 :array_new];
+    [phase::4 :array_new];
+    [phi_start::4 :array_new];
+    [phi_count::4 :array_new];
+    [else_patch_lo::4 :array_new];
+    [else_patch_hi::4 :array_new];
+    [then_patch_lo::4 :array_new];
+    [then_patch_hi::4 :array_new];
+    [loop_phi_mask::128 :array_new];
+    [repeat_count::4 :array_new];
+    [loop_head_lo::4 :array_new];
+    [loop_head_hi::4 :array_new];
+    [local_init::8 :array_new];
+    [entry_local_init::32 :array_new];
+
+    valid ?{
+        code at 85 65 81 65 80 :cg_put5 -> at;
+        code at 81 82 86 87 :cg_put4 -> at;
+        code at 72 137 229 :cg_put3 -> at;
+        code at 72 129 236 192 :cg_put4 -> at;
+        code at 0 0 0 :cg_put3 -> at;
+    }:{
+        0 0 + :drop;
+    };
+
+    [index::0];
+    [next_val::0];
+    [depth::0];
+    [snap_depth::0];
+    [staged_args::0];
+    31 #{
+        valid index count < :and ?{
+            [base::index 8 * 3 +];
+            [opcode::sequence base :array_get];
+            [result::sequence base 1 + :array_get];
+            [lhs::sequence base 2 + :array_get];
+            [rhs::sequence base 3 + :array_get];
+            [context_in::sequence base 4 + :array_get];
+            [context_out::sequence base 5 + :array_get];
+            [effect::sequence base 6 + :array_get];
+            [constant_op::opcode 1 = opcode 6 = :or];
+            [load_op::opcode 5 =];
+            [binary_op::opcode :cg_pure_binary_opcode];
+            [not_op::opcode 24 =];
+            [value_op::constant_op load_op :or binary_op :or not_op :or];
+            [branch_op::opcode 40 =];
+            [else_op::opcode 41 =];
+            [phi_op::opcode 42 =];
+            [end_op::opcode 43 =];
+            [repeat_op::opcode 44 =];
+            [loop_phi_op::opcode 45 =];
+            [loop_next_op::opcode 46 =];
+            [repeat_end_op::opcode 47 =];
+            [local_store_op::opcode 48 =];
+            [local_load_op::opcode 49 =];
+            [state_op::opcode 50 >= opcode 53 <= :and];
+            [snap_begin_op::opcode 54 =];
+            [snap_end_op::opcode 55 =];
+            [call_arg_op::opcode 58 =];
+            [call_op::opcode 59 =];
+
+            staged_args 0 > call_arg_op :not :and call_op :not :and ?{
+                false -> valid;
+            }:{
+                0 0 + :drop;
+            };
+
+            [enter_body::depth 0 > loop_phi_op :not :and ?{
+                phase depth 1 - :array_get 3 =;
+            }:{
+                false;
+            }];
+            enter_body ?{
+                [rlevel::depth 1 -];
+                code at rlevel repeat_count rlevel :array_get
+                    loop_head_lo loop_head_hi else_patch_lo else_patch_hi
+                    :cg_emit_repeat_header -> at;
+                phase rlevel 4 :array_set;
+            }:{
+                0 0 + :drop;
+            };
+
+            [in_phi::depth 0 > ?{
+                phase depth 1 - :array_get 2 =
+                phase depth 1 - :array_get 5 = :or;
+            }:{
+                false;
+            }];
+
+            value_op ?{
+                [next_at::code at sequence base parameter_count in_phi vis next_val :cg_emit_linear_value_step];
+                next_at 0 :u16_from_word :u16_gt ?{
+                    next_at -> at;
+                    next_val 1 + -> next_val;
+                }:{
+                    false -> valid;
+                };
+            }:{
+                branch_op ?{
+                    [cond_ok::lhs next_val < ?{ vis lhs :array_get 1 =; }:{ false; }];
+                    [record_ok::in_phi :not depth 4 < :and result 0 = :and rhs 0 = :and
+                        context_in context_out = :and effect 0 = :and cond_ok :and];
+                    record_ok ?{
+                        code at lhs :cg_load_eax -> at;
+                        code at 133 192 :cg_put2 -> at;
+                        code at 15 132 :cg_put2 -> at;
+                        else_patch_lo depth at :cg_u16_lo :array_set;
+                        else_patch_hi depth at :cg_u16_hi :array_set;
+                        code at 0 0 0 0 :cg_put4 -> at;
+                        entry_vis depth 32 * vis 0 :cg_copy32;
+                        entry_local_init depth 8 * local_init 0 :cg_copy8;
+                        phase depth 0 :array_set;
+                        phi_count depth 0 :array_set;
+                        depth 1 + -> depth;
+                    }:{
+                        false -> valid;
+                    };
+                }:{
+                    else_op ?{
+                        [level::depth 0 > ?{ depth 1 -; }:{ 0; }];
+                        [in_then::depth 0 > ?{ phase level :array_get 0 =; }:{ false; }];
+                        [record_ok::in_then result 0 = :and lhs 0 = :and rhs 0 = :and
+                            context_in context_out = :and effect 0 = :and];
+                        record_ok ?{
+                            code at 233 :cg_put -> at;
+                            then_patch_lo level at :cg_u16_lo :array_set;
+                            then_patch_hi level at :cg_u16_hi :array_set;
+                            code at 0 0 0 0 :cg_put4 -> at;
+                            [ep::else_patch_hi level :array_get
+                                else_patch_lo level :array_get :cg_u16_from_hi_lo];
+                            code ep at :cg_patch_rel32;
+                            then_vis level 32 * vis 0 :cg_copy32;
+                            vis 0 entry_vis level 32 * :cg_copy32;
+                            local_init 0 entry_local_init level 8 * :cg_copy8;
+                            phase level 1 :array_set;
+                        }:{
+                            false -> valid;
+                        };
+                    }:{
+                        phi_op ?{
+                            [level::depth 0 > ?{ depth 1 -; }:{ 0; }];
+                            [cur_phase::depth 0 > ?{ phase level :array_get; }:{ 99; }];
+                            [phase_ok::cur_phase 1 = cur_phase 2 = :or];
+                            [header_ok::phase_ok result next_val = :and next_val 31 < :and
+                                context_in context_out = :and effect 0 = :and];
+                            header_ok ?{
+                                cur_phase 1 = ?{
+                                    else_vis level 32 * vis 0 :cg_copy32;
+                                    vis 0 entry_vis level 32 * :cg_copy32;
+                                    phi_start level index :array_set;
+                                    phase level 2 :array_set;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                                [args_ok::lhs next_val < rhs next_val < :and ?{
+                                    then_vis level 32 * lhs + :array_get 1 =
+                                    else_vis level 32 * rhs + :array_get 1 = :and;
+                                }:{
+                                    false;
+                                }];
+                                args_ok ?{
+                                    code at rhs :cg_load_eax -> at;
+                                    code at result :cg_store_eax -> at;
+                                    vis result 1 :array_set;
+                                    next_val 1 + -> next_val;
+                                    phi_count level phi_count level :array_get 1 + :array_set;
+                                }:{
+                                    false -> valid;
+                                };
+                            }:{
+                                false -> valid;
+                            };
+                        }:{
+                            end_op ?{
+                                [next_at::code at sequence base depth phase phi_count phi_start then_patch_lo then_patch_hi vis entry_vis :cg_emit_linear_end_step];
+                                next_at 0 :u16_from_word :u16_gt ?{
+                                    next_at -> at;
+                                    [level::depth 1 -];
+                                    local_init 0 entry_local_init level 8 * :cg_copy8;
+                                    level -> depth;
+                                }:{
+                                    false -> valid;
+                                };
+                            }:{
+                                repeat_op ?{
+                                    [record_ok::in_phi :not depth 4 < :and result 0 = :and
+                                        rhs 0 = :and context_in context_out = :and effect 0 = :and];
+                                    record_ok ?{
+                                        entry_vis depth 32 * vis 0 :cg_copy32;
+                                        entry_local_init depth 8 * local_init 0 :cg_copy8;
+                                        loop_phi_mask depth 32 * :cg_zero32;
+                                        repeat_count depth lhs :array_set;
+                                        phase depth 3 :array_set;
+                                        phi_count depth 0 :array_set;
+                                        depth 1 + -> depth;
+                                    }:{
+                                        false -> valid;
+                                    };
+                                }:{
+                                    loop_phi_op ?{
+                                        [next_at::code at sequence base depth next_val phase vis entry_vis loop_phi_mask :cg_emit_linear_loop_phi_step];
+                                        next_at 0 :u16_from_word :u16_gt ?{
+                                            next_at -> at;
+                                            next_val 1 + -> next_val;
+                                        }:{
+                                            false -> valid;
+                                        };
+                                    }:{
+                                        loop_next_op ?{
+                                            [next_at::code at sequence base index depth next_val phase vis loop_phi_mask phi_start phi_count :cg_emit_linear_loop_next_step];
+                                            next_at 0 :u16_from_word :u16_gt ?{
+                                                next_at -> at;
+                                            }:{
+                                                false -> valid;
+                                            };
+                                        }:{
+                                            repeat_end_op ?{
+                                                [next_at::code at sequence base depth phase phi_count phi_start loop_head_lo loop_head_hi else_patch_lo else_patch_hi :cg_emit_linear_repeat_end_step];
+                                                next_at 0 :u16_from_word :u16_gt ?{
+                                                    next_at -> at;
+                                                    [level::depth 1 -];
+                                                    vis 0 entry_vis level 32 * :cg_copy32;
+                                                    local_init 0 entry_local_init level 8 * :cg_copy8;
+                                                    level -> depth;
+                                                }:{
+                                                    false -> valid;
+                                                };
+                                            }:{
+                                                local_store_op local_load_op :or ?{
+                                                    [next_at::code at sequence base in_phi vis local_init next_val :cg_emit_linear_local_step];
+                                                    next_at 0 :u16_from_word :u16_gt ?{
+                                                        next_at -> at;
+                                                        local_load_op ?{
+                                                            next_val 1 + -> next_val;
+                                                        }:{
+                                                            0 0 + :drop;
+                                                        };
+                                                    }:{
+                                                        false -> valid;
+                                                    };
+                                                }:{
+                                                    state_op ?{
+                                                        [next_at::code at sequence base in_phi snap_depth vis next_val :cg_emit_linear_state_step];
+                                                        next_at 0 :u16_from_word :u16_gt ?{
+                                                            next_at -> at;
+                                                            next_val 1 + -> next_val;
+                                                        }:{
+                                                            false -> valid;
+                                                        };
+                                                    }:{
+                                                            snap_begin_op snap_end_op :or ?{
+                                                                [next_at::code at sequence base in_phi depth snap_depth phase local_init entry_local_init :cg_emit_linear_snap_step];
+                                                                next_at 0 :u16_from_word :u16_gt ?{
+                                                                    next_at -> at;
+                                                                    snap_begin_op ?{
+                                                                        snap_depth 1 + -> snap_depth;
+                                                                        depth 1 + -> depth;
+                                                                    }:{
+                                                                        snap_depth 1 - -> snap_depth;
+                                                                        depth 1 - -> depth;
+                                                                    };
+                                                                }:{
+                                                                    false -> valid;
+                                                                };
+                                                            }:{
+                                                                call_arg_op ?{
+                                                                    [val_ok::rhs next_val < ?{
+                                                                        vis rhs :array_get 1 =;
+                                                                    }:{
+                                                                        false;
+                                                                    }];
+                                                                    [record_ok::in_phi :not callee_count 0 > :and
+                                                                        result 0 = :and lhs staged_args = :and
+                                                                        lhs 6 < :and context_in context_out = :and
+                                                                        effect 0 = :and val_ok :and];
+                                                                    record_ok ?{
+                                                                        code at lhs rhs :cg_load_arg_reg -> at;
+                                                                        staged_args 1 + -> staged_args;
+                                                                    }:{
+                                                                        false -> valid;
+                                                                    };
+                                                                }:{
+                                                                    call_op in_phi :not :and ?{
+                                                                        [cc::call_count_box 0 :array_get];
+                                                                        [next_at::code at sequence base callee_count staged_args snap_depth next_val cc vis call_patch_lo call_patch_hi :cg_emit_linear_call_op];
+                                                                        next_at 0 :u16_from_word :u16_gt ?{
+                                                                            next_at -> at;
+                                                                            call_target cc lhs :array_set;
+                                                                            call_count_box 0 cc 1 + :array_set;
+                                                                            next_val 1 + -> next_val;
+                                                                            0 -> staged_args;
+                                                                        }:{
+                                                                            false -> valid;
+                                                                        };
+                                                                    }:{
+                                                                        false -> valid;
+                                                                    };
+                                                                };
+                                                            };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+
+    [return_ok::valid depth 0 = :and staged_args 0 = :and return_value next_val < :and ?{
+        vis return_value :array_get 1 =;
+    }:{
+        false;
+    }];
+    return_ok -> valid;
+
+    valid ?{
+        code at return_value :cg_load_eax -> at;
+        code at 49 210 :cg_put2 -> at;
+        code at :cg_leave -> at;
+    }:{
+        0 0 + :drop;
+    };
+
+    vis :array_free;
+    entry_vis :array_free;
+    then_vis :array_free;
+    else_vis :array_free;
+    phase :array_free;
+    phi_start :array_free;
+    phi_count :array_free;
+    else_patch_lo :array_free;
+    else_patch_hi :array_free;
+    then_patch_lo :array_free;
+    then_patch_hi :array_free;
+    loop_phi_mask :array_free;
+    repeat_count :array_free;
+    loop_head_lo :array_free;
+    loop_head_hi :array_free;
+    local_init :array_free;
+    entry_local_init :array_free;
+    valid ?{ at; }:{ 0 :u16_from_word; };
+};
+
+:emit_linear_function_native<sequence:array parameter_count:word> -> bytes {
+    [capacity::192 :u16_from_word 8 :u16_from_word :u16_mul];
+    [code::capacity :bytes_new_u16];
+    [dummy_lo::1 :array_new];
+    [dummy_hi::1 :array_new];
+    [dummy_tgt::1 :array_new];
+    [dummy_cnt::1 :array_new];
+    [length::code 0 :u16_from_word sequence parameter_count 0
+        dummy_lo dummy_hi dummy_tgt dummy_cnt :emit_linear_function_into];
+    [out::length :bytes_new_u16];
+    [copy::0 :u16_from_word];
+    6 #{
+        255 #{
+            copy length :u16_lt ?{
+                out copy code copy :bytes_get_u16 :bytes_set_u16;
+                copy 1 :u16_from_word :u16_add -> copy;
+            }:{
+                0 0 + :drop;
+            };
+        };
+    };
+    dummy_lo :array_free;
+    dummy_hi :array_free;
+    dummy_tgt :array_free;
+    dummy_cnt :array_free;
+    code :bytes_free;
+    out;
+};
+
+// ===========================================================================
+// Wide (u16-based) x86-64 codegen for IR up to 512 records / 512 values,
+// 128 locals, 32 nesting levels, 12 parameters, 255 call sites, 16,320B .text.
+// Frame layout (all 8-byte slots, 16-byte aligned):
+//   [rbp + p*8]          : saved System V arg p (0..5)
+//   [rbp - 8]            : outermost snapshot capture
+//   [rbp - 16 - d*8]     : repeat counter d (0..31)
+//   [rbp - 272 - s*8]    : local variable s (0..127)
+//   [rbp - 1296 - v*8]   : SSA value slot v (0..511)
+// ===========================================================================
+
+:wcg_get_u16<buf:bytes off:u16> -> u16 {
+    [lo::buf off :bytes_get_u16];
+    [hi::buf off 1 :u16_from_word :u16_add :bytes_get_u16];
+    hi lo :cg_u16_from_hi_lo;
+};
+
+:wcg_set_u16<buf:bytes off:u16 val:u16> {
+    buf off val :cg_u16_lo :bytes_set_u16;
+    buf off 1 :u16_from_word :u16_add val :cg_u16_hi :bytes_set_u16;
+};
+
+// Emit 4-byte negative disp32 = -(dist) where 1 <= dist <= 32768.
+:wcg_put_neg_disp32<code:bytes at:u16 dist:u16> -> u16 {
+    [base::255 :u16_from_word 1 :u16_from_word :u16_add];
+    [max16::255 :u16_from_word base :u16_mul 255 :u16_from_word :u16_add];
+    [neg16::max16 dist :u16_sub 1 :u16_from_word :u16_add];
+    code at neg16 :cg_u16_lo neg16 :cg_u16_hi 255 255 :cg_put4;
+};
+
+:wcg_val_dist<val:u16> -> u16 {
+    [base::255 :u16_from_word 5 :u16_from_word :u16_mul 21 :u16_from_word :u16_add];
+    base val 8 :u16_from_word :u16_mul :u16_add;
+};
+
+:wcg_loc_dist<slot:u16> -> u16 {
+    255 :u16_from_word 17 :u16_from_word :u16_add slot 8 :u16_from_word :u16_mul :u16_add;
+};
+
+:wcg_ctr_dist<level:word> -> u16 {
+    16 :u16_from_word level :u16_from_word 8 :u16_from_word :u16_mul :u16_add;
+};
+
+// mov rax, [rbp - dist]
+:wcg_load_rax_dist<code:bytes at:u16 dist:u16> -> u16 {
+    [p::code at 72 139 133 :cg_put3];
+    code p dist :wcg_put_neg_disp32;
+};
+
+// mov rcx, [rbp - dist]
+:wcg_load_rcx_dist<code:bytes at:u16 dist:u16> -> u16 {
+    [p::code at 72 139 141 :cg_put3];
+    code p dist :wcg_put_neg_disp32;
+};
+
+// mov rdx, [rbp - dist]
+:wcg_load_rdx_dist<code:bytes at:u16 dist:u16> -> u16 {
+    [p::code at 72 139 149 :cg_put3];
+    code p dist :wcg_put_neg_disp32;
+};
+
+// mov [rbp - dist], rax
+:wcg_store_rax_dist<code:bytes at:u16 dist:u16> -> u16 {
+    [p::code at 72 137 133 :cg_put3];
+    code p dist :wcg_put_neg_disp32;
+};
+
+:wcg_load_rax<code:bytes at:u16 val:u16> -> u16 {
+    code at val :wcg_val_dist :wcg_load_rax_dist;
+};
+
+:wcg_load_rcx<code:bytes at:u16 val:u16> -> u16 {
+    code at val :wcg_val_dist :wcg_load_rcx_dist;
+};
+
+:wcg_load_rdx<code:bytes at:u16 val:u16> -> u16 {
+    code at val :wcg_val_dist :wcg_load_rdx_dist;
+};
+
+:wcg_store_rax<code:bytes at:u16 val:u16> -> u16 {
+    code at val :wcg_val_dist :wcg_store_rax_dist;
+};
+
+// Load System V arg register idx (0..5) from value slot val.
+:wcg_load_arg_reg<code:bytes at:u16 idx:word val:u16> -> u16 {
+    [dist::val :wcg_val_dist];
+    idx 0 = ?{
+        [p::code at 72 139 189 :cg_put3];
+        code p dist :wcg_put_neg_disp32;
+    }:{
+        idx 1 = ?{
+            [p::code at 72 139 181 :cg_put3];
+            code p dist :wcg_put_neg_disp32;
+        }:{
+            idx 2 = ?{
+                code at dist :wcg_load_rdx_dist;
+            }:{
+                idx 3 = ?{
+                    code at dist :wcg_load_rcx_dist;
+                }:{
+                    idx 4 = ?{
+                        [p::code at 76 139 133 :cg_put3];
+                        code p dist :wcg_put_neg_disp32;
+                    }:{
+                        [p::code at 76 139 141 :cg_put3];
+                        code p dist :wcg_put_neg_disp32;
+                    };
+                };
+            };
+        };
+    };
+};
+
+// cmp ecx, 8; jb +19; mov eax, 0x3001; mov edx, 1; <cg_leave>
+:wcg_shift_guard_u8<code:bytes at:u16> -> u16 {
+    [p::code at 131 249 8 114 19 :cg_put5];
+    [p2::code p 184 1 48 0 0 :cg_put5];
+    [p3::code p2 186 1 0 0 0 :cg_put5];
+    code p3 :cg_leave;
+};
+
+:wcg_emit_value_op<code:bytes at:u16 opcode:word result:u16 lhs:u16 rhs:u16 vty:word> -> u16 {
+    [pos::at];
+    opcode 1 = opcode 6 = :or ?{
+        // mov eax, imm32 (zero-extends to rax)
+        code pos 184 lhs :cg_u16_lo lhs :cg_u16_hi 0 0 :cg_put5 -> pos;
+    }:{
+        opcode 5 = ?{
+            // mov rax, [rbp + disp8]; mask according to vty. Params 0..5 were
+            // spilled by the prologue at [rbp + k*8]; params 6..11 are the
+            // caller's stack slots above the return address: [rbp + 16 + k*8].
+            [pk::lhs :cg_u16_lo];
+            [pdisp::pk 6 >= ?{ pk 8 * 16 +; }:{ pk 8 *; }];
+            code pos 72 139 69 pdisp :cg_put4 -> pos;
+            vty 1 = vty 2 = :or ?{
+                code pos :cg_mask_eax -> pos;
+            }:{
+                vty 3 = ?{
+                    // movzx eax, ax (0F B7 C0)
+                    code pos 15 183 192 :cg_put3 -> pos;
+                }:{
+                    vty 4 = ?{
+                        // mov eax, eax (89 C0, zero-extends 32-bit to 64-bit)
+                        code pos 137 192 :cg_put2 -> pos;
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+            };
+        }:{
+            opcode 24 = ?{
+                code pos lhs :wcg_load_rax -> pos;
+                code pos 131 240 1 :cg_put3 -> pos;
+            }:{
+                code pos lhs :wcg_load_rax -> pos;
+                code pos rhs :wcg_load_rcx -> pos;
+                opcode 3 = ?{
+                    code pos 1 200 :cg_put2 -> pos;
+                }:{
+                    opcode 14 = ?{
+                        code pos 41 200 :cg_put2 -> pos;
+                    }:{
+                        opcode 15 = ?{
+                            code pos 15 175 193 :cg_put3 -> pos;
+                        }:{
+                            opcode 16 = opcode 17 = :or ?{
+                                code pos :cg_zero_divisor_guard -> pos;
+                                code pos 49 210 247 241 :cg_put4 -> pos;
+                                opcode 17 = ?{
+                                    code pos 137 208 :cg_put2 -> pos;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                            }:{
+                                opcode 25 = opcode 27 = :or ?{
+                                    code pos 33 200 :cg_put2 -> pos;
+                                }:{
+                                    opcode 26 = opcode 28 = :or ?{
+                                        code pos 9 200 :cg_put2 -> pos;
+                                    }:{
+                                        opcode 29 = ?{
+                                            code pos 49 200 :cg_put2 -> pos;
+                                        }:{
+                                            opcode 30 = ?{
+                                                code pos :wcg_shift_guard_u8 -> pos;
+                                                code pos 211 224 :cg_put2 -> pos;
+                                            }:{
+                                                opcode 31 = ?{
+                                                    code pos :wcg_shift_guard_u8 -> pos;
+                                                    code pos 211 232 :cg_put2 -> pos;
+                                                }:{
+                                                    // comparisons 18..23
+                                                    code pos 57 200 :cg_put2 -> pos;
+                                                    code pos 15 opcode :cg_setcc 192 :cg_put3 -> pos;
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+                code pos :cg_mask_eax -> pos;
+            };
+        };
+    };
+    code pos result :wcg_store_rax;
+};
+
+// test rcx, rcx; jnz +19; mov eax, 0x3001; mov edx, 1; <cg_leave>
+:wcg_zero_div_guard64<code:bytes at:u16> -> u16 {
+    [p::code at 72 133 201 117 19 :cg_put5];
+    [p2::code p 184 1 48 0 0 :cg_put5];
+    [p3::code p2 186 1 0 0 0 :cg_put5];
+    code p3 :cg_leave;
+};
+
+// cmp rcx, width; jb +19; mov eax, 0x3001; mov edx, 1; <cg_leave>
+:wcg_shift_guard64<code:bytes at:u16 width:word> -> u16 {
+    [p::code at 72 131 249 width :cg_put4];
+    [p1::code p 114 19 :cg_put2];
+    [p2::code p1 184 1 48 0 0 :cg_put5];
+    [p3::code p2 186 1 0 0 0 :cg_put5];
+    code p3 :cg_leave;
+};
+
+// Emit fixed-width ops (60=arith/bit/shift, 61=cmp, 62=from_word/to_word).
+:wcg_emit_fixed_op<code:bytes at:u16 op:word aux:word res:u16 lhs:u16 rhs:u16 vty:word> -> u16 {
+    [pos::at];
+    op 62 = ?{
+        code pos lhs :wcg_load_rax -> pos;
+        aux 0 = ?{
+            // uN_from_word: movzx eax, al
+            code pos :cg_mask_eax -> pos;
+        }:{
+            // uN_to_word: cmp rax, 255; jbe +19; trap E3001; movzx eax, al
+            code pos 72 61 255 0 0 :cg_put5 -> pos;
+            code pos 0 118 19 :cg_put3 -> pos;
+            code pos 184 1 48 0 0 :cg_put5 -> pos;
+            code pos 186 1 0 0 0 :cg_put5 -> pos;
+            code pos :cg_leave -> pos;
+            code pos :cg_mask_eax -> pos;
+        };
+    }:{
+        code pos lhs :wcg_load_rax -> pos;
+        code pos rhs :wcg_load_rcx -> pos;
+        op 61 = ?{
+            // cmp rax, rcx; setcc al; movzx eax, al
+            code pos 72 57 200 :cg_put3 -> pos;
+            code pos 15 aux :cg_setcc 192 :cg_put3 -> pos;
+            code pos :cg_mask_eax -> pos;
+        }:{
+            // op 60: 0=add,1=sub,2=mul,3=div,4=rem,5=xor,6=and,7=or,8=shl,9=shr
+            aux 0 = ?{
+                code pos 72 1 200 :cg_put3 -> pos;
+            }:{
+                aux 1 = ?{
+                    code pos 72 41 200 :cg_put3 -> pos;
+                }:{
+                    aux 2 = ?{
+                        code pos 72 15 175 193 :cg_put4 -> pos;
+                    }:{
+                        aux 3 = aux 4 = :or ?{
+                            code pos :wcg_zero_div_guard64 -> pos;
+                            // xor rdx, rdx; div rcx
+                            code pos 72 49 210 :cg_put3 -> pos;
+                            code pos 72 247 241 :cg_put3 -> pos;
+                            aux 4 = ?{
+                                code pos 72 137 208 :cg_put3 -> pos;
+                            }:{
+                                0 0 + :drop;
+                            };
+                        }:{
+                            aux 5 = ?{
+                                code pos 72 49 200 :cg_put3 -> pos;
+                            }:{
+                                aux 6 = ?{
+                                    code pos 72 33 200 :cg_put3 -> pos;
+                                }:{
+                                    aux 7 = ?{
+                                        code pos 72 9 200 :cg_put3 -> pos;
+                                    }:{
+                                        [wbits::vty 3 = ?{ 16; }:{ vty 4 = ?{ 32; }:{ 64; }; }];
+                                        code pos wbits :wcg_shift_guard64 -> pos;
+                                        aux 8 = ?{
+                                            code pos 72 211 224 :cg_put3 -> pos;
+                                        }:{
+                                            code pos 72 211 232 :cg_put3 -> pos;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+            // Mask to width: u16 -> movzx eax, ax; u32 -> mov eax, eax; u64 -> none
+            vty 3 = ?{
+                code pos 15 183 192 :cg_put3 -> pos;
+            }:{
+                vty 4 = ?{
+                    code pos 137 192 :cg_put2 -> pos;
+                }:{
+                    0 0 + :drop;
+                };
+            };
+        };
+    };
+    code pos res :wcg_store_rax;
+};
+
+:wcg_emit_state_op<code:bytes at:u16 variant:word result:u16 lhs:u16 rhs:u16 in_snap:bool> -> u16 {
+    [pos::at];
+    code pos lhs :wcg_load_rax -> pos;
+    code pos rhs :wcg_load_rdx -> pos;
+    in_snap ?{
+        // mov esi, [rbp - 8]
+        code pos 139 117 248 :cg_put3 -> pos;
+    }:{
+        // mov esi, r10d; and esi, 0xff
+        code pos 68 137 214 :cg_put3 -> pos;
+        code pos 129 230 255 :cg_put3 -> pos;
+        code pos 0 0 0 :cg_put3 -> pos;
+    };
+    variant 0 = ?{
+        code pos :cg_emit_state_v0 -> pos;
+    }:{
+        variant 1 = ?{
+            code pos :cg_emit_state_v1 -> pos;
+        }:{
+            variant 2 = ?{
+                code pos :cg_emit_state_v2 -> pos;
+            }:{
+                code pos 137 241 131 225 3 :cg_put5 -> pos;
+                code pos 131 249 0 15 132 :cg_put5 -> pos;
+                [p0::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code pos 131 249 1 15 132 :cg_put5 -> pos;
+                [p1::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code pos 131 249 2 15 132 :cg_put5 -> pos;
+                [p2::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code pos :cg_emit_state_v3_arm -> pos;
+                code pos 233 :cg_put -> pos;
+                [j3::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code p0 pos :cg_patch_rel32;
+                code pos :cg_emit_state_v0 -> pos;
+                code pos 233 :cg_put -> pos;
+                [j0::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code p1 pos :cg_patch_rel32;
+                code pos :cg_emit_state_v1 -> pos;
+                code pos 233 :cg_put -> pos;
+                [j1::pos];
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                code p2 pos :cg_patch_rel32;
+                code pos :cg_emit_state_v2 -> pos;
+                code j3 pos :cg_patch_rel32;
+                code j0 pos :cg_patch_rel32;
+                code j1 pos :cg_patch_rel32;
+            };
+        };
+    };
+    code pos result :wcg_store_rax -> pos;
+    in_snap ?{
+        0 0 + :drop;
+    }:{
+        code pos :cg_emit_context_commit -> pos;
+    };
+    pos;
+};
+
+:wcg_emit_then_phis<code:bytes at:u16 ir:bytes pstart:u16 pcount:u16> -> u16 {
+    [pos::at];
+    [k::0 :u16_from_word];
+    64 #{
+        k pcount :u16_lt ?{
+            [rec::pstart k :u16_add];
+            [off::6 :u16_from_word rec 10 :u16_from_word :u16_mul :u16_add];
+            [pres::ir off 2 :u16_from_word :u16_add :wcg_get_u16];
+            [pthen::ir off 4 :u16_from_word :u16_add :wcg_get_u16];
+            code pos pthen :wcg_load_rax -> pos;
+            code pos pres :wcg_store_rax -> pos;
+            k 1 :u16_from_word :u16_add -> k;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    pos;
+};
+
+:wcg_emit_loop_pops<code:bytes at:u16 ir:bytes nstart:u16 ncount:u16> -> u16 {
+    [pos::at];
+    [k::0 :u16_from_word];
+    64 #{
+        k ncount :u16_lt ?{
+            [rev::ncount 1 :u16_from_word :u16_sub k :u16_sub];
+            [rec::nstart rev :u16_add];
+            [off::6 :u16_from_word rec 10 :u16_from_word :u16_mul :u16_add];
+            [target_phi::ir off 4 :u16_from_word :u16_add :wcg_get_u16];
+            // pop rax
+            code pos 88 :cg_put -> pos;
+            code pos target_phi :wcg_store_rax -> pos;
+            k 1 :u16_from_word :u16_add -> k;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    pos;
+};
+
+// Emit one wide IR record.
+// cgs (16B): [pos_lo, pos_hi, next_val_lo, next_val_hi, depth, snap_depth, valid, callee_count, param_count, 0..]
+// cfr (512B, 32 levels * 16B):
+//   +0: kind (0=branch, 1=repeat, 2=snap)
+//   +1: phase (0=then/body, 1=else/loop_next, 2=phi)
+//   +2..3: patch1 (u16: else_patch or exit_patch)
+//   +4..5: patch2 (u16: then_end_patch or loop_head)
+//   +6..7: list_start (u16: phi_start or next_start)
+//   +8..9: list_count (u16: phi_count or next_count)
+:wcg_add_ext_reloc<ext_relocs:bytes site:u16 rt_id:word> -> bool {
+    [cnt::ext_relocs 0 :u16_from_word :wcg_get_u16];
+    [max_rel::255 :u16_from_word 2 :u16_from_word :u16_mul];
+    cnt max_rel :u16_lt ?{
+        [off::2 :u16_from_word cnt 3 :u16_from_word :u16_mul :u16_add];
+        ext_relocs off site :wcg_set_u16;
+        ext_relocs off 2 :u16_from_word :u16_add rt_id :bytes_set_u16;
+        ext_relocs 0 :u16_from_word cnt 1 :u16_from_word :u16_add :wcg_set_u16;
+        true;
+    }:{
+        false;
+    };
+};
+
+// Shared per-function memory trap tail (cgs[10..11] caches first 33B stub offset).
+:wcg_emit_mem_trap_tail<code:bytes at:u16 cgs:bytes> -> u16 {
+    [pos::at];
+    [trap_pos::cgs 10 :u16_from_word :wcg_get_u16];
+    trap_pos 0 :u16_from_word :u16_gt ?{
+        // jmp +5 (.done); jmp rel32 <trap_pos>
+        code pos 235 5 :cg_put2 -> pos;
+        code pos 233 :cg_put -> pos;
+        [ps::pos];
+        code pos 0 0 0 0 :cg_put4 -> pos;
+        code ps trap_pos :cg_patch_rel32_signed;
+        pos;
+    }:{
+        // jmp +33 (.done); .mem_trap (33 bytes)
+        code pos 235 33 :cg_put2 -> pos;
+        cgs 10 :u16_from_word pos :wcg_set_u16;
+        // test r12, r12; jz +9
+        code pos 77 133 228 116 9 :cg_put5 -> pos;
+        // mov qword ptr [r12+16], 0x3101
+        code pos 73 199 68 36 16 :cg_put5 -> pos;
+        code pos 1 49 0 0 :cg_put4 -> pos;
+        // mov eax, 0x3101; mov edx, 1; <cg_leave>
+        code pos 184 1 49 0 0 :cg_put5 -> pos;
+        code pos 186 1 0 0 0 :cg_put5 -> pos;
+        code pos :cg_leave;
+    };
+};
+
+// Inline bytes_get / array_get (rt_id = 5 or 10) with full safety checks:
+// r12 = *mut NativeMemoryContext, rsi = handle, rdx = index. Preserves r10/r11.
+:wcg_emit_inline_mem_get<code:bytes at:u16 res:u16 cgs:bytes> -> u16 {
+    [pos::at];
+    // test r12, r12; jz +48 (.local_trap)
+    code pos 77 133 228 116 48 :cg_put5 -> pos;
+    // mov edi, esi; shr rsi, 32
+    code pos 137 247 :cg_put2 -> pos;
+    code pos 72 193 238 32 :cg_put4 -> pos;
+    // test esi, esi; jz +38 (.local_trap)
+    code pos 133 246 116 38 :cg_put4 -> pos;
+    // cmp rdi, [r12+8]; jae +31 (.local_trap)
+    code pos 73 59 124 36 8 :cg_put5 -> pos;
+    code pos 115 31 :cg_put2 -> pos;
+    // mov rax, [r12]; shl rdi, 5; add rax, rdi
+    code pos 73 139 4 36 :cg_put4 -> pos;
+    code pos 72 193 231 5 :cg_put4 -> pos;
+    code pos 72 1 248 :cg_put3 -> pos;
+    // cmp [rax+16], esi; jne +15 (.local_trap)
+    code pos 57 112 16 117 15 :cg_put5 -> pos;
+    // cmp rdx, [rax+8]; jae +9 (.local_trap)
+    code pos 72 59 80 8 :cg_put4 -> pos;
+    code pos 115 9 :cg_put2 -> pos;
+    // mov rax, [rax]; movzx eax, byte ptr [rax+rdx]
+    code pos 72 139 0 :cg_put3 -> pos;
+    code pos 15 182 4 16 :cg_put4 -> pos;
+    // jmp .done; .local_trap -> shared stub
+    code pos cgs :wcg_emit_mem_trap_tail -> pos;
+    // .done: store zero-extended u8 result
+    code pos res :wcg_store_rax;
+};
+
+// Inline bytes_set / array_set (rt_id = 6 or 11) with full safety checks:
+// r12 = *mut NativeMemoryContext, rsi = handle, rdx = index, rcx = value. Preserves r10/r11.
+:wcg_emit_inline_mem_set<code:bytes at:u16 cgs:bytes> -> u16 {
+    [pos::at];
+    // test r12, r12; jz +55 (.local_trap)
+    code pos 77 133 228 116 55 :cg_put5 -> pos;
+    // movzx eax, cl; cmp rax, rcx; jne +47 (.local_trap)
+    code pos 15 182 193 :cg_put3 -> pos;
+    code pos 72 57 200 117 47 :cg_put5 -> pos;
+    // mov edi, esi; shr rsi, 32
+    code pos 137 247 :cg_put2 -> pos;
+    code pos 72 193 238 32 :cg_put4 -> pos;
+    // test esi, esi; jz +37 (.local_trap)
+    code pos 133 246 116 37 :cg_put4 -> pos;
+    // cmp rdi, [r12+8]; jae +30 (.local_trap)
+    code pos 73 59 124 36 8 :cg_put5 -> pos;
+    code pos 115 30 :cg_put2 -> pos;
+    // mov rax, [r12]; shl rdi, 5; add rax, rdi
+    code pos 73 139 4 36 :cg_put4 -> pos;
+    code pos 72 193 231 5 :cg_put4 -> pos;
+    code pos 72 1 248 :cg_put3 -> pos;
+    // cmp [rax+16], esi; jne +14 (.local_trap)
+    code pos 57 112 16 117 14 :cg_put5 -> pos;
+    // cmp rdx, [rax+8]; jae +8 (.local_trap)
+    code pos 72 59 80 8 :cg_put4 -> pos;
+    code pos 115 8 :cg_put2 -> pos;
+    // mov rax, [rax]; mov byte ptr [rax+rdx], cl
+    code pos 72 139 0 :cg_put3 -> pos;
+    code pos 136 12 16 :cg_put3 -> pos;
+    // jmp .done; .local_trap -> shared stub
+    code pos cgs :wcg_emit_mem_trap_tail;
+};
+
+// Emit C runtime call: rdi = r12, call rt_id, check rax == u64::MAX -> last_error trap.
+// Fast-path inline for bytes_get/array_get (rt_id 5,10) and bytes_set/array_set (rt_id 6,11).
+:wcg_emit_rt_call<code:bytes at:u16 rt_id:word res:u16 vty:word ext_relocs:bytes cgs:bytes> -> u16 {
+    rt_id 5 = rt_id 10 = :or ?{
+        code at res cgs :wcg_emit_inline_mem_get;
+    }:{
+        rt_id 6 = rt_id 11 = :or ?{
+            code at cgs :wcg_emit_inline_mem_set;
+        }:{
+            [pos::at];
+            // push r10; push r11; mov rdi, r12
+            code pos 65 82 65 83 :cg_put4 -> pos;
+            code pos 76 137 231 :cg_put3 -> pos;
+            // call rel32 (rt_id)
+            code pos 232 :cg_put -> pos;
+            [ok1::ext_relocs pos rt_id :wcg_add_ext_reloc];
+            code pos 0 0 0 0 :cg_put4 -> pos;
+            // pop r11; pop r10
+            code pos 65 91 65 90 :cg_put4 -> pos;
+            // cmp rax, -1; jne +42
+            code pos 72 131 248 255 :cg_put4 -> pos;
+            code pos 117 42 :cg_put2 -> pos;
+            // Check last_error (42 bytes total):
+            // push r10/r11 (4); mov rdi, r12 (3); call last_error (5); pop r11/r10 (4);
+            // test rax, rax (3); jz +14 (2); mov edx, 1 (5); <cg_leave> (9); mov rax, -1 (7)
+            code pos 65 82 65 83 :cg_put4 -> pos;
+            code pos 76 137 231 :cg_put3 -> pos;
+            code pos 232 :cg_put -> pos;
+            [ok2::ext_relocs pos 0 :wcg_add_ext_reloc];
+            code pos 0 0 0 0 :cg_put4 -> pos;
+            code pos 65 91 65 90 :cg_put4 -> pos;
+            code pos 72 133 192 116 14 :cg_put5 -> pos;
+            code pos 186 1 0 0 0 :cg_put5 -> pos;
+            code pos :cg_leave -> pos;
+            code pos 72 199 192 :cg_put3 -> pos;
+            code pos 255 255 255 255 :cg_put4 -> pos;
+            vty 0 != ?{
+                vty 1 = vty 2 = :or ?{
+                    code pos :cg_mask_eax -> pos;
+                }:{
+                    vty 3 = ?{
+                        code pos 15 183 192 :cg_put3 -> pos;
+                    }:{
+                        vty 4 = ?{
+                            code pos 137 192 :cg_put2 -> pos;
+                        }:{
+                            0 0 + :drop;
+                        };
+                    };
+                };
+                code pos res :wcg_store_rax -> pos;
+            }:{
+                0 0 + :drop;
+            };
+            ok1 ok2 :and ?{ pos; }:{ 0 :u16_from_word; };
+        };
+    };
+};
+
+// Emit result ops (opcode 71):
+// aux 0=ok, 1=err, 2=is_ok, 3=unwrap, 4=unwrap_or, 5=error
+:wcg_emit_result_op<code:bytes at:u16 aux:word res:u16 lhs:u16 rhs:u16> -> u16 {
+    [pos::at];
+    code pos lhs :wcg_load_rax -> pos;
+    aux 0 = ?{
+        code pos :cg_mask_eax -> pos;
+        code pos 13 0 1 0 0 :cg_put5 -> pos;
+    }:{
+        aux 1 = ?{
+            code pos :cg_mask_eax -> pos;
+        }:{
+            aux 2 = ?{
+                code pos 193 232 8 :cg_put3 -> pos;
+                code pos 131 224 1 :cg_put3 -> pos;
+            }:{
+                aux 3 = ?{
+                    code pos 169 0 1 0 0 :cg_put5 -> pos;
+                    code pos 117 19 :cg_put2 -> pos;
+                    code pos 184 1 48 0 0 :cg_put5 -> pos;
+                    code pos 186 1 0 0 0 :cg_put5 -> pos;
+                    code pos :cg_leave -> pos;
+                    code pos :cg_mask_eax -> pos;
+                }:{
+                    aux 4 = ?{
+                        code pos rhs :wcg_load_rcx -> pos;
+                        code pos 169 0 1 0 0 :cg_put5 -> pos;
+                        code pos 117 2 :cg_put2 -> pos;
+                        code pos 137 200 :cg_put2 -> pos;
+                        code pos :cg_mask_eax -> pos;
+                    }:{
+                        // aux 5 = result_error
+                        code pos 169 0 1 0 0 :cg_put5 -> pos;
+                        code pos 116 19 :cg_put2 -> pos;
+                        code pos 184 1 48 0 0 :cg_put5 -> pos;
+                        code pos 186 1 0 0 0 :cg_put5 -> pos;
+                        code pos :cg_leave -> pos;
+                        code pos :cg_mask_eax -> pos;
+                    };
+                };
+            };
+        };
+    };
+    code pos res :wcg_store_rax -> pos;
+    pos;
+};
+
+// Emit record ops: 80=REC_ZERO, 81=REC_SET_CONST, 82=REC_GET_CONST, 83=REC_GET_DYN
+:wcg_emit_record_op<code:bytes at:u16 op:word aux:word res:u16 lhs:u16 rhs:u16> -> u16 {
+    [pos::at];
+    op 80 = ?{
+        // xor eax, eax
+        code pos 49 192 :cg_put2 -> pos;
+    }:{
+        op 81 = ?{
+            // set byte `aux` of record `lhs` to `rhs & 0xff`
+            code pos lhs :wcg_load_rax -> pos;
+            code pos rhs :wcg_load_rdx -> pos;
+            // movzx edx, dl; mov ecx, aux*8; mov esi, 255
+            code pos 15 182 210 :cg_put3 -> pos;
+            code pos 185 aux 8 * 0 0 0 :cg_put5 -> pos;
+            code pos 190 255 0 0 0 :cg_put5 -> pos;
+            // shl rsi, cl; not rsi; and rax, rsi; shl rdx, cl; or rax, rdx
+            code pos 72 211 230 :cg_put3 -> pos;
+            code pos 72 247 214 :cg_put3 -> pos;
+            code pos 72 33 240 :cg_put3 -> pos;
+            code pos 72 211 226 :cg_put3 -> pos;
+            code pos 72 9 208 :cg_put3 -> pos;
+        }:{
+            op 82 = ?{
+                // get byte `aux` of record `lhs`
+                code pos lhs :wcg_load_rax -> pos;
+                aux 0 > ?{
+                    // shr rax, aux*8
+                    code pos 72 193 232 aux 8 * :cg_put4 -> pos;
+                }:{
+                    0 0 + :drop;
+                };
+                code pos :cg_mask_eax -> pos;
+            }:{
+                // op 83: REC_GET_DYN(lhs=rec, rhs=idx, aux=field_count)
+                code pos lhs :wcg_load_rax -> pos;
+                code pos rhs :wcg_load_rcx -> pos;
+                code pos aux :wcg_shift_guard64 -> pos;
+                // shl ecx, 3; shr rax, cl; movzx eax, al
+                code pos 193 225 3 :cg_put3 -> pos;
+                code pos 72 211 232 :cg_put3 -> pos;
+                code pos :cg_mask_eax -> pos;
+            };
+        };
+    };
+    code pos res :wcg_store_rax;
+};
+
+// cfr: 32 control levels x 16B. Field accessors take the level, not a byte
+// offset, so level*16 never overflows the u8 word.
+:wcfr_off<lvl:word field:word> -> u16 {
+    lvl :u16_from_word 16 :u16_from_word :u16_mul field :u16_from_word :u16_add;
+};
+
+:wcfr_get8<cfr:bytes lvl:word field:word> -> word {
+    cfr lvl field :wcfr_off :bytes_get_u16;
+};
+
+:wcfr_set8<cfr:bytes lvl:word field:word val:word> {
+    cfr lvl field :wcfr_off val :bytes_set_u16;
+};
+
+:wcfr_get16<cfr:bytes lvl:word field:word> -> u16 {
+    cfr lvl field :wcfr_off :wcg_get_u16;
+};
+
+:wcfr_set16<cfr:bytes lvl:word field:word val:u16> {
+    cfr lvl field :wcfr_off val :wcg_set_u16;
+};
+
+:wcg_emit_step<code:bytes ir:bytes rec_idx:u16 cgs:bytes cfr:bytes call_patches:bytes ext_relocs:bytes> {
+    [pos::cgs 0 :u16_from_word :wcg_get_u16];
+    [nv::cgs 2 :u16_from_word :wcg_get_u16];
+    [depth::cgs 4 :bytes_get];
+    [snap_d::cgs 5 :bytes_get];
+    [valid::cgs 6 :bytes_get];
+    [callee_cnt::cgs 7 :bytes_get];
+    [param_cnt::cgs 8 :bytes_get];
+
+    [off::6 :u16_from_word rec_idx 10 :u16_from_word :u16_mul :u16_add];
+    [op::ir off :bytes_get_u16];
+    [aux::ir off 1 :u16_from_word :u16_add :bytes_get_u16];
+    [res::ir off 2 :u16_from_word :u16_add :wcg_get_u16];
+    [lhs::ir off 4 :u16_from_word :u16_add :wcg_get_u16];
+    [rhs::ir off 6 :u16_from_word :u16_add :wcg_get_u16];
+    [eff::ir off 8 :u16_from_word :u16_add :bytes_get_u16];
+    [vty::ir off 9 :u16_from_word :u16_add :bytes_get_u16];
+
+    // Check buffer headroom (leave >= 255 bytes below 32,640)
+    [max_code::255 :u16_from_word 127 :u16_from_word :u16_mul];
+    pos max_code :u16_ge ?{
+        0 -> valid;
+    }:{
+        // If inside a REPEAT awaiting LOOP_PHI (kind=1, phase=0) and this record
+        // is not LOOP_PHI (45), emit the loop counter init + head + zero-check now.
+        depth 0 > op 45 != :and ?{
+            [rlvl::depth 1 -];
+            [rfb::rlvl];
+            cfr rfb 0 :wcfr_get8 1 = cfr rfb 1 :wcfr_get8 0 = :and ?{
+                [rcdist::rlvl :wcg_ctr_dist];
+                [rcnt::cfr rfb 10 :wcfr_get16];
+                // mov dword [rbp - rcdist], rcnt
+                code pos 199 133 :cg_put2 -> pos;
+                code pos rcdist :wcg_put_neg_disp32 -> pos;
+                code pos rcnt :cg_u16_lo rcnt :cg_u16_hi 0 0 :cg_put4 -> pos;
+                // head label
+                cfr rfb 4 pos :wcfr_set16;
+                // cmp dword [rbp - rcdist], 0
+                code pos 131 189 :cg_put2 -> pos;
+                code pos rcdist :wcg_put_neg_disp32 -> pos;
+                code pos 0 :cg_put -> pos;
+                // jz rel32
+                code pos 15 132 :cg_put2 -> pos;
+                cfr rfb 2 pos :wcfr_set16;
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                cfr rfb 1 1 :wcfr_set8;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+
+        op 40 = ?{
+            // BRANCH
+            depth 32 < ?{
+                [fb::depth];
+                cfr fb 0 0 :wcfr_set8;
+                cfr fb 1 0 :wcfr_set8;
+                cfr fb 6 0 :u16_from_word :wcfr_set16;
+                cfr fb 8 0 :u16_from_word :wcfr_set16;
+                code pos lhs :wcg_load_rax -> pos;
+                // test eax, eax; jz rel32
+                code pos 133 192 15 132 :cg_put4 -> pos;
+                cfr fb 2 pos :wcfr_set16;
+                code pos 0 0 0 0 :cg_put4 -> pos;
+                depth 1 + -> depth;
+            }:{
+                0 -> valid;
+            };
+        }:{
+            op 41 = ?{
+                // ELSE
+                depth 0 > ?{
+                    [fb::depth 1 -];
+                    cfr fb 0 :wcfr_get8 0 = cfr fb 1 :wcfr_get8 0 = :and ?{
+                        // jmp rel32 to then_phi_block
+                        code pos 233 :cg_put -> pos;
+                        cfr fb 4 pos :wcfr_set16;
+                        code pos 0 0 0 0 :cg_put4 -> pos;
+                        [else_p::cfr fb 2 :wcfr_get16];
+                        code else_p pos :cg_patch_rel32;
+                        cfr fb 1 1 :wcfr_set8;
+                    }:{
+                        0 -> valid;
+                    };
+                }:{
+                    0 -> valid;
+                };
+            }:{
+                op 42 = ?{
+                    // PHI
+                    depth 0 > ?{
+                        [fb::depth 1 -];
+                        cfr fb 0 :wcfr_get8 0 = ?{
+                            [pc::cfr fb 8 :wcfr_get16];
+                            pc 0 :u16_from_word :u16_eq ?{
+                                cfr fb 6 rec_idx :wcfr_set16;
+                            }:{
+                                0 0 + :drop;
+                            };
+                            cfr fb 8 pc 1 :u16_from_word :u16_add :wcfr_set16;
+                            code pos rhs :wcg_load_rax -> pos;
+                            code pos res :wcg_store_rax -> pos;
+                            res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                res 1 :u16_from_word :u16_add -> nv;
+                            }:{
+                                0 0 + :drop;
+                            };
+                        }:{
+                            0 -> valid;
+                        };
+                    }:{
+                        0 -> valid;
+                    };
+                }:{
+                    op 43 = ?{
+                        // END
+                        depth 0 > ?{
+                            [fb::depth 1 -];
+                            [tp::cfr fb 4 :wcfr_get16];
+                            [pstart::cfr fb 6 :wcfr_get16];
+                            [pcnt::cfr fb 8 :wcfr_get16];
+                            pcnt 0 :u16_from_word :u16_gt ?{
+                                // jmp over then_phis
+                                code pos 233 :cg_put -> pos;
+                                [ep::pos];
+                                code pos 0 0 0 0 :cg_put4 -> pos;
+                                code tp pos :cg_patch_rel32;
+                                code pos ir pstart pcnt :wcg_emit_then_phis -> pos;
+                                code ep pos :cg_patch_rel32;
+                            }:{
+                                code tp pos :cg_patch_rel32;
+                            };
+                            depth 1 - -> depth;
+                        }:{
+                            0 -> valid;
+                        };
+                    }:{
+                        op 44 = ?{
+                            // REPEAT (lhs = count u16); defer head emission until after LOOP_PHIs
+                            depth 32 < ?{
+                                [fb::depth];
+                                cfr fb 0 1 :wcfr_set8;
+                                cfr fb 1 0 :wcfr_set8;
+                                cfr fb 6 0 :u16_from_word :wcfr_set16;
+                                cfr fb 8 0 :u16_from_word :wcfr_set16;
+                                cfr fb 10 lhs :wcfr_set16;
+                                depth 1 + -> depth;
+                            }:{
+                                0 -> valid;
+                            };
+                        }:{
+                            op 45 = ?{
+                                // LOOP_PHI (res = new_val, lhs = init_val)
+                                code pos lhs :wcg_load_rax -> pos;
+                                code pos res :wcg_store_rax -> pos;
+                                res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                    res 1 :u16_from_word :u16_add -> nv;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                            }:{
+                                op 46 = ?{
+                                    // LOOP_NEXT (lhs = phi_id, rhs = body_end_id)
+                                    depth 0 > ?{
+                                        [fb::depth 1 -];
+                                        [nc::cfr fb 8 :wcfr_get16];
+                                        nc 0 :u16_from_word :u16_eq ?{
+                                            cfr fb 6 rec_idx :wcfr_set16;
+                                        }:{
+                                            0 0 + :drop;
+                                        };
+                                        cfr fb 8 nc 1 :u16_from_word :u16_add :wcfr_set16;
+                                        code pos rhs :wcg_load_rax -> pos;
+                                        // push rax
+                                        code pos 80 :cg_put -> pos;
+                                    }:{
+                                        0 -> valid;
+                                    };
+                                }:{
+                                    op 47 = ?{
+                                        // REPEAT_END
+                                        depth 0 > ?{
+                                            [lvl::depth 1 -];
+                                            [fb::lvl];
+                                            [cdist::lvl :wcg_ctr_dist];
+                                            [nstart::cfr fb 6 :wcfr_get16];
+                                            [ncnt::cfr fb 8 :wcfr_get16];
+                                            ncnt 0 :u16_from_word :u16_gt ?{
+                                                code pos ir nstart ncnt :wcg_emit_loop_pops -> pos;
+                                            }:{
+                                                0 0 + :drop;
+                                            };
+                                            // dec dword [rbp - cdist] (FF 8D <neg_disp32>)
+                                            code pos 255 141 :cg_put2 -> pos;
+                                            code pos cdist :wcg_put_neg_disp32 -> pos;
+                                            // jmp rel32 to head
+                                            [head::cfr fb 4 :wcfr_get16];
+                                            code pos 233 :cg_put -> pos;
+                                            [jpatch::pos];
+                                            code pos 0 0 0 0 :cg_put4 -> pos;
+                                            code jpatch head :cg_patch_rel32_signed;
+                                            [ep::cfr fb 2 :wcfr_get16];
+                                            code ep pos :cg_patch_rel32;
+                                            lvl -> depth;
+                                        }:{
+                                            0 -> valid;
+                                        };
+                                    }:{
+                                        op 48 = ?{
+                                            // LOCAL_STORE (aux=0: local slot, aux=1: param slot; lhs = slot, rhs = val_id)
+                                            code pos rhs :wcg_load_rax -> pos;
+                                            aux 1 = ?{
+                                                [pk::lhs :cg_u16_lo];
+                                                [pdisp::pk 6 >= ?{ pk 8 * 16 +; }:{ pk 8 *; }];
+                                                code pos 72 137 69 pdisp :cg_put4 -> pos;
+                                            }:{
+                                                code pos lhs :wcg_loc_dist :wcg_store_rax_dist -> pos;
+                                            };
+                                        }:{
+                                            op 49 = ?{
+                                                // LOCAL_LOAD (res = new_val, lhs = slot)
+                                                code pos lhs :wcg_loc_dist :wcg_load_rax_dist -> pos;
+                                                code pos res :wcg_store_rax -> pos;
+                                                res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                                    res 1 :u16_from_word :u16_add -> nv;
+                                                }:{
+                                                    0 0 + :drop;
+                                                };
+                                            }:{
+                                                op 50 >= op 53 <= :and ?{
+                                                    // STATE0..3
+                                                    code pos op 50 - res lhs rhs snap_d 0 > :wcg_emit_state_op -> pos;
+                                                    res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                                        res 1 :u16_from_word :u16_add -> nv;
+                                                    }:{
+                                                        0 0 + :drop;
+                                                    };
+                                                }:{
+                                                    op 54 = ?{
+                                                        // SNAPSHOT_BEGIN
+                                                        snap_d 0 = ?{
+                                                            // mov eax, r10d; and eax, 0xff; mov [rbp - 8], eax
+                                                            code pos 68 137 208 :cg_put3 -> pos;
+                                                            code pos 37 255 0 0 0 :cg_put5 -> pos;
+                                                            code pos 137 69 248 :cg_put3 -> pos;
+                                                        }:{
+                                                            0 0 + :drop;
+                                                        };
+                                                        snap_d 1 + -> snap_d;
+                                                    }:{
+                                                        op 55 = ?{
+                                                            // SNAPSHOT_END
+                                                            snap_d 0 > ?{
+                                                                snap_d 1 = ?{
+                                                                    code pos :cg_emit_context_commit -> pos;
+                                                                }:{
+                                                                    0 0 + :drop;
+                                                                };
+                                                                snap_d 1 - -> snap_d;
+                                                            }:{
+                                                                0 -> valid;
+                                                            };
+                                                        }:{
+                                                            op 58 = ?{
+                                                                // CALL_ARG (aux = arg_idx, lhs = val_id, rhs = argc for user calls)
+                                                                aux 6 >= ?{
+                                                                    // 7th+ argument: System V stack slot. The first one
+                                                                    // pushed (aux = argc-1) pads an odd count to 16B.
+                                                                    [argc_w::rhs :cg_u16_lo];
+                                                                    aux argc_w 1 - = argc_w 6 - 1 & 1 = :and ?{
+                                                                        // sub rsp, 8
+                                                                        code pos 72 131 236 8 :cg_put4 -> pos;
+                                                                    }:{
+                                                                        0 0 + :drop;
+                                                                    };
+                                                                    code pos lhs :wcg_load_rax -> pos;
+                                                                    // push rax
+                                                                    code pos 80 :cg_put -> pos;
+                                                                }:{
+                                                                    code pos aux lhs :wcg_load_arg_reg -> pos;
+                                                                };
+                                                            }:{
+                                                                op 59 = ?{
+                                                                    // CALL (res, lhs = callee_slot, rhs = argc, vty = ret_type)
+                                                                    [cc::call_patches 0 :bytes_get];
+                                                                    lhs :cg_u16_lo callee_cnt < cc 255 < :and ?{
+                                                                        code pos 232 :cg_put -> pos;
+                                                                        [poff::2 :u16_from_word cc :u16_from_word 3 :u16_from_word :u16_mul :u16_add];
+                                                                        call_patches poff pos :wcg_set_u16;
+                                                                        call_patches poff 2 :u16_from_word :u16_add lhs :cg_u16_lo :bytes_set_u16;
+                                                                        call_patches 0 cc 1 + :bytes_set;
+                                                                        code pos 0 0 0 0 :cg_put4 -> pos;
+                                                                        [argc_c::rhs :cg_u16_lo];
+                                                                        argc_c 6 > ?{
+                                                                            // add rsp, 8 * (stack args rounded up to even)
+                                                                            [nst::argc_c 6 - 1 + 254 &];
+                                                                            code pos 72 131 196 nst 8 * :cg_put4 -> pos;
+                                                                        }:{
+                                                                            0 0 + :drop;
+                                                                        };
+                                                                        // test edx, edx; jz +9; <cg_leave>
+                                                                        code pos 133 210 116 9 :cg_put4 -> pos;
+                                                                        code pos :cg_leave -> pos;
+                                                                        vty 0 != ?{
+                                                                            code pos res :wcg_store_rax -> pos;
+                                                                            res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                                                                res 1 :u16_from_word :u16_add -> nv;
+                                                                            }:{
+                                                                                0 0 + :drop;
+                                                                            };
+                                                                        }:{
+                                                                            0 0 + :drop;
+                                                                        };
+                                                                    }:{
+                                                                        0 -> valid;
+                                                                    };
+                                                                }:{
+                                                                    op 60 >= op 62 <= :and ?{
+                                                                        code pos op aux res lhs rhs vty :wcg_emit_fixed_op -> pos;
+                                                                        res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                                                            res 1 :u16_from_word :u16_add -> nv;
+                                                                        }:{
+                                                                            0 0 + :drop;
+                                                                        };
+                                                                    }:{
+                                                                        op 70 = ?{
+                                                                            [npos::code pos aux res vty ext_relocs cgs :wcg_emit_rt_call];
+                                                                            npos 0 :u16_from_word :u16_gt ?{
+                                                                                npos -> pos;
+                                                                                vty 0 != ?{
+                                                                                    res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                                                                        res 1 :u16_from_word :u16_add -> nv;
+                                                                                    }:{
+                                                                                        0 0 + :drop;
+                                                                                    };
+                                                                                }:{
+                                                                                    0 0 + :drop;
+                                                                                };
+                                                                            }:{
+                                                                                0 -> valid;
+                                                                            };
+                                                                        }:{
+                                                                            op 71 = ?{
+                                                                                code pos aux res lhs rhs :wcg_emit_result_op -> pos;
+                                                                                res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                                                                    res 1 :u16_from_word :u16_add -> nv;
+                                                                                }:{
+                                                                                    0 0 + :drop;
+                                                                                };
+                                                                            }:{
+                                                                                op 80 >= op 83 <= :and ?{
+                                                                                    code pos op aux res lhs rhs :wcg_emit_record_op -> pos;
+                                                                                    res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                                                                        res 1 :u16_from_word :u16_add -> nv;
+                                                                                    }:{
+                                                                                        0 0 + :drop;
+                                                                                    };
+                                                                                }:{
+                                                                                    // Pure value op (CONST, PARAM, arith, cmp, logic, bitwise, shift)
+                                                                                    code pos op res lhs rhs vty :wcg_emit_value_op -> pos;
+                                                                                    res 1 :u16_from_word :u16_add nv :u16_gt ?{
+                                                                                        res 1 :u16_from_word :u16_add -> nv;
+                                                                                    }:{
+                                                                                        0 0 + :drop;
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+
+    cgs 0 :u16_from_word pos :wcg_set_u16;
+    cgs 2 :u16_from_word nv :wcg_set_u16;
+    cgs 4 depth :bytes_set;
+    cgs 5 snap_d :bytes_set;
+    cgs 6 valid :bytes_set;
+};
+
+:wcg_emit_chunk<code:bytes ir:bytes start_rec:u16 count:u16 cgs:bytes cfr:bytes call_patches:bytes ext_relocs:bytes> -> u16 {
+    [r::start_rec];
+    64 #{
+        cgs 6 :bytes_get 1 = r count :u16_lt :and ?{
+            code ir r cgs cfr call_patches ext_relocs :wcg_emit_step;
+            r 1 :u16_from_word :u16_add -> r;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    r;
+};
+
+:emit_wide_function_into<code:bytes start_at:u16 ir:bytes param_count:word callee_count:word call_patches:bytes ext_relocs:bytes> -> u16 {
+    [ir_ok::ir 0 :bytes_get 1 =];
+    [count::ir_ok ?{ ir 1 :u16_from_word :wcg_get_u16; }:{ 0 :u16_from_word; }];
+    [ret_val::ir 3 :u16_from_word :wcg_get_u16];
+    [ret_type::ir 5 :bytes_get];
+    [pos::start_at];
+
+    [cgs::16 :bytes_new];
+    [cfr::255 :u16_from_word 2 :u16_from_word :u16_mul 2 :u16_from_word :u16_add :bytes_new_u16];
+    [ir_ok_b::ir_ok ?{ 1; }:{ 0; }];
+    cgs 6 ir_ok_b :bytes_set;
+    cgs 7 callee_count :bytes_set;
+    cgs 8 param_count :bytes_set;
+
+    [frame_patch::0 :u16_from_word];
+    ir_ok ?{
+        // Prologue: push rbp; sub rsp, 48; save rdi..r9; mov rbp, rsp; sub rsp, imm32
+        code pos 85 72 131 236 48 :cg_put5 -> pos;
+        code pos 72 137 60 36 :cg_put4 -> pos;
+        code pos 72 137 116 36 8 :cg_put5 -> pos;
+        code pos 72 137 84 36 16 :cg_put5 -> pos;
+        code pos 72 137 76 36 24 :cg_put5 -> pos;
+        code pos 76 137 68 36 32 :cg_put5 -> pos;
+        code pos 76 137 76 36 40 :cg_put5 -> pos;
+        code pos 72 137 229 :cg_put3 -> pos;
+        code pos 72 129 236 :cg_put3 -> pos;
+        pos -> frame_patch;
+        code pos 0 0 0 0 :cg_put4 -> pos;
+        cgs 0 :u16_from_word pos :wcg_set_u16;
+
+        [rec::0 :u16_from_word];
+        32 #{
+            cgs 6 :bytes_get 1 = rec count :u16_lt :and ?{
+                code ir rec count cgs cfr call_patches ext_relocs :wcg_emit_chunk -> rec;
+            }:{
+                0 0 + :drop;
+            };
+        };
+
+        cgs 6 :bytes_get 1 = cgs 4 :bytes_get 0 = :and cgs 5 :bytes_get 0 = :and ?{
+            cgs 0 :u16_from_word :wcg_get_u16 -> pos;
+            ret_type 0 != ?{
+                code pos ret_val :wcg_load_rax -> pos;
+            }:{
+                0 0 + :drop;
+            };
+            // xor edx, edx; <cg_leave>
+            code pos 49 210 :cg_put2 -> pos;
+            code pos :cg_leave -> pos;
+            // Patch frame_size = ((1296 + next_val * 8 + 15) / 16) * 16
+            [nv::cgs 2 :u16_from_word :wcg_get_u16];
+            [raw::255 :u16_from_word 5 :u16_from_word :u16_mul 21 :u16_from_word :u16_add
+                nv 8 :u16_from_word :u16_mul :u16_add];
+            [aligned::raw 15 :u16_from_word :u16_add 16 :u16_from_word :u16_div 16 :u16_from_word :u16_mul];
+            code frame_patch aligned :cg_u16_lo :bytes_set_u16;
+            code frame_patch 1 :u16_from_word :u16_add aligned :cg_u16_hi :bytes_set_u16;
+            code frame_patch 2 :u16_from_word :u16_add 0 :bytes_set_u16;
+            code frame_patch 3 :u16_from_word :u16_add 0 :bytes_set_u16;
+        }:{
+            0 :u16_from_word -> pos;
+        };
+    }:{
+        0 :u16_from_word -> pos;
+    };
+
+    cgs :bytes_free;
+    cfr :bytes_free;
+    pos;
+};

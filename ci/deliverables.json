@@ -1,0 +1,154 @@
+{
+  "schema": 1,
+  "plan_revision": "2.0",
+  "language_release": "0.3.0-dev",
+  "deliverables": [
+    {
+      "id": "D01",
+      "artifacts": [
+        "spec/semantics.md",
+        "spec/effects.md",
+        "spec/memory.md",
+        "spec/abi.md",
+        "spec/profiles.md"
+      ]
+    },
+    {
+      "id": "D02",
+      "artifacts": [
+        "src/lib.rs",
+        "tests/g0_acceptance.rs"
+      ]
+    },
+    {
+      "id": "D03",
+      "artifacts": [
+        "src/lib.rs",
+        "tests/m1_conformance.rs"
+      ]
+    },
+    {
+      "id": "D04",
+      "artifacts": [
+        "src/lib.rs",
+        "tests/m1_conformance.rs",
+        "examples/raw.jud"
+      ]
+    },
+    {
+      "id": "D05",
+      "artifacts": [
+        "src/lib.rs",
+        "tests/m1_conformance.rs",
+        "tests/g1_acceptance.rs"
+      ]
+    },
+    {
+      "id": "D06",
+      "artifacts": [
+        "src/lib.rs",
+        "tests/m1_conformance.rs",
+        "tests/g1_acceptance.rs"
+      ]
+    },
+    {
+      "id": "D07",
+      "artifacts": [
+        "src/lib.rs",
+        "tests/m1_conformance.rs",
+        "tests/g1_acceptance.rs"
+      ]
+    },
+    {
+      "id": "D08",
+      "artifacts": [
+        "src/main.rs",
+        "README.md",
+        "tests/README.md",
+        "ci/g6_acceptance.py"
+      ]
+    },
+    {
+      "id": "D09",
+      "artifacts": [
+        "spec/profiles.md",
+        "src/lib.rs",
+        "tests/g1_acceptance.rs"
+      ]
+    },
+    {
+      "id": "D10",
+      "artifacts": [
+        "tests/README.md",
+        "examples/raw.jud",
+        "examples/stable_sum.jud",
+        "examples/state_ops.jud"
+      ]
+    },
+    {
+      "id": "D11",
+      "artifacts": [
+        "spec/effects.md",
+        "src/lib.rs",
+        "tests/g0_acceptance.rs",
+        "tests/g1_acceptance.rs",
+        "ci/g4_acceptance.py",
+        "src/codegen_x86_64.rs",
+        "src/object_x86_64.rs",
+        "ci/g5_acceptance.py"
+      ]
+    },
+    {
+      "id": "D12",
+      "artifacts": [
+        "ci/gates.json",
+        "tests/g0_acceptance.rs",
+        "tests/g1_acceptance.rs",
+        "tests/fuzz_acceptance.rs",
+        "tests/fuzz_corpus/README.md",
+        "ci/reduce_failure.py",
+        "tests/g3_acceptance.rs",
+        "ci/g3_acceptance.py"
+      ]
+    },
+    {
+      "id": "D13",
+      "artifacts": [
+        "benchmarks/manifest.json",
+        "src/bench.rs",
+        "ci/bench_smoke.py",
+        "benchmarks/g2_baseline.json",
+        "ci/g2_acceptance.py",
+        "benchmarks/performance_gate_manifest.json",
+        "ci/performance_acceptance.py",
+        "ci/evidence/performance_baseline.json",
+        "ci/evidence/performance_bench_raw.json",
+        "ci/performance_b12_dynamic.py",
+        "ci/evidence/performance_b12_dynamic.json",
+        "ci/evidence/performance_b12_dynamic_raw.json",
+        "ci/performance_b13_cold.py",
+        "ci/evidence/performance_b13_cold.json",
+        "ci/performance_b14_churn.py",
+        "ci/evidence/performance_b14_churn.json",
+        "ci/performance_b15_recording.py",
+        "ci/evidence/performance_b15_recording.json"
+      ]
+    },
+    {
+      "id": "D14",
+      "artifacts": [
+        "ci/gates.json",
+        "ci/evidence/g0.json",
+        "ci/evidence/g1.json",
+        "ci/evidence/g1_16.json",
+        "ci/evidence/g2.json",
+        "ci/evidence/g3.json",
+        "ci/evidence/g4.json",
+        "ci/evidence/g5.json",
+        "ci/evidence/g6.json",
+        "ci/evidence/g1_24_audit.json",
+        "ci/evidence/performance_baseline.json"
+      ]
+    }
+  ]
+}

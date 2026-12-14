@@ -1,0 +1,5 @@
+%u8;
+
+:step<x:word> -> word {
+    x 2 +;
+};

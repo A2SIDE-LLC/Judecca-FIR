@@ -1,0 +1,9 @@
+{
+  "scopeName": "source.judecca.j9",
+  "patterns": [
+    { "name": "comment.line.double-slash.j9", "match": "//.*$" },
+    { "name": "keyword.control.direction.j9", "match": "[→←↓↑◆]" },
+    { "name": "entity.name.tag.frame.j9", "match": "[┌┐└┘─│]" },
+    { "name": "support.function.rune.j9", "match": "[◈❖⟤⟣◇⟐⊗⟠⊘⊖⊻⊕⟪⟫⊼⊽]" }
+  ]
+}

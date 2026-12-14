@@ -1,0 +1,5 @@
+%u8;
+
+:add_one<x:word> -> word {
+    x 1 +;
+};

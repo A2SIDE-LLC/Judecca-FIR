@@ -1,0 +1,11 @@
+%u8;
+
+:invert<x:bool> -> bool {
+    x :not;
+};
+
+:choose<x:bool> -> word {
+    x ?{ 42; }:{ 7; };
+};
+
+true :choose !;

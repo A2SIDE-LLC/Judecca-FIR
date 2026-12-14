@@ -1,0 +1,5 @@
+%u8;
+:loop<x:word> -> word {
+    x :loop;
+};
+1 :loop :drop;

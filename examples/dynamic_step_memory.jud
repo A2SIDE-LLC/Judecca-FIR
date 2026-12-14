@@ -1,0 +1,7 @@
+%u8;
+
+:step<x:word> -> word {
+    [buf::1 :bytes_new];
+    buf 0 x :bytes_set;
+    buf :bytes_len;
+};

@@ -1,0 +1,1220 @@
+%u8;
+import bytecode;
+import codegen;
+
+// Bounded ELF64 ET_REL writers for the self-host foundation. The legacy
+// entry is limited to a small executable .text payload with NULL plus unnamed
+// PROGBITS sections. The wide entry below uses u16 positions and adds fixed
+// .text/.shstrtab/.strtab/.symtab sections with local and global symbols.
+// A bounded relocation table adds .rela.text entries for up to four external
+// call sites against an undefined helper; arbitrary symbol graphs remain later.
+:emit_elf64_text_object<code:bytes> -> bytes {
+    [code_len::code :bytes_len];
+    [valid::code_len 55 <=];
+    [raw_end::64 code_len +];
+    [section_offset::raw_end 7 + 248 &];
+    [total_length::section_offset 128 +];
+    [out::valid ?{ total_length :bytes_new; }:{ 0 :bytes_new; }];
+
+    valid ?{
+        out 0 127 :bytes_set;
+        out 1 69 :bytes_set;
+        out 2 76 :bytes_set;
+        out 3 70 :bytes_set;
+        out 4 2 :bytes_set;
+        out 5 1 :bytes_set;
+        out 6 1 :bytes_set;
+        out 16 1 :u16_from_word :write_u16;
+        out 18 62 :u16_from_word :write_u16;
+        out 20 1 :u32_from_word :write_u32;
+        out 40 section_offset :u64_from_word :write_u64;
+        out 52 64 :u16_from_word :write_u16;
+        out 58 64 :u16_from_word :write_u16;
+        out 60 2 :u16_from_word :write_u16;
+        out 62 0 :u16_from_word :write_u16;
+
+        [index::0];
+        55 #{
+            index code_len < ?{
+                out 64 index + code index :bytes_get :bytes_set;
+            }:{
+                0 0 + :drop;
+            };
+            index 1 + -> index;
+        };
+
+        [text_header::section_offset 64 +];
+        out text_header 4 + 1 :u32_from_word :write_u32;
+        out text_header 8 + 6 :u64_from_word :write_u64;
+        out text_header 24 + 64 :u64_from_word :write_u64;
+        out text_header 32 + code_len :u64_from_word :write_u64;
+        out text_header 48 + 1 :u64_from_word :write_u64;
+    }:{
+        0 0 + :drop;
+    };
+    out;
+};
+
+
+// Wide-position helpers are the next M2 slice. The public language remains
+// %u8;, but the bytes_u16 builtins let this writer address a bounded object
+// larger than one word. The layout below is deliberately fixed and checked:
+// .text, .shstrtab, .strtab, and .symtab, with one local section symbol and
+// one global `main` function symbol. The relocation entry below is a separate
+// fixed fixture so a leaf with no relocation sites does not get a fake one.
+:u16_add_word<value:u16 amount:word> -> u16 {
+    value amount :u16_from_word :u16_add;
+};
+
+:u16_to_u64<value:u16> -> u64 {
+    [base::255 :u16_from_word 1 :u16_from_word :u16_add];
+    [high::value base :u16_div];
+    [low::value base :u16_rem];
+    [high_word::high :u16_to_word];
+    [low_word::low :u16_to_word];
+    high_word :u64_from_word
+        255 :u64_from_word 1 :u64_from_word :u64_add :u64_mul
+        low_word :u64_from_word :u64_add;
+};
+
+:write_byte_u16<out:bytes pos:u16 value:word> {
+    out pos value :bytes_set_u16;
+};
+
+:write_byte_word<out:bytes pos:word value:word> {
+    out pos :u16_from_word value :write_byte_u16;
+};
+
+:write_u16_at<out:bytes pos:u16 value:u16> {
+    [encoded::value :u16_to_bytes];
+    out pos encoded 0 :bytes_get :bytes_set_u16;
+    [next::pos 1 :u16_from_word :u16_add];
+    out next encoded 1 :bytes_get :bytes_set_u16;
+    encoded :bytes_free;
+};
+
+:write_u32_at<out:bytes pos:u16 value:u32> {
+    [encoded::value :u32_to_bytes];
+    out pos encoded 0 :bytes_get :bytes_set_u16;
+    [p1::pos 1 :u16_from_word :u16_add];
+    out p1 encoded 1 :bytes_get :bytes_set_u16;
+    [p2::pos 2 :u16_from_word :u16_add];
+    out p2 encoded 2 :bytes_get :bytes_set_u16;
+    [p3::pos 3 :u16_from_word :u16_add];
+    out p3 encoded 3 :bytes_get :bytes_set_u16;
+    encoded :bytes_free;
+};
+
+:write_u64_at<out:bytes pos:u16 value:u64> {
+    [encoded::value :u64_to_bytes];
+    out pos encoded 0 :bytes_get :bytes_set_u16;
+    [p1::pos 1 :u16_from_word :u16_add];
+    out p1 encoded 1 :bytes_get :bytes_set_u16;
+    [p2::pos 2 :u16_from_word :u16_add];
+    out p2 encoded 2 :bytes_get :bytes_set_u16;
+    [p3::pos 3 :u16_from_word :u16_add];
+    out p3 encoded 3 :bytes_get :bytes_set_u16;
+    [p4::pos 4 :u16_from_word :u16_add];
+    out p4 encoded 4 :bytes_get :bytes_set_u16;
+    [p5::pos 5 :u16_from_word :u16_add];
+    out p5 encoded 5 :bytes_get :bytes_set_u16;
+    [p6::pos 6 :u16_from_word :u16_add];
+    out p6 encoded 6 :bytes_get :bytes_set_u16;
+    [p7::pos 7 :u16_from_word :u16_add];
+    out p7 encoded 7 :bytes_get :bytes_set_u16;
+    encoded :bytes_free;
+};
+
+:write_u32_word_at<out:bytes pos:u16 value:word> {
+    out pos value :u32_from_word :write_u32_at;
+};
+
+:write_u64_word_at<out:bytes pos:u16 value:word> {
+    out pos value :u64_from_word :write_u64_at;
+};
+
+:write_section_header<out:bytes pos:u16 name:word kind:word flags:u64 offset:u64 size:u64 link:word info:word align:u64 entsize:u64> {
+    [p4::pos 4 :u16_from_word :u16_add];
+    [p8::pos 8 :u16_from_word :u16_add];
+    [p16::pos 16 :u16_from_word :u16_add];
+    [p24::pos 24 :u16_from_word :u16_add];
+    [p32::pos 32 :u16_from_word :u16_add];
+    [p40::pos 40 :u16_from_word :u16_add];
+    [p44::pos 44 :u16_from_word :u16_add];
+    [p48::pos 48 :u16_from_word :u16_add];
+    [p56::pos 56 :u16_from_word :u16_add];
+    out pos name :write_u32_word_at;
+    out p4 kind :write_u32_word_at;
+    out p8 flags :write_u64_at;
+    out p16 0 :write_u64_word_at;
+    out p24 offset :write_u64_at;
+    out p32 size :write_u64_at;
+    out p40 link :write_u32_word_at;
+    out p44 info :write_u32_word_at;
+    out p48 align :write_u64_at;
+    out p56 entsize :write_u64_at;
+};
+
+:write_symbol<out:bytes pos:u16 name:u32 info:word section:u16 value:u64 size:u64> {
+    [p4::pos 4 :u16_from_word :u16_add];
+    [p5::pos 5 :u16_from_word :u16_add];
+    [p6::pos 6 :u16_from_word :u16_add];
+    [p8::pos 8 :u16_from_word :u16_add];
+    [p16::pos 16 :u16_from_word :u16_add];
+    out pos name :write_u32_at;
+    out p4 info :bytes_set_u16;
+    out p5 0 :bytes_set_u16;
+    out p6 section :write_u16_at;
+    out p8 value :write_u64_at;
+    out p16 size :write_u64_at;
+};
+
+:write_section_names<out:bytes> {
+    out 192 0 :write_byte_word;
+    out 193 46 :write_byte_word;
+    out 194 116 :write_byte_word;
+    out 195 101 :write_byte_word;
+    out 196 120 :write_byte_word;
+    out 197 116 :write_byte_word;
+    out 198 0 :write_byte_word;
+    out 199 46 :write_byte_word;
+    out 200 115 :write_byte_word;
+    out 201 104 :write_byte_word;
+    out 202 115 :write_byte_word;
+    out 203 116 :write_byte_word;
+    out 204 114 :write_byte_word;
+    out 205 116 :write_byte_word;
+    out 206 97 :write_byte_word;
+    out 207 98 :write_byte_word;
+    out 208 0 :write_byte_word;
+    out 209 46 :write_byte_word;
+    out 210 115 :write_byte_word;
+    out 211 116 :write_byte_word;
+    out 212 114 :write_byte_word;
+    out 213 116 :write_byte_word;
+    out 214 97 :write_byte_word;
+    out 215 98 :write_byte_word;
+    out 216 0 :write_byte_word;
+    out 217 46 :write_byte_word;
+    out 218 115 :write_byte_word;
+    out 219 121 :write_byte_word;
+    out 220 109 :write_byte_word;
+    out 221 116 :write_byte_word;
+    out 222 97 :write_byte_word;
+    out 223 98 :write_byte_word;
+    out 224 0 :write_byte_word;
+};
+
+:write_symbol_names<out:bytes> {
+    out 232 0 :write_byte_word;
+    out 233 109 :write_byte_word;
+    out 234 97 :write_byte_word;
+    out 235 105 :write_byte_word;
+    out 236 110 :write_byte_word;
+    out 237 0 :write_byte_word;
+};
+
+
+:write_plt32_relocation<out:bytes pos:u16 r_offset:u16 addend:u64> {
+    [p8::pos 8 :u16_add_word];
+    [p12::pos 12 :u16_add_word];
+    [p16::pos 16 :u16_add_word];
+    out pos r_offset :u16_to_word :write_u64_word_at;
+    out p8 4 :write_u32_word_at;
+    out p12 3 :write_u32_word_at;
+    out p16 addend :write_u64_at;
+};
+
+:write_relocation_section_names<out:bytes base:u16> {
+    out base 0 :write_byte_u16;
+    [p1::base 1 :u16_add_word]; out p1 46 :write_byte_u16;
+    [p2::base 2 :u16_add_word]; out p2 116 :write_byte_u16;
+    [p3::base 3 :u16_add_word]; out p3 101 :write_byte_u16;
+    [p4::base 4 :u16_add_word]; out p4 120 :write_byte_u16;
+    [p5::base 5 :u16_add_word]; out p5 116 :write_byte_u16;
+    [p6::base 6 :u16_add_word]; out p6 0 :write_byte_u16;
+    [p7::base 7 :u16_add_word]; out p7 46 :write_byte_u16;
+    [p8::base 8 :u16_add_word]; out p8 114 :write_byte_u16;
+    [p9::base 9 :u16_add_word]; out p9 101 :write_byte_u16;
+    [p10::base 10 :u16_add_word]; out p10 108 :write_byte_u16;
+    [p11::base 11 :u16_add_word]; out p11 97 :write_byte_u16;
+    [p12::base 12 :u16_add_word]; out p12 46 :write_byte_u16;
+    [p13::base 13 :u16_add_word]; out p13 116 :write_byte_u16;
+    [p14::base 14 :u16_add_word]; out p14 101 :write_byte_u16;
+    [p15::base 15 :u16_add_word]; out p15 120 :write_byte_u16;
+    [p16::base 16 :u16_add_word]; out p16 116 :write_byte_u16;
+    [p17::base 17 :u16_add_word]; out p17 0 :write_byte_u16;
+    [p18::base 18 :u16_add_word]; out p18 46 :write_byte_u16;
+    [p19::base 19 :u16_add_word]; out p19 115 :write_byte_u16;
+    [p20::base 20 :u16_add_word]; out p20 104 :write_byte_u16;
+    [p21::base 21 :u16_add_word]; out p21 115 :write_byte_u16;
+    [p22::base 22 :u16_add_word]; out p22 116 :write_byte_u16;
+    [p23::base 23 :u16_add_word]; out p23 114 :write_byte_u16;
+    [p24::base 24 :u16_add_word]; out p24 116 :write_byte_u16;
+    [p25::base 25 :u16_add_word]; out p25 97 :write_byte_u16;
+    [p26::base 26 :u16_add_word]; out p26 98 :write_byte_u16;
+    [p27::base 27 :u16_add_word]; out p27 0 :write_byte_u16;
+    [p28::base 28 :u16_add_word]; out p28 46 :write_byte_u16;
+    [p29::base 29 :u16_add_word]; out p29 115 :write_byte_u16;
+    [p30::base 30 :u16_add_word]; out p30 116 :write_byte_u16;
+    [p31::base 31 :u16_add_word]; out p31 114 :write_byte_u16;
+    [p32::base 32 :u16_add_word]; out p32 116 :write_byte_u16;
+    [p33::base 33 :u16_add_word]; out p33 97 :write_byte_u16;
+    [p34::base 34 :u16_add_word]; out p34 98 :write_byte_u16;
+    [p35::base 35 :u16_add_word]; out p35 0 :write_byte_u16;
+    [p36::base 36 :u16_add_word]; out p36 46 :write_byte_u16;
+    [p37::base 37 :u16_add_word]; out p37 115 :write_byte_u16;
+    [p38::base 38 :u16_add_word]; out p38 121 :write_byte_u16;
+    [p39::base 39 :u16_add_word]; out p39 109 :write_byte_u16;
+    [p40::base 40 :u16_add_word]; out p40 116 :write_byte_u16;
+    [p41::base 41 :u16_add_word]; out p41 97 :write_byte_u16;
+    [p42::base 42 :u16_add_word]; out p42 98 :write_byte_u16;
+    [p43::base 43 :u16_add_word]; out p43 0 :write_byte_u16;
+};
+
+:write_relocation_symbol_names<out:bytes base:u16> {
+    out base 0 :write_byte_u16;
+    [p1::base 1 :u16_add_word]; out p1 109 :write_byte_u16;
+    [p2::base 2 :u16_add_word]; out p2 97 :write_byte_u16;
+    [p3::base 3 :u16_add_word]; out p3 105 :write_byte_u16;
+    [p4::base 4 :u16_add_word]; out p4 110 :write_byte_u16;
+    [p5::base 5 :u16_add_word]; out p5 0 :write_byte_u16;
+    [p6::base 6 :u16_add_word]; out p6 104 :write_byte_u16;
+    [p7::base 7 :u16_add_word]; out p7 101 :write_byte_u16;
+    [p8::base 8 :u16_add_word]; out p8 108 :write_byte_u16;
+    [p9::base 9 :u16_add_word]; out p9 112 :write_byte_u16;
+    [p10::base 10 :u16_add_word]; out p10 101 :write_byte_u16;
+    [p11::base 11 :u16_add_word]; out p11 114 :write_byte_u16;
+    [p12::base 12 :u16_add_word]; out p12 0 :write_byte_u16;
+};
+
+// Emit a bounded relocation-table object for one to four five-byte
+// `call rel32` sites. Every site must contain opcode e8 and a zero
+// displacement; the writer publishes one R_X86_64_PLT32 entry per site
+// against the fixed undefined helper symbol.
+:emit_elf64_text_relocation_object<code:bytes> -> bytes {
+    [code_len::code :bytes_len_u16];
+    [has_min::code_len 5 :u16_from_word :u16_ge];
+    [has_max::code_len 20 :u16_from_word :u16_le];
+    [has_length::has_min has_max :and];
+    [valid::has_length];
+    [scan::0 :u16_from_word];
+    4 #{
+        [site_end::scan 4 :u16_from_word :u16_add];
+        [within::site_end code_len :u16_lt];
+        within ?{
+            [p1::scan 1 :u16_from_word :u16_add];
+            [p2::scan 2 :u16_from_word :u16_add];
+            [p3::scan 3 :u16_from_word :u16_add];
+            [p4::scan 4 :u16_from_word :u16_add];
+            [site_valid::code scan :bytes_get_u16 232 =
+                code p1 :bytes_get_u16 0 = :and
+                code p2 :bytes_get_u16 0 = :and
+                code p3 :bytes_get_u16 0 = :and
+                code p4 :bytes_get_u16 0 = :and];
+            valid site_valid :and -> valid;
+        }:{
+            0 0 + :drop;
+        };
+        scan 5 :u16_from_word :u16_add -> scan;
+    };
+    [relocation_count::code_len 5 :u16_from_word :u16_div];
+    [rela_size::relocation_count 24 :u16_from_word :u16_mul];
+    [rela_offset::192 :u16_from_word];
+    [shstr_offset::rela_offset rela_size :u16_add];
+    [str_offset::shstr_offset 48 :u16_from_word :u16_add];
+    [sym_offset::str_offset 16 :u16_from_word :u16_add];
+    [shoff::sym_offset 96 :u16_from_word :u16_add];
+    [output_len::shoff 255 :u16_from_word :u16_add 129 :u16_from_word :u16_add];
+    [shoff64::shoff :u16_to_u64];
+    [str_offset64::str_offset :u16_to_u64];
+    [sym_offset64::sym_offset :u16_to_u64];
+    [out::valid ?{ output_len :bytes_new_u16; }:{ 0 :bytes_new; }];
+
+    valid ?{
+        out 0 127 :write_byte_word;
+        out 1 69 :write_byte_word;
+        out 2 76 :write_byte_word;
+        out 3 70 :write_byte_word;
+        out 4 2 :write_byte_word;
+        out 5 1 :write_byte_word;
+        out 6 1 :write_byte_word;
+        out 16 :u16_from_word 1 :u16_from_word :write_u16_at;
+        out 18 :u16_from_word 62 :u16_from_word :write_u16_at;
+        out 20 :u16_from_word 1 :u32_from_word :write_u32_at;
+        out 40 :u16_from_word shoff64 :write_u64_at;
+        out 52 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 58 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 60 :u16_from_word 6 :u16_from_word :write_u16_at;
+        out 62 :u16_from_word 3 :u16_from_word :write_u16_at;
+
+        [index::0 :u16_from_word];
+        128 #{
+            [within::index code_len :u16_lt];
+            within ?{
+                [target::64 :u16_from_word index :u16_add];
+                [source::index :u16_to_word];
+                out target code source :bytes_get :bytes_set_u16;
+            }:{
+                0 0 + :drop;
+            };
+            index 1 :u16_from_word :u16_add -> index;
+        };
+
+        out shstr_offset :write_relocation_section_names;
+        out str_offset :write_relocation_symbol_names;
+        [addend::0 :u64_from_word 4 :u64_from_word :u64_sub];
+        [rel_index::0 :u16_from_word];
+        4 #{
+            [active::rel_index relocation_count :u16_lt];
+            active ?{
+                [site_offset::rel_index 5 :u16_from_word :u16_mul];
+                [rela_pos::rela_offset rel_index 24 :u16_from_word :u16_mul :u16_add];
+                out rela_pos site_offset addend :write_plt32_relocation;
+            }:{
+                0 0 + :drop;
+            };
+            rel_index 1 :u16_from_word :u16_add -> rel_index;
+        };
+
+        [sym0::sym_offset];
+        [sym1::sym_offset 24 :u16_add_word];
+        [sym2::sym_offset 48 :u16_add_word];
+        [sym3::sym_offset 72 :u16_add_word];
+        out sym0 0 :u32_from_word 0 0 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym1 0 :u32_from_word 3 1 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym2 1 :u32_from_word 18 1 :u16_from_word 0 :u64_from_word code_len :u16_to_word :u64_from_word :write_symbol;
+        out sym3 6 :u32_from_word 16 0 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+
+        [text_header::shoff 64 :u16_add_word];
+        [rela_header::shoff 128 :u16_add_word];
+        [shstr_header::shoff 192 :u16_add_word];
+        [str_header::shoff 255 :u16_add_word 1 :u16_from_word :u16_add];
+        [sym_header::shoff 255 :u16_add_word 65 :u16_from_word :u16_add];
+        out text_header 1 1 6 :u64_from_word 64 :u64_from_word code_len :u16_to_word :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out rela_header 7 4 0 :u64_from_word rela_offset :u16_to_word :u64_from_word rela_size :u16_to_word :u64_from_word 5 1 8 :u64_from_word 24 :u64_from_word :write_section_header;
+        out shstr_header 18 3 0 :u64_from_word shstr_offset :u16_to_u64 44 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out str_header 28 3 0 :u64_from_word str_offset64 13 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out sym_header 36 2 0 :u64_from_word sym_offset64 96 :u64_from_word 4 2 8 :u64_from_word 24 :u64_from_word :write_section_header;
+    }:{
+        0 0 + :drop;
+    };
+    out;
+};
+
+:emit_elf64_external_call_fixture_object<> -> bytes {
+    [code::5 :bytes_new];
+    code 0 232 :bytes_set;
+    code 1 0 :bytes_set;
+    code 2 0 :bytes_set;
+    code 3 0 :bytes_set;
+    code 4 0 :bytes_set;
+    [result::code :emit_elf64_text_relocation_object];
+    code :bytes_free;
+    result;
+};
+
+:write_section_names_at<out:bytes base:u16> {
+    out base 0 :write_byte_u16;
+    out base 1 :u16_add_word 46 :write_byte_u16;
+    out base 2 :u16_add_word 116 :write_byte_u16;
+    out base 3 :u16_add_word 101 :write_byte_u16;
+    out base 4 :u16_add_word 120 :write_byte_u16;
+    out base 5 :u16_add_word 116 :write_byte_u16;
+    out base 6 :u16_add_word 0 :write_byte_u16;
+    out base 7 :u16_add_word 46 :write_byte_u16;
+    out base 8 :u16_add_word 115 :write_byte_u16;
+    out base 9 :u16_add_word 104 :write_byte_u16;
+    out base 10 :u16_add_word 115 :write_byte_u16;
+    out base 11 :u16_add_word 116 :write_byte_u16;
+    out base 12 :u16_add_word 114 :write_byte_u16;
+    out base 13 :u16_add_word 116 :write_byte_u16;
+    out base 14 :u16_add_word 97 :write_byte_u16;
+    out base 15 :u16_add_word 98 :write_byte_u16;
+    out base 16 :u16_add_word 0 :write_byte_u16;
+    out base 17 :u16_add_word 46 :write_byte_u16;
+    out base 18 :u16_add_word 115 :write_byte_u16;
+    out base 19 :u16_add_word 116 :write_byte_u16;
+    out base 20 :u16_add_word 114 :write_byte_u16;
+    out base 21 :u16_add_word 116 :write_byte_u16;
+    out base 22 :u16_add_word 97 :write_byte_u16;
+    out base 23 :u16_add_word 98 :write_byte_u16;
+    out base 24 :u16_add_word 0 :write_byte_u16;
+    out base 25 :u16_add_word 46 :write_byte_u16;
+    out base 26 :u16_add_word 115 :write_byte_u16;
+    out base 27 :u16_add_word 121 :write_byte_u16;
+    out base 28 :u16_add_word 109 :write_byte_u16;
+    out base 29 :u16_add_word 116 :write_byte_u16;
+    out base 30 :u16_add_word 97 :write_byte_u16;
+    out base 31 :u16_add_word 98 :write_byte_u16;
+    out base 32 :u16_add_word 0 :write_byte_u16;
+};
+
+:write_symbol_names_at<out:bytes base:u16> {
+    out base 0 :write_byte_u16;
+    out base 1 :u16_add_word 109 :write_byte_u16;
+    out base 2 :u16_add_word 97 :write_byte_u16;
+    out base 3 :u16_add_word 105 :write_byte_u16;
+    out base 4 :u16_add_word 110 :write_byte_u16;
+    out base 5 :u16_add_word 0 :write_byte_u16;
+};
+:emit_elf64_text_symbol_object_wide<code:bytes> -> bytes {
+    [code_len::code :bytes_len_u16];
+    [valid::code_len 255 :u16_from_word :u16_le];
+    [shstr_offset::255 :u16_from_word 65 :u16_add_word];
+    [str_offset::255 :u16_from_word 105 :u16_add_word];
+    [sym_offset::255 :u16_from_word 113 :u16_add_word];
+    [shoff::255 :u16_from_word 193 :u16_add_word];
+    [output_len::shoff 255 :u16_add_word 65 :u16_add_word];
+    [shoff64::shoff :u16_to_u64];
+    [out::valid ?{ output_len :bytes_new_u16; }:{ 0 :bytes_new; }];
+
+    valid ?{
+        out 0 127 :write_byte_word;
+        out 1 69 :write_byte_word;
+        out 2 76 :write_byte_word;
+        out 3 70 :write_byte_word;
+        out 4 2 :write_byte_word;
+        out 5 1 :write_byte_word;
+        out 6 1 :write_byte_word;
+        out 16 :u16_from_word 1 :u16_from_word :write_u16_at;
+        out 18 :u16_from_word 62 :u16_from_word :write_u16_at;
+        out 20 :u16_from_word 1 :u32_from_word :write_u32_at;
+        out 40 :u16_from_word shoff64 :write_u64_at;
+        out 52 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 58 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 60 :u16_from_word 5 :u16_from_word :write_u16_at;
+        out 62 :u16_from_word 2 :u16_from_word :write_u16_at;
+
+        [index::0 :u16_from_word];
+        255 #{
+            [within::index code_len :u16_lt];
+            within ?{
+                [target::64 :u16_from_word index :u16_add];
+                [source::index :u16_to_word];
+                out target code source :bytes_get :bytes_set_u16;
+            }:{
+                0 0 + :drop;
+            };
+            index 1 :u16_from_word :u16_add -> index;
+        };
+
+        out shstr_offset :write_section_names_at;
+        out str_offset :write_symbol_names_at;
+
+        [sym0::sym_offset];
+        [sym1::sym0 24 :u16_from_word :u16_add];
+        [sym2::sym0 48 :u16_from_word :u16_add];
+        out sym0 0 :u32_from_word 3 1 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym1 0 :u32_from_word 3 1 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym2 1 :u32_from_word 18 1 :u16_from_word 0 :u64_from_word code_len :u16_to_word :u64_from_word :write_symbol;
+
+        [text_header::shoff 64 :u16_from_word :u16_add];
+        [shstr_header::shoff 128 :u16_from_word :u16_add];
+        [str_header::shoff 192 :u16_from_word :u16_add];
+        [sym_header::shoff 255 :u16_add_word 1 :u16_from_word :u16_add];
+        out text_header 1 1 6 :u64_from_word 64 :u64_from_word code_len :u16_to_u64 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out shstr_header 7 3 0 :u64_from_word shstr_offset :u16_to_u64 33 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out str_header 17 3 0 :u64_from_word str_offset :u16_to_u64 6 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out sym_header 25 2 0 :u64_from_word sym_offset :u16_to_u64 72 :u64_from_word 3 2 8 :u64_from_word 24 :u64_from_word :write_section_header;
+    }:{
+        0 0 + :drop;
+    };
+    out;
+};
+
+:emit_elf64_text_symbol_object<code:bytes> -> bytes {
+    [code_len::code :bytes_len_u16];
+    [valid::code_len 128 :u16_from_word :u16_le];
+    [output_len::255 :u16_from_word 255 :u16_from_word :u16_add 122 :u16_from_word :u16_add];
+    [shoff::255 :u16_from_word 57 :u16_from_word :u16_add];
+    [shoff64::255 :u64_from_word 57 :u64_from_word :u64_add];
+    [out::valid ?{ output_len :bytes_new_u16; }:{ 0 :bytes_new; }];
+
+    valid ?{
+        out 0 127 :write_byte_word;
+        out 1 69 :write_byte_word;
+        out 2 76 :write_byte_word;
+        out 3 70 :write_byte_word;
+        out 4 2 :write_byte_word;
+        out 5 1 :write_byte_word;
+        out 6 1 :write_byte_word;
+        out 16 :u16_from_word 1 :u16_from_word :write_u16_at;
+        out 18 :u16_from_word 62 :u16_from_word :write_u16_at;
+        out 20 :u16_from_word 1 :u32_from_word :write_u32_at;
+        out 40 :u16_from_word shoff64 :write_u64_at;
+        out 52 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 58 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 60 :u16_from_word 5 :u16_from_word :write_u16_at;
+        out 62 :u16_from_word 2 :u16_from_word :write_u16_at;
+
+        [index::0 :u16_from_word];
+        128 #{
+            [within::index code_len :u16_lt];
+            within ?{
+                [target::64 :u16_from_word index :u16_add];
+                [source::index :u16_to_word];
+                out target code source :bytes_get :bytes_set_u16;
+            }:{
+                0 0 + :drop;
+            };
+            index 1 :u16_from_word :u16_add -> index;
+        };
+
+        out :write_section_names;
+        out :write_symbol_names;
+
+        [sym0::240 :u16_from_word];
+        [sym1::sym0 24 :u16_from_word :u16_add];
+        [sym2::sym0 48 :u16_from_word :u16_add];
+        out sym0 0 :u32_from_word 3 1 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym1 0 :u32_from_word 3 1 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym2 1 :u32_from_word 18 1 :u16_from_word 0 :u64_from_word code_len :u16_to_word :u64_from_word :write_symbol;
+
+        [text_header::shoff 64 :u16_from_word :u16_add];
+        [shstr_header::shoff 128 :u16_from_word :u16_add];
+        [str_header::shoff 192 :u16_from_word :u16_add];
+        [sym_header::shoff 255 :u16_from_word :u16_add 1 :u16_from_word :u16_add];
+        out text_header 1 1 6 :u64_from_word 64 :u64_from_word code_len :u16_to_word :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out shstr_header 7 3 0 :u64_from_word 192 :u64_from_word 33 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out str_header 17 3 0 :u64_from_word 232 :u64_from_word 6 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out sym_header 25 2 0 :u64_from_word 240 :u64_from_word 72 :u64_from_word 3 2 8 :u64_from_word 24 :u64_from_word :write_section_header;
+    }:{
+        0 0 + :drop;
+    };
+    out;
+};
+
+// Connect the checked self-host x86-64 leaf emitter to the bounded object
+// writer. Unsupported opcodes return an empty object value.
+:emit_elf64_word_binary_object<opcode:word> -> bytes {
+    opcode :emit_word_binary :emit_elf64_text_object;
+};
+
+:emit_elf64_word_binary_symbol_object<opcode:word> -> bytes {
+    opcode :emit_word_binary :emit_elf64_text_symbol_object;
+};
+
+// Size-independent variant of the text+symbol object writer for the general
+// code generator. The fixed writers above cap .text at 128/255 bytes because
+// they copy through word indices; this one copies with u16 indices and places
+// every later section relative to the real code length:
+//   [ELF header 64][.text L][.shstrtab 33][.strtab 6][pad to 8][.symtab 72]
+//   [5 section headers]
+:obj_copy_text_chunk<out:bytes code:bytes index:u16 code_len:u16> -> u16 {
+    [cur::index];
+    255 #{
+        cur code_len :u16_lt ?{
+            [target::64 :u16_from_word cur :u16_add];
+            out target code cur :bytes_get_u16 :bytes_set_u16;
+            cur 1 :u16_from_word :u16_add -> cur;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    cur;
+};
+
+// The code length is bounded to 16,320 bytes (64 * 255-byte chunks).
+:emit_elf64_text_symbol_object_sized<code:bytes> -> bytes {
+    [code_len::code :bytes_len_u16];
+    [limit::255 :u16_from_word 64 :u16_from_word :u16_mul];
+    [valid::code_len 0 :u16_from_word :u16_gt code_len limit :u16_le :and];
+    [shstr_offset::64 :u16_from_word code_len :u16_add];
+    [str_offset::shstr_offset 33 :u16_add_word];
+    [unaligned::str_offset 6 :u16_add_word];
+    [eight::8 :u16_from_word];
+    [pad::eight unaligned eight :u16_rem :u16_sub eight :u16_rem];
+    [sym_offset::unaligned pad :u16_add];
+    [shoff::sym_offset 72 :u16_add_word];
+    [output_len::shoff 255 :u16_add_word 65 :u16_add_word];
+    [out::valid ?{ output_len :bytes_new_u16; }:{ 0 :bytes_new; }];
+
+    valid ?{
+        out 0 127 :write_byte_word;
+        out 1 69 :write_byte_word;
+        out 2 76 :write_byte_word;
+        out 3 70 :write_byte_word;
+        out 4 2 :write_byte_word;
+        out 5 1 :write_byte_word;
+        out 6 1 :write_byte_word;
+        out 16 :u16_from_word 1 :u16_from_word :write_u16_at;
+        out 18 :u16_from_word 62 :u16_from_word :write_u16_at;
+        out 20 :u16_from_word 1 :u32_from_word :write_u32_at;
+        out 40 :u16_from_word shoff :u16_to_u64 :write_u64_at;
+        out 52 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 58 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 60 :u16_from_word 5 :u16_from_word :write_u16_at;
+        out 62 :u16_from_word 2 :u16_from_word :write_u16_at;
+
+        [index::0 :u16_from_word];
+        64 #{
+            index code_len :u16_lt ?{
+                out code index code_len :obj_copy_text_chunk -> index;
+            }:{
+                0 0 + :drop;
+            };
+        };
+
+        out shstr_offset :write_section_names_at;
+        out str_offset :write_symbol_names_at;
+
+        [sym0::sym_offset];
+        [sym1::sym0 24 :u16_from_word :u16_add];
+        [sym2::sym0 48 :u16_from_word :u16_add];
+        out sym0 0 :u32_from_word 3 1 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym1 0 :u32_from_word 3 1 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym2 1 :u32_from_word 18 1 :u16_from_word 0 :u64_from_word code_len :u16_to_u64 :write_symbol;
+
+        [text_header::shoff 64 :u16_from_word :u16_add];
+        [shstr_header::shoff 128 :u16_from_word :u16_add];
+        [str_header::shoff 192 :u16_from_word :u16_add];
+        [sym_header::shoff 255 :u16_add_word 1 :u16_from_word :u16_add];
+        out text_header 1 1 6 :u64_from_word 64 :u64_from_word code_len :u16_to_u64 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out shstr_header 7 3 0 :u64_from_word shstr_offset :u16_to_u64 33 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out str_header 17 3 0 :u64_from_word str_offset :u16_to_u64 6 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out sym_header 25 2 0 :u64_from_word sym_offset :u16_to_u64 72 :u64_from_word 3 2 8 :u64_from_word 24 :u64_from_word :write_section_header;
+    }:{
+        0 0 + :drop;
+    };
+    out;
+};
+
+
+// ---------------------------------------------------------------------------
+// ELF64 relocatable object with .rela.text for external native runtime calls
+// (rt_id 0..33 -> judecca_native_* symbols).
+// ---------------------------------------------------------------------------
+
+:obj_put1<out:bytes pos:u16 v:word> -> u16 {
+    out pos v :bytes_set_u16;
+    pos 1 :u16_from_word :u16_add;
+};
+
+:obj_put4<out:bytes pos:u16 a:word b:word c:word d:word> -> u16 {
+    [p::out pos a :obj_put1];
+    [p2::out p b :obj_put1];
+    [p3::out p2 c :obj_put1];
+    out p3 d :obj_put1;
+};
+
+:obj_put_u16_le<buf:bytes pos:u16 val:u16> {
+    [b256::255 :u16_from_word 1 :u16_from_word :u16_add];
+    buf pos val b256 :u16_rem :u16_to_word :bytes_set_u16;
+    buf pos 1 :u16_from_word :u16_add val b256 :u16_div :u16_to_word :bytes_set_u16;
+};
+
+:obj_get_u16_le<buf:bytes pos:u16> -> u16 {
+    [b256::255 :u16_from_word 1 :u16_from_word :u16_add];
+    [lo::buf pos :bytes_get_u16];
+    [hi::buf pos 1 :u16_from_word :u16_add :bytes_get_u16];
+    hi :u16_from_word b256 :u16_mul lo :u16_from_word :u16_add;
+};
+
+// Write "judecca_native_" (15 bytes)
+:obj_write_rt_prefix<out:bytes pos:u16> -> u16 {
+    [p::out pos 106 117 100 101 :obj_put4];
+    [p2::out p 99 99 97 95 :obj_put4];
+    [p3::out p2 110 97 116 105 :obj_put4];
+    [p4::out p3 118 :obj_put1];
+    [p5::out p4 101 :obj_put1];
+    out p5 95 :obj_put1;
+};
+
+// Write "new\0", "len\0", "get\0", "set\0", "free\0" (opk 0..4)
+:obj_write_mem_op<out:bytes pos:u16 opk:word> -> u16 {
+    opk 0 = ?{
+        out pos 110 101 119 0 :obj_put4;
+    }:{
+        opk 1 = ?{
+            out pos 108 101 110 0 :obj_put4;
+        }:{
+            opk 2 = ?{
+                out pos 103 101 116 0 :obj_put4;
+            }:{
+                opk 3 = ?{
+                    out pos 115 101 116 0 :obj_put4;
+                }:{
+                    [p::out pos 102 114 101 101 :obj_put4];
+                    out p 0 :obj_put1;
+                };
+            };
+        };
+    };
+};
+
+// Write "uN_to_bytes\0" (rt_id 28..30) / "uN_from_bytes\0" (31..33).
+:obj_write_bytes_conv<out:bytes pos:u16 rt_id:word> -> u16 {
+    [k::rt_id 28 - 3 %];
+    [d1::k 0 = ?{ 49; }:{ k 1 = ?{ 51; }:{ 54; }; }];
+    [d2::k 0 = ?{ 54; }:{ k 1 = ?{ 50; }:{ 52; }; }];
+    [p1::out pos 117 d1 d2 95 :obj_put4];
+    [is_to::rt_id 31 <];
+    [p2::is_to ?{ out p1 116 111 95 98 :obj_put4; }:{ out p1 102 114 111 109 :obj_put4; }];
+    [p3::is_to ?{ p2; }:{ out p2 95 98 0 0 :obj_put4 2 :u16_from_word :u16_sub; }];
+    [p4::out p3 121 116 101 115 :obj_put4];
+    out p4 0 :obj_put1;
+};
+
+// Write utf8 runtime symbol suffix for rt_id 34..39, null-terminated.
+:obj_write_utf8_name<out:bytes pos:u16 rt_id:word> -> u16 {
+    [p1::out pos 117 116 102 56 :obj_put4];
+    [p2::out p1 95 :obj_put1];
+    rt_id 34 = ?{
+        [p3::out p2 118 97 108 105 :obj_put4];
+        [p4::out p3 100 :obj_put1];
+        out p4 0 :obj_put1;
+    }:{
+        rt_id 35 = ?{
+            [p3::out p2 102 114 111 109 :obj_put4];
+            [p4::out p3 95 98 121 116 :obj_put4];
+            [p5::out p4 101 :obj_put1];
+            [p6::out p5 115 :obj_put1];
+            out p6 0 :obj_put1;
+        }:{
+            rt_id 36 = ?{
+                out p2 108 101 110 0 :obj_put4;
+            }:{
+                rt_id 37 = ?{
+                    [p3::out p2 98 121 116 101 :obj_put4];
+                    [p4::out p3 95 108 101 110 :obj_put4];
+                    out p4 0 :obj_put1;
+                }:{
+                    rt_id 38 = ?{
+                        [p3::out p2 116 111 95 98 :obj_put4];
+                        [p4::out p3 121 116 101 115 :obj_put4];
+                        out p4 0 :obj_put1;
+                    }:{
+                        // rt_id 39 = utf8_free
+                        [p3::out p2 102 114 101 101 :obj_put4];
+                        out p3 0 :obj_put1;
+                    };
+                };
+            };
+        };
+    };
+};
+
+// Write runtime symbol name for rt_id (0..39), null-terminated.
+:obj_write_rt_name<out:bytes pos:u16 rt_id:word> -> u16 {
+    [p::out pos :obj_write_rt_prefix];
+    rt_id 34 >= ?{
+        out p rt_id :obj_write_utf8_name;
+    }:{
+    rt_id 28 >= ?{
+        out p rt_id :obj_write_bytes_conv;
+    }:{
+    rt_id 0 = ?{
+        [p1::out p 108 97 115 116 :obj_put4];
+        [p2::out p1 95 101 114 114 :obj_put4];
+        [p3::out p2 111 :obj_put1];
+        [p4::out p3 114 :obj_put1];
+        out p4 0 :obj_put1;
+    }:{
+        rt_id 1 = ?{
+            [p1::out p 111 117 116 112 :obj_put4];
+            [p2::out p1 117 :obj_put1];
+            [p3::out p2 116 :obj_put1];
+            out p3 0 :obj_put1;
+        }:{
+            rt_id 7 <= ?{
+                [p1::out p 98 121 116 101 :obj_put4];
+                [p2::out p1 115 :obj_put1];
+                [p3::out p2 95 :obj_put1];
+                rt_id 2 = ?{ out p3 0 :obj_write_mem_op; }:{
+                    rt_id 3 = ?{ out p3 1 :obj_write_mem_op; }:{
+                        rt_id 4 = ?{
+                            [p4::out p3 108 101 110 95 :obj_put4];
+                            out p4 117 49 54 0 :obj_put4;
+                        }:{
+                            rt_id 5 = ?{ out p3 2 :obj_write_mem_op; }:{
+                                rt_id 6 = ?{ out p3 3 :obj_write_mem_op; }:{
+                                    out p3 4 :obj_write_mem_op;
+                                };
+                            };
+                        };
+                    };
+                };
+            }:{
+                [p1::out p 97 114 114 97 :obj_put4];
+                [p2::out p1 121 :obj_put1];
+                [p3::out p2 95 :obj_put1];
+                rt_id 12 <= ?{
+                    out p3 rt_id 8 - :obj_write_mem_op;
+                }:{
+                    rt_id 17 <= ?{
+                        [p4::out p3 117 49 54 95 :obj_put4];
+                        out p4 rt_id 13 - :obj_write_mem_op;
+                    }:{
+                        rt_id 22 <= ?{
+                            [p4::out p3 117 51 50 95 :obj_put4];
+                            out p4 rt_id 18 - :obj_write_mem_op;
+                        }:{
+                            [p4::out p3 117 54 52 95 :obj_put4];
+                            out p4 rt_id 23 - :obj_write_mem_op;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    };
+    };
+};
+
+// Write .shstrtab with .rela.text appended (44 bytes total):
+// 0:\0 1:.text\0 7:.shstrtab\0 17:.strtab\0 25:.symtab\0 33:.rela.text\0
+:obj_write_shstrtab_rela<out:bytes pos:u16> {
+    out pos :write_section_names_at;
+    [p::pos 33 :u16_add_word];
+    [p1::out p 46 114 101 108 :obj_put4];
+    [p2::out p1 97 46 116 101 :obj_put4];
+    [p3::out p2 120 :obj_put1];
+    [p4::out p3 116 :obj_put1];
+    out p4 0 :bytes_set_u16;
+};
+
+:obj_build_strtab<strbuf:bytes name_offs:bytes> -> u16 {
+    strbuf 0 0 :bytes_set;
+    strbuf 1 109 :bytes_set;
+    strbuf 2 97 :bytes_set;
+    strbuf 3 105 :bytes_set;
+    strbuf 4 110 :bytes_set;
+    strbuf 5 0 :bytes_set;
+    [pos::6 :u16_from_word];
+    [id::0];
+    40 #{
+        name_offs id :u16_from_word 2 :u16_from_word :u16_mul pos :obj_put_u16_le;
+        strbuf pos id :obj_write_rt_name -> pos;
+        id 1 + -> id;
+    };
+    pos;
+};
+
+:obj_copy_bytes_chunk<dst:bytes dst_off:u16 src:bytes idx:u16 len:u16> -> u16 {
+    [cur::idx];
+    255 #{
+        cur len :u16_lt ?{
+            dst dst_off cur :u16_add src cur :bytes_get_u16 :bytes_set_u16;
+            cur 1 :u16_from_word :u16_add -> cur;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    cur;
+};
+
+:u64_to_u32_low<v:u64> -> u32 {
+    [b256::255 :u64_from_word 1 :u64_from_word :u64_add];
+    [lo::v b256 :u64_rem :u64_to_word];
+    [hi::v b256 :u64_div b256 :u64_rem :u64_to_word];
+    [b256_32::255 :u32_from_word 1 :u32_from_word :u32_add];
+    hi :u32_from_word b256_32 :u32_mul lo :u32_from_word :u32_add;
+};
+
+:emit_elf64_text_symbol_object_with_relocs<code:bytes ext_relocs:bytes> -> bytes {
+    [code_len::code :bytes_len_u16];
+    [reloc_cnt::ext_relocs 0 :u16_from_word :obj_get_u16_le];
+    [limit::255 :u16_from_word 64 :u16_from_word :u16_mul];
+    [valid::code_len 0 :u16_from_word :u16_gt code_len limit :u16_le :and reloc_cnt 255 :u16_from_word :u16_le :and];
+
+    [strbuf::255 :u16_from_word 6 :u16_from_word :u16_mul :bytes_new_u16];
+    [name_offs::96 :bytes_new];
+    [str_len::strbuf name_offs :obj_build_strtab];
+
+    [shstr_off::64 :u16_from_word code_len :u16_add];
+    [str_off::shstr_off 44 :u16_add_word];
+    [unaligned::str_off str_len :u16_add];
+    [eight::8 :u16_from_word];
+    [pad::eight unaligned eight :u16_rem :u16_sub eight :u16_rem];
+    [sym_off::unaligned pad :u16_add];
+    [sym_size::43 :u16_from_word 24 :u16_from_word :u16_mul];
+    [rela_off::sym_off sym_size :u16_add];
+    [rela_size::reloc_cnt 24 :u16_from_word :u16_mul];
+    [shoff::rela_off rela_size :u16_add];
+    [output_len::shoff 255 :u16_add_word 129 :u16_add_word];
+    [out::valid ?{ output_len :bytes_new_u16; }:{ 0 :bytes_new; }];
+
+    valid ?{
+        out 0 127 :write_byte_word;
+        out 1 69 :write_byte_word;
+        out 2 76 :write_byte_word;
+        out 3 70 :write_byte_word;
+        out 4 2 :write_byte_word;
+        out 5 1 :write_byte_word;
+        out 6 1 :write_byte_word;
+        out 16 :u16_from_word 1 :u16_from_word :write_u16_at;
+        out 18 :u16_from_word 62 :u16_from_word :write_u16_at;
+        out 20 :u16_from_word 1 :u32_from_word :write_u32_at;
+        out 40 :u16_from_word shoff :u16_to_u64 :write_u64_at;
+        out 52 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 58 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 60 :u16_from_word 6 :u16_from_word :write_u16_at;
+        out 62 :u16_from_word 2 :u16_from_word :write_u16_at;
+
+        [index::0 :u16_from_word];
+        64 #{
+            index code_len :u16_lt ?{
+                out code index code_len :obj_copy_text_chunk -> index;
+            }:{
+                0 0 + :drop;
+            };
+        };
+
+        out shstr_off :obj_write_shstrtab_rela;
+
+        [sidx::0 :u16_from_word];
+        6 #{
+            sidx str_len :u16_lt ?{
+                out str_off strbuf sidx str_len :obj_copy_bytes_chunk -> sidx;
+            }:{
+                0 0 + :drop;
+            };
+        };
+
+        [sym0::sym_off];
+        [sym1::sym0 24 :u16_from_word :u16_add];
+        [sym2::sym0 48 :u16_from_word :u16_add];
+        out sym0 0 :u32_from_word 0 0 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym1 0 :u32_from_word 3 1 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        out sym2 1 :u32_from_word 18 1 :u16_from_word 0 :u64_from_word code_len :u16_to_u64 :write_symbol;
+        [id::0];
+        40 #{
+            [spos::sym_off 3 id + :u16_from_word 24 :u16_from_word :u16_mul :u16_add];
+            [noff::name_offs id :u16_from_word 2 :u16_from_word :u16_mul :obj_get_u16_le];
+            out spos noff :u16_to_u64 :u64_to_u32_low 16 0 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+            id 1 + -> id;
+        };
+
+        [neg4::0 :u64_from_word 4 :u64_from_word :u64_sub];
+        [ri::0 :u16_from_word];
+        255 #{
+            ri reloc_cnt :u16_lt ?{
+                [roff::2 :u16_from_word ri 3 :u16_from_word :u16_mul :u16_add];
+                [site::ext_relocs roff :obj_get_u16_le];
+                [rt_id::ext_relocs roff 2 :u16_from_word :u16_add :bytes_get_u16];
+                [epos::rela_off ri 24 :u16_from_word :u16_mul :u16_add];
+                [sym_idx::3 rt_id + :u64_from_word];
+                [r_info::sym_idx 32 :u64_from_word :u64_shl 4 :u64_from_word :u64_or];
+                out epos site :u16_to_u64 :write_u64_at;
+                out epos 8 :u16_from_word :u16_add r_info :write_u64_at;
+                out epos 16 :u16_from_word :u16_add neg4 :write_u64_at;
+                ri 1 :u16_from_word :u16_add -> ri;
+            }:{
+                0 0 + :drop;
+            };
+        };
+
+        [h1::shoff 64 :u16_from_word :u16_add];
+        [h2::shoff 128 :u16_from_word :u16_add];
+        [h3::shoff 192 :u16_from_word :u16_add];
+        [h4::shoff 255 :u16_add_word 1 :u16_from_word :u16_add];
+        [h5::h4 64 :u16_from_word :u16_add];
+        out h1 1 1 6 :u64_from_word 64 :u64_from_word code_len :u16_to_u64 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out h2 7 3 0 :u64_from_word shstr_off :u16_to_u64 44 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out h3 17 3 0 :u64_from_word str_off :u16_to_u64 str_len :u16_to_u64 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out h4 25 2 0 :u64_from_word sym_off :u16_to_u64 sym_size :u16_to_u64 3 2 8 :u64_from_word 24 :u64_from_word :write_section_header;
+        out h5 33 4 64 :u64_from_word rela_off :u16_to_u64 rela_size :u16_to_u64 4 1 8 :u64_from_word 24 :u64_from_word :write_section_header;
+    }:{
+        0 0 + :drop;
+    };
+    strbuf :bytes_free;
+    name_offs :bytes_free;
+    out;
+};
+
+// ---------------------------------------------------------------------------
+// Separate compilation ELF64 ET_REL emitter.
+// Exports each defined function as global STT_FUNC `judecca_fn_<name>` and
+// emits extern declarations as global UND `judecca_fn_<name>` alongside the
+// 34 runtime UND symbols.
+// Symtab indices: 0=NULL, 1=.text, 2..35=runtime(0..33), 36..=user fns(0..fn_count-1).
+// ---------------------------------------------------------------------------
+
+:obj_write_unit_fn_name<strbuf:bytes pos:u16 table:bytes slot:word> -> u16 {
+    [p::strbuf pos 106 117 100 101 :obj_put4];
+    strbuf p 99 99 97 95 :obj_put4 -> p;
+    strbuf p 102 :obj_put1 -> p;
+    strbuf p 110 :obj_put1 -> p;
+    strbuf p 95 :obj_put1 -> p;
+    [base::4 :u16_from_word slot :u16_from_word 96 :u16_from_word :u16_mul :u16_add];
+    [nlen::table base :bytes_get_u16];
+    [i::0];
+    80 #{
+        i nlen < ?{
+            [b::table base 1 :u16_from_word :u16_add i :u16_from_word :u16_add :bytes_get_u16];
+            strbuf p b :obj_put1 -> p;
+        }:{
+            0 0 + :drop;
+        };
+        i 1 + -> i;
+    };
+    strbuf p 0 :obj_put1;
+};
+
+:obj_build_unit_strtab<strbuf:bytes name_offs:bytes table:bytes fn_count:word> -> u16 {
+    strbuf 0 0 :bytes_set;
+    [pos::1 :u16_from_word];
+    [id::0];
+    40 #{
+        name_offs id :u16_from_word 2 :u16_from_word :u16_mul pos :obj_put_u16_le;
+        strbuf pos id :obj_write_rt_name -> pos;
+        id 1 + -> id;
+    };
+    [s::0];
+    48 #{
+        s fn_count < ?{
+            name_offs 40 s + :u16_from_word 2 :u16_from_word :u16_mul pos :obj_put_u16_le;
+            strbuf pos table s :obj_write_unit_fn_name -> pos;
+        }:{
+            0 0 + :drop;
+        };
+        s 1 + -> s;
+    };
+    pos;
+};
+
+:obj_write_unit_rela_chunk<out:bytes rela_off:u16 ext_relocs:bytes ri:u16 reloc_cnt:u16> -> u16 {
+    [neg4::0 :u64_from_word 4 :u64_from_word :u64_sub];
+    [cur::ri];
+    255 #{
+        cur reloc_cnt :u16_lt ?{
+            [roff::2 :u16_from_word cur 3 :u16_from_word :u16_mul :u16_add];
+            [site::ext_relocs roff :obj_get_u16_le];
+            [sym_code::ext_relocs roff 2 :u16_from_word :u16_add :bytes_get_u16];
+            [epos::rela_off cur 24 :u16_from_word :u16_mul :u16_add];
+            [sym_idx::2 sym_code + :u64_from_word];
+            [r_info::sym_idx 32 :u64_from_word :u64_shl 4 :u64_from_word :u64_or];
+            out epos site :u16_to_u64 :write_u64_at;
+            out epos 8 :u16_from_word :u16_add r_info :write_u64_at;
+            out epos 16 :u16_from_word :u16_add neg4 :write_u64_at;
+            cur 1 :u16_from_word :u16_add -> cur;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    cur;
+};
+
+:obj_write_unit_syms<out:bytes sym_off:u16 name_offs:bytes table:bytes fn_offs:bytes fn_sizes:bytes fn_count:word> {
+    out sym_off 0 :u32_from_word 0 0 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+    out sym_off 24 :u16_from_word :u16_add 0 :u32_from_word 3 1 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+    [id::0];
+    40 #{
+        [spos::sym_off 2 id + :u16_from_word 24 :u16_from_word :u16_mul :u16_add];
+        [noff::name_offs id :u16_from_word 2 :u16_from_word :u16_mul :obj_get_u16_le];
+        out spos noff :u16_to_u64 :u64_to_u32_low 16 0 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+        id 1 + -> id;
+    };
+    [s::0];
+    48 #{
+        s fn_count < ?{
+            [spos::sym_off 42 s + :u16_from_word 24 :u16_from_word :u16_mul :u16_add];
+            [noff::name_offs 40 s + :u16_from_word 2 :u16_from_word :u16_mul :obj_get_u16_le];
+            [base::4 :u16_from_word s :u16_from_word 96 :u16_from_word :u16_mul :u16_add];
+            [bstart::table base 90 :u16_from_word :u16_add :obj_get_u16_le];
+            bstart 0 :u16_from_word :u16_gt ?{
+                [foff::fn_offs s :u16_from_word 2 :u16_from_word :u16_mul :obj_get_u16_le];
+                [fsz::fn_sizes s :u16_from_word 2 :u16_from_word :u16_mul :obj_get_u16_le];
+                out spos noff :u16_to_u64 :u64_to_u32_low 18 1 :u16_from_word foff :u16_to_u64 fsz :u16_to_u64 :write_symbol;
+            }:{
+                out spos noff :u16_to_u64 :u64_to_u32_low 16 0 :u16_from_word 0 :u64_from_word 0 :u64_from_word :write_symbol;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        s 1 + -> s;
+    };
+};
+
+:emit_elf64_unit_object<code:bytes table:bytes fn_offs:bytes fn_sizes:bytes ext_relocs:bytes> -> bytes {
+    [code_len::code :bytes_len_u16];
+    [fn_count::table 1 :bytes_get];
+    [reloc_cnt::ext_relocs 0 :u16_from_word :obj_get_u16_le];
+    [limit::255 :u16_from_word 128 :u16_from_word :u16_mul];
+    [rlimit::255 :u16_from_word 2 :u16_from_word :u16_mul];
+    [valid::code_len 0 :u16_from_word :u16_gt code_len limit :u16_le :and
+        fn_count 1 >= :and fn_count 48 <= :and reloc_cnt rlimit :u16_le :and];
+
+    [strbuf::255 :u16_from_word 24 :u16_from_word :u16_mul :bytes_new_u16];
+    [name_offs::192 :bytes_new];
+    [str_len::valid ?{ strbuf name_offs table fn_count :obj_build_unit_strtab; }:{ 0 :u16_from_word; }];
+
+    [shstr_off::64 :u16_from_word code_len :u16_add];
+    [str_off::shstr_off 44 :u16_add_word];
+    [unaligned::str_off str_len :u16_add];
+    [eight::8 :u16_from_word];
+    [pad::eight unaligned eight :u16_rem :u16_sub eight :u16_rem];
+    [sym_off::unaligned pad :u16_add];
+    [sym_size::42 fn_count + :u16_from_word 24 :u16_from_word :u16_mul];
+    [rela_off::sym_off sym_size :u16_add];
+    [rela_size::reloc_cnt 24 :u16_from_word :u16_mul];
+    [shoff::rela_off rela_size :u16_add];
+    [output_len::shoff 255 :u16_add_word 129 :u16_add_word];
+    [out::valid ?{ output_len :bytes_new_u16; }:{ 0 :bytes_new; }];
+
+    valid ?{
+        out 0 127 :write_byte_word;
+        out 1 69 :write_byte_word;
+        out 2 76 :write_byte_word;
+        out 3 70 :write_byte_word;
+        out 4 2 :write_byte_word;
+        out 5 1 :write_byte_word;
+        out 6 1 :write_byte_word;
+        out 16 :u16_from_word 1 :u16_from_word :write_u16_at;
+        out 18 :u16_from_word 62 :u16_from_word :write_u16_at;
+        out 20 :u16_from_word 1 :u32_from_word :write_u32_at;
+        out 40 :u16_from_word shoff :u16_to_u64 :write_u64_at;
+        out 52 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 58 :u16_from_word 64 :u16_from_word :write_u16_at;
+        out 60 :u16_from_word 6 :u16_from_word :write_u16_at;
+        out 62 :u16_from_word 2 :u16_from_word :write_u16_at;
+
+        [index::0 :u16_from_word];
+        128 #{
+            index code_len :u16_lt ?{
+                out code index code_len :obj_copy_text_chunk -> index;
+            }:{
+                0 0 + :drop;
+            };
+        };
+
+        out shstr_off :obj_write_shstrtab_rela;
+
+        [sidx::0 :u16_from_word];
+        16 #{
+            sidx str_len :u16_lt ?{
+                out str_off strbuf sidx str_len :obj_copy_bytes_chunk -> sidx;
+            }:{
+                0 0 + :drop;
+            };
+        };
+
+        out sym_off name_offs table fn_offs fn_sizes fn_count :obj_write_unit_syms;
+
+        [ri::0 :u16_from_word];
+        2 #{
+            ri reloc_cnt :u16_lt ?{
+                out rela_off ext_relocs ri reloc_cnt :obj_write_unit_rela_chunk -> ri;
+            }:{
+                0 0 + :drop;
+            };
+        };
+
+        [h1::shoff 64 :u16_from_word :u16_add];
+        [h2::shoff 128 :u16_from_word :u16_add];
+        [h3::shoff 192 :u16_from_word :u16_add];
+        [h4::shoff 255 :u16_add_word 1 :u16_from_word :u16_add];
+        [h5::h4 64 :u16_from_word :u16_add];
+        out h1 1 1 6 :u64_from_word 64 :u64_from_word code_len :u16_to_u64 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out h2 7 3 0 :u64_from_word shstr_off :u16_to_u64 44 :u64_from_word 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out h3 17 3 0 :u64_from_word str_off :u16_to_u64 str_len :u16_to_u64 0 0 1 :u64_from_word 0 :u64_from_word :write_section_header;
+        out h4 25 2 0 :u64_from_word sym_off :u16_to_u64 sym_size :u16_to_u64 3 2 8 :u64_from_word 24 :u64_from_word :write_section_header;
+        out h5 33 4 64 :u64_from_word rela_off :u16_to_u64 rela_size :u16_to_u64 4 1 8 :u64_from_word 24 :u64_from_word :write_section_header;
+    }:{
+        0 0 + :drop;
+    };
+    strbuf :bytes_free;
+    name_offs :bytes_free;
+    out;
+};

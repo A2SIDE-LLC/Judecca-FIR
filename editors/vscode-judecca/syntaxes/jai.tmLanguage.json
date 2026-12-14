@@ -1,0 +1,10 @@
+{
+  "scopeName": "source.judecca.jai",
+  "patterns": [
+    { "name": "comment.line.semicolon.jai", "match": ";.*$" },
+    { "name": "string.quoted.double.jai", "begin": "\"", "end": "\"" },
+    { "name": "keyword.control.jai", "match": "(?<=\\()\\s*(program|import|fn|let|if|while|for|repeat|match|call|output|state|snapshot|assert)\\b" },
+    { "name": "storage.type.jai", "match": "\\b(word|bool|u8|u16|u32|u64|bytes|utf8|array|result|record|void)\\b" },
+    { "name": "constant.numeric.jai", "match": "\\b(0x[0-9a-fA-F]+|[0-9]+)\\b" }
+  ]
+}

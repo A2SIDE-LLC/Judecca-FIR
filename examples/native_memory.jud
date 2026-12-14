@@ -1,0 +1,35 @@
+%u8;
+
+:memory<x:word> -> word {
+    [buf::x :bytes_new];
+    buf 0 42 :bytes_set;
+    buf 0 :bytes_get;
+    buf :bytes_free;
+};
+
+:array_memory<x:word> -> word {
+    [buf::x :array_new];
+    buf 0 17 :array_set;
+    buf 0 :array_get;
+    buf :array_free;
+};
+
+:mixed<x:word> -> word {
+    [buf::x :bytes_new];
+    x 1 ~ :drop;
+    buf 0 42 :bytes_set;
+    buf 0 :bytes_get;
+    buf :bytes_free;
+};
+
+:stale<x:word> -> word {
+    [old::1 :bytes_new];
+    old :bytes_free;
+    [fresh::1 :bytes_new];
+    old 0 :bytes_get;
+};
+
+:bad<x:word> -> word {
+    [buf::x :bytes_new];
+    buf 1 :bytes_get;
+};

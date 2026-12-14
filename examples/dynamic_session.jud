@@ -1,0 +1,11 @@
+%u8;
+
+:step<x:word> -> word [dynamic] {
+    [seed::x :bytes_new];
+    seed 0 x :bytes_set;
+    seed :bytes_len :drop;
+    seed :bytes_free;
+    x;
+};
+
+3 :step !;

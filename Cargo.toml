@@ -1,0 +1,14 @@
+[package]
+name = "judecca"
+version = "0.1.0-fir"
+edition = "2021"
+description = "Judecca FIR — Public 5-Tier Multi-Syntax Language & Compiler (.jds / .jai / .jud / .j9 / Ghost)"
+license = "MIT"
+
+[lib]
+name = "judecca"
+path = "src/lib.rs"
+
+[[bin]]
+name = "judecca"
+path = "src/main.rs"

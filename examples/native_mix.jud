@@ -1,0 +1,5 @@
+%u8;
+
+:mix<a:word b:word> -> word {
+    a b + 3 *
+};

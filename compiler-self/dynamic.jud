@@ -1,0 +1,57 @@
+%u8;
+import ir;
+
+// Bounded dynamic-candidate builder. A runtime rule selects one of five
+// typed word->word bodies: pure add (rule 0), legacy state add (rule 1), or
+// one of the explicit state variants ~1/~2/~3 (rules 2..4). The result is a flat canonical IR sequence, not executable
+// machine code; callers must still validate and publish it through the
+// runtime candidate policy.
+:dynamic_rule_candidate<rule:word constant:word> -> array {
+    [accepted::rule 4 <=];
+    [capacity::accepted ?{ 27; }:{ 3; }];
+    [candidate::capacity :array_new];
+    candidate 0 accepted ?{ 1; }:{ 0; } :array_set;
+    candidate 1 accepted ?{ 3; }:{ 0; } :array_set;
+    candidate 2 8 :array_set;
+    accepted ?{
+        [load::5 0 0 0 0 0 0 1 :IRInstr_make];
+        candidate 0 load :linear_write_record -> candidate;
+        [literal::1 1 constant 0 0 0 0 2 :IRInstr_make];
+        candidate 1 literal :linear_write_record -> candidate;
+        [state::rule 1 >=];
+        [variant::state ?{ rule 1 -; }:{ 0; }];
+        [opcode::rule 0 = ?{ 3; }:{
+            rule 1 = ?{ 2; }:{ 13; };
+        }];
+        [result::opcode 13 = ?{ variant; }:{ 2; }];
+        [context_out::state ?{ 1; }:{ 0; }];
+        [effect::state ?{ 3; }:{ 0; }];
+        [operation::opcode result 0 1 0 context_out effect 3
+            :IRInstr_make];
+        candidate 2 operation :linear_write_record -> candidate;
+    }:{
+        0 0 + :drop;
+    };
+    candidate;
+};
+
+
+// A separate typed bool candidate keeps the signature explicit. Rule 0 is
+// the bounded bool-not body; all other rules are rejected.
+:dynamic_bool_rule_candidate<rule:word> -> array {
+    [accepted::rule 0 =];
+    [capacity::accepted ?{ 19; }:{ 3; }];
+    [candidate::capacity :array_new];
+    candidate 0 accepted ?{ 1; }:{ 0; } :array_set;
+    candidate 1 accepted ?{ 2; }:{ 0; } :array_set;
+    candidate 2 8 :array_set;
+    accepted ?{
+        [load::5 0 0 0 0 0 0 1 :IRInstr_make];
+        candidate 0 load :linear_write_record -> candidate;
+        [not::24 1 0 0 0 0 0 2 :IRInstr_make];
+        candidate 1 not :linear_write_record -> candidate;
+    }:{
+        0 0 + :drop;
+    };
+    candidate;
+};

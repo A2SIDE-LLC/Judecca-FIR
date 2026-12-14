@@ -1,0 +1,58 @@
+%u8;
+// B05: 16-element u8 array sorting (deterministic adjacent compare-and-swap passes).
+[arr::16 :array_new];
+arr 0 143 :array_set;
+arr 1 27 :array_set;
+arr 2 211 :array_set;
+arr 3 5 :array_set;
+arr 4 89 :array_set;
+arr 5 174 :array_set;
+arr 6 42 :array_set;
+arr 7 238 :array_set;
+arr 8 13 :array_set;
+arr 9 199 :array_set;
+arr 10 71 :array_set;
+arr 11 120 :array_set;
+arr 12 3 :array_set;
+arr 13 165 :array_set;
+arr 14 98 :array_set;
+arr 15 54 :array_set;
+
+[j::0];
+225 #{
+    [a::arr j :array_get];
+    [b::arr j 1 + :array_get];
+    a b > ?{
+        arr j b :array_set;
+        arr j 1 + a :array_set;
+    }:{
+    };
+    j 1 + -> j;
+    j 15 = ?{
+        0 -> j;
+    }:{
+    };
+};
+
+// Verify monotonic non-decreasing order and compute weighted checksum.
+[ok::1];
+[k::0];
+[checksum::0];
+15 #{
+    [cur::arr k :array_get];
+    [nxt::arr k 1 + :array_get];
+    cur nxt > ?{
+        0 -> ok;
+    }:{
+    };
+    checksum cur k 1 + * + -> checksum;
+    k 1 + -> k;
+};
+checksum arr 15 :array_get 16 * + -> checksum;
+
+arr 0 :array_get !;
+arr 7 :array_get !;
+arr 15 :array_get !;
+ok !;
+checksum !;
+arr :array_free;

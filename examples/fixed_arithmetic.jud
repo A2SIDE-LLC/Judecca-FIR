@@ -1,0 +1,24 @@
+%u8;
+// 고정 폭 산술은 명시적 builtin으로 선택하며, 결과는 각 폭에서 wrapping한다.
+[one16::1 :u16_from_word];
+[two16::2 :u16_from_word];
+[three16::3 :u16_from_word];
+one16 two16 :u16_add :u16_to_word !;
+two16 one16 :u16_sub :u16_to_word !;
+two16 three16 :u16_mul :u16_to_word !;
+three16 two16 :u16_div :u16_to_word !;
+three16 two16 :u16_rem :u16_to_word !;
+one16 two16 :u16_xor :u16_to_word !;
+three16 two16 :u16_and :u16_to_word !;
+one16 two16 :u16_or :u16_to_word !;
+one16 three16 :u16_shl :u16_to_word !;
+[eight16::8 :u16_from_word];
+eight16 two16 :u16_shr :u16_to_word !;
+one16 two16 :u16_eq ?{ 1 !; }:{ 0 !; };
+two16 one16 :u16_gt ?{ 1 !; }:{ 0 !; };
+[a32::200 :u32_from_word];
+[b32::3 :u32_from_word];
+a32 b32 :u32_add :u32_to_word !;
+[a64::3 :u64_from_word];
+[b64::4 :u64_from_word];
+a64 b64 :u64_mul :u64_to_word !;

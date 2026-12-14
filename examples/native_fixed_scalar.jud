@@ -1,0 +1,21 @@
+%u8;
+
+:my_u16_add<x:u16> -> u16 {
+    x 1 :u16_from_word :u16_add;
+};
+
+:my_u32_mul<x:u32> -> u32 {
+    x 2 :u32_from_word :u32_mul;
+};
+
+:u32_shift<x:u32> -> u32 {
+    x 8 :u32_from_word :u32_shr;
+};
+
+:u64_pass<x:u64> -> u64 {
+    x;
+};
+
+:my_u16_gt<x:u16> -> bool {
+    x 255 :u16_from_word :u16_gt;
+};

@@ -1,0 +1,17 @@
+%u8;
+
+record Point {
+    x:word;
+    y:word;
+};
+
+:move<p:Point dx:word> -> Point {
+    p dx :Point_with_x;
+};
+
+[point::3 4 :Point_make];
+point :Point_x !;
+point :Point_y !;
+point 9 :Point_with_x :Point_y !;
+point 8 :Point_with_y :Point_x !;
+point 7 :move :Point_x !;

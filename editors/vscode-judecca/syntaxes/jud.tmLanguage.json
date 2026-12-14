@@ -1,0 +1,11 @@
+{
+  "scopeName": "source.judecca.jud",
+  "patterns": [
+    { "name": "comment.line.double-slash.jud", "match": "//.*$" },
+    { "name": "keyword.other.directive.jud", "match": "%u(8|16|32|64);" },
+    { "name": "entity.name.function.jud", "match": ":[a-zA-Z_][a-zA-Z0-9_]*" },
+    { "name": "storage.type.jud", "match": "\\b(word|bool|u16|u32|u64|bytes|utf8|array|result|record|void)\\b" },
+    { "name": "keyword.operator.jud", "match": "(\\?\\{|:|\\}|!|\\^|<=|>=|!=|=|<|>|\\+|-|\\*|/|%)" },
+    { "name": "constant.numeric.jud", "match": "\\b(0x[0-9a-fA-F]+|[0-9]+)\\b" }
+  ]
+}

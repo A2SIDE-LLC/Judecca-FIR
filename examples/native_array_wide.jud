@@ -1,0 +1,23 @@
+%u8;
+// Native typed-array slice: each value is widened, stored, read, then
+// explicitly narrowed back to word before logical output.
+[values16::2 :array_u16_new];
+[one16::42 :u16_from_word];
+values16 0 one16 :array_u16_set;
+values16 0 :array_u16_get :u16_to_word !;
+values16 :array_u16_len !;
+values16 :array_u16_free;
+
+[values32::2 :array_u32_new];
+[one32::43 :u32_from_word];
+values32 1 one32 :array_u32_set;
+values32 1 :array_u32_get :u32_to_word !;
+values32 :array_u32_len !;
+values32 :array_u32_free;
+
+[values64::2 :array_u64_new];
+[one64::44 :u64_from_word];
+values64 1 one64 :array_u64_set;
+values64 1 :array_u64_get :u64_to_word !;
+values64 :array_u64_len !;
+values64 :array_u64_free;

@@ -1,0 +1,12 @@
+[package]
+name = "judecca_rust_baseline"
+version = "0.3.0"
+edition = "2021"
+description = "Same-algorithm, same-safety-policy Rust baseline for JUDECCA B01-B12 (std only)"
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1

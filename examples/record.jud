@@ -1,0 +1,11 @@
+%u8;
+
+:make_pair<a:word b:word> -> record {
+    a b :record_make;
+};
+
+[point::3 4 :make_pair];
+point :record_first !;
+point :record_second !;
+point 9 :record_with_first :record_second !;
+point 8 :record_with_second :record_first !;

@@ -1,0 +1,11 @@
+%u8;
+
+:step<x:word> -> word [dynamic] {
+    x 1 +;
+};
+
+:outer<x:word> -> word {
+    x :step;
+};
+
+10 :outer !;

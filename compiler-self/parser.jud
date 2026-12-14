@@ -1,0 +1,5230 @@
+%u8;
+import lexer;
+
+record AstNode {
+    tag:word;
+    value:word;
+    left:word;
+    right:word;
+};
+
+record BranchNode {
+    tag:word;
+    lhs:word;
+    rhs:word;
+    then_value:word;
+    else_value:word;
+};
+
+// Parser kernel: verify delimiter balance over the typed lexer stream.
+// This is a bounded structural check, not the full JUDECCA grammar.
+:balanced_delimiters<tokens:array> -> bool {
+    [index::0];
+    [length::tokens :array_len];
+    [depth::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [kind::tokens index :array_get];
+            kind 5 = ?{
+                depth 1 + -> depth;
+            }:{
+                kind 6 = ?{
+                    depth 0 = ?{
+                        false -> valid;
+                    }:{
+                        depth 1 - -> depth;
+                    };
+                }:{
+                    // Non-delimiter token: the current balance remains valid.
+                    0 0 + :drop;
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    valid depth 0 = :and;
+};
+
+:parse_source<source:bytes> -> bool {
+    [tokens::source :lex_token_stream];
+    [balanced::source :lex_token_kinds :balanced_delimiters];
+    tokens 0 :array_get 1 = balanced :and;
+};
+
+
+// Typed AST leaf parser for one bounded decimal word literal.
+:parse_first_number<source:bytes> -> AstNode {
+    [index::0];
+    [length::source :bytes_len];
+    [value::0];
+    [found::false];
+    [done::false];
+    255 #{
+        index length < ?{
+            done ?{
+                0 0 + :drop;
+            }:{
+                [byte::source index :bytes_get];
+                found ?{
+                    byte :is_digit ?{
+                        value 10 * -> value;
+                        byte 48 - value + -> value;
+                    }:{
+                        true -> done;
+                    };
+                }:{
+                    byte :is_digit ?{
+                        true -> found;
+                        byte 48 - -> value;
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    1 value 0 0 :AstNode_make;
+};
+
+:literal_node<value:word> -> AstNode {
+    1 value 0 0 :AstNode_make;
+};
+
+:binary_node<left:word right:word> -> AstNode {
+    2 0 left right :AstNode_make;
+};
+
+
+// Scalar bridge for the next module: extract the typed AST literal payload
+// without weakening the AST record's schema inside this parser module.
+:parse_first_number_value<source:bytes> -> word {
+    source :parse_first_number :AstNode_value;
+};
+
+
+// Bounded expression parser for: decimal-word decimal-word + .
+// Non-matching input returns an invalid zero AST node.
+:parse_add<source:bytes> -> AstNode {
+    [index::0];
+    [length::source :bytes_len];
+    [number::0];
+    [phase::0];
+    [left::0];
+    [right::0];
+    [valid::true];
+    [plus_seen::false];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                phase 0 = ?{
+                    1 -> phase;
+                    byte 48 - -> number;
+                }:{
+                    phase 1 = ?{
+                        number 10 * -> number;
+                        byte 48 - number + -> number;
+                    }:{
+                        phase 2 = ?{
+                            3 -> phase;
+                            byte 48 - -> number;
+                        }:{
+                            phase 3 = ?{
+                                number 10 * -> number;
+                                byte 48 - number + -> number;
+                            }:{
+                                false -> valid;
+                            };
+                        };
+                    };
+                };
+            }:{
+                phase 1 = ?{
+                    number -> left;
+                    2 -> phase;
+                }:{
+                    phase 3 = ?{
+                        number -> right;
+                        4 -> phase;
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+                byte 43 = ?{
+                    true -> plus_seen;
+                }:{
+                    0 0 + :drop;
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    phase 1 = ?{
+        number -> left;
+        2 -> phase;
+    }:{
+        phase 3 = ?{
+            number -> right;
+            4 -> phase;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    valid phase 4 = :and plus_seen :and ?{
+        2 0 left right :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+:parse_state_add<source:bytes> -> AstNode {
+    [index::0];
+    [length::source :bytes_len];
+    [number::0];
+    [phase::0];
+    [left::0];
+    [right::0];
+    [valid::true];
+    [plus_seen::false];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                phase 0 = ?{
+                    1 -> phase;
+                    byte 48 - -> number;
+                }:{
+                    phase 1 = ?{
+                        number 10 * -> number;
+                        byte 48 - number + -> number;
+                    }:{
+                        phase 2 = ?{
+                            3 -> phase;
+                            byte 48 - -> number;
+                        }:{
+                            phase 3 = ?{
+                                number 10 * -> number;
+                                byte 48 - number + -> number;
+                            }:{
+                                false -> valid;
+                            };
+                        };
+                    };
+                };
+            }:{
+                phase 1 = ?{
+                    number -> left;
+                    2 -> phase;
+                }:{
+                    phase 3 = ?{
+                        number -> right;
+                        4 -> phase;
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+                byte 126 = ?{
+                    true -> plus_seen;
+                }:{
+                    0 0 + :drop;
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    phase 1 = ?{
+        number -> left;
+        2 -> phase;
+    }:{
+        phase 3 = ?{
+            number -> right;
+            4 -> phase;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    valid phase 4 = :and plus_seen :and ?{
+        3 0 left right :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+
+// Bounded parser for the explicit variant form: decimal decimal ~0; (or ~1/~2/~3).
+// The variant is retained in AstNode.value so later IR/JBC0 stages do not
+// silently collapse ~0/~1/~2/~3 into the legacy or variant opcode.
+:parse_state_variant<source:bytes variant:word> -> AstNode {
+    [index::0];
+    [length::source :bytes_len];
+    [number::0];
+    [phase::0];
+    [left::0];
+    [right::0];
+    [valid::variant 0 >= variant 3 <= :and];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                phase 0 = ?{
+                    1 -> phase;
+                    byte 48 - -> number;
+                }:{
+                    phase 1 = ?{
+                        number 10 * -> number;
+                        byte 48 - number + -> number;
+                    }:{
+                        phase 2 = ?{
+                            3 -> phase;
+                            byte 48 - -> number;
+                        }:{
+                            phase 3 = ?{
+                                number 10 * -> number;
+                                byte 48 - number + -> number;
+                            }:{
+                                phase 5 = ?{
+                                    byte 48 - variant = ?{
+                                        6 -> phase;
+                                    }:{
+                                        false -> valid;
+                                    };
+                                }:{
+                                    false -> valid;
+                                };
+                            };
+                        };
+                    };
+                };
+            }:{
+                phase 1 = ?{
+                    number -> left;
+                    2 -> phase;
+                }:{
+                    phase 3 = ?{
+                        number -> right;
+                        4 -> phase;
+                    }:{
+                        phase 4 = ?{
+                            byte 126 = ?{
+                                5 -> phase;
+                            }:{
+                                false -> valid;
+                            };
+                        }:{
+                            phase 6 = ?{
+                                byte 59 = ?{
+                                    7 -> phase;
+                                }:{
+                                    false -> valid;
+                                };
+                            }:{
+                                phase 7 = ?{
+                                    byte :classify 3 = ?{
+                                        0 0 + :drop;
+                                    }:{
+                                        false -> valid;
+                                    };
+                                }:{
+                                    false -> valid;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    phase 1 = ?{
+        number -> left;
+        2 -> phase;
+    }:{
+        phase 3 = ?{
+            number -> right;
+            4 -> phase;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    valid phase 7 = :and ?{
+        13 variant left right :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+// Shape check for the bounded snapshot state form: @{ decimal decimal ~; }.
+// The numeric/operator payload is delegated to parse_state_add.
+:snapshot_shape<source:bytes> -> bool {
+    [index::0];
+    [length::source :bytes_len];
+    [phase::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            phase 0 = ?{
+                byte 64 = ?{
+                    1 -> phase;
+                }:{
+                    byte :classify 3 = ?{
+                        0 0 + :drop;
+                    }:{
+                        false -> valid;
+                    };
+                };
+            }:{
+                phase 1 = ?{
+                    byte 123 = ?{
+                        2 -> phase;
+                    }:{
+                        byte :classify 3 = ?{
+                            0 0 + :drop;
+                        }:{
+                            false -> valid;
+                        };
+                    };
+                }:{
+                    phase 2 = ?{
+                        byte 126 = ?{
+                            3 -> phase;
+                        }:{
+                            0 0 + :drop;
+                        };
+                    }:{
+                        phase 3 = ?{
+                            byte 59 = ?{
+                                4 -> phase;
+                            }:{
+                                0 0 + :drop;
+                            };
+                        }:{
+                            phase 4 = ?{
+                                byte 125 = ?{
+                                    5 -> phase;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                            }:{
+                                0 0 + :drop;
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    valid phase 5 = :and;
+};
+
+:parse_snapshot_state<source:bytes> -> AstNode {
+    [shape::source :snapshot_shape];
+    [node::source :parse_state_add];
+    [valid::shape node :record_first 3 = :and];
+    valid ?{
+        5 0 node 2 :record_get node 3 :record_get :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+// One bounded nested form used to exercise the 0.3 shared-capture rule:
+// @{ @{ decimal decimal ~; } }. The numeric payload is still independently
+// checked by parse_state_add; this scanner owns only delimiter/order syntax.
+:nested_snapshot_shape<source:bytes> -> bool {
+    [index::0];
+    [length::source :bytes_len];
+    [phase::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :classify 3 = ?{
+                0 0 + :drop;
+            }:{
+                phase 0 = ?{
+                    byte 64 = ?{ 1 -> phase; }:{ false -> valid; };
+                }:{
+                    phase 1 = ?{
+                        byte 123 = ?{ 2 -> phase; }:{ false -> valid; };
+                    }:{
+                        phase 2 = ?{
+                            byte 64 = ?{ 3 -> phase; }:{ false -> valid; };
+                        }:{
+                            phase 3 = ?{
+                                byte 123 = ?{ 4 -> phase; }:{ false -> valid; };
+                            }:{
+                                phase 4 = ?{
+                                    byte :is_digit ?{
+                                        0 0 + :drop;
+                                    }:{
+                                        byte 126 = ?{ 5 -> phase; }:{ false -> valid; };
+                                    };
+                                }:{
+                                    phase 5 = ?{
+                                        byte 59 = ?{ 6 -> phase; }:{ false -> valid; };
+                                    }:{
+                                        phase 6 = ?{
+                                            byte 125 = ?{ 7 -> phase; }:{ false -> valid; };
+                                        }:{
+                                            phase 7 = ?{
+                                                byte 125 = ?{ 8 -> phase; }:{ false -> valid; };
+                                            }:{
+                                                false -> valid;
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    valid phase 8 = :and;
+};
+
+:parse_nested_snapshot_state<source:bytes> -> AstNode {
+    [shape::source :nested_snapshot_shape];
+    [node::source :parse_state_add];
+    [valid::shape node :record_first 3 = :and];
+    valid ?{
+        12 0 node 2 :record_get node 3 :record_get :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+
+// Bounded branch parser for:
+// decimal decimal = ?{ decimal !; }:{ decimal !; };
+// It records the comparison operands and both branch outputs.
+:branch_marker<phase:word byte:word> -> word {
+    phase 0 = ?{
+        byte 61 = ?{ 1 }:{ 255 };
+    }:{
+        phase 1 = ?{
+            byte 63 = ?{ 2 }:{ 255 };
+        }:{
+            phase 2 = ?{
+                byte 123 = ?{ 3 }:{ 255 };
+            }:{
+                phase 3 = ?{
+                    byte 33 = ?{ 4 }:{ 255 };
+                }:{
+                    phase 4 = ?{
+                        byte 59 = ?{ 5 }:{ 255 };
+                    }:{
+                        phase 5 = ?{
+                            byte 125 = ?{ 6 }:{ 255 };
+                        }:{
+                            phase 6 = ?{
+                                byte 58 = ?{ 7 }:{ 255 };
+                            }:{
+                                phase 7 = ?{
+                                    byte 123 = ?{ 8 }:{ 255 };
+                                }:{
+                                    phase 8 = ?{
+                                        byte 33 = ?{ 9 }:{ 255 };
+                                    }:{
+                                        phase 9 = ?{
+                                            byte 59 = ?{ 10 }:{ 255 };
+                                        }:{
+                                            phase 10 = ?{
+                                                byte 125 = ?{ 11 }:{ 255 };
+                                            }:{
+                                                phase 11 = ?{
+                                                    byte 59 = ?{ 12 }:{ 255 };
+                                                }:{
+                                                    255;
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:parse_branch<source:bytes> -> BranchNode {
+    [index::0];
+    [length::source :bytes_len];
+    [number::0];
+    [number_index::0];
+    [reading::false];
+    [lhs::0];
+    [rhs::0];
+    [then_value::0];
+    [else_value::0];
+    [marker::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                reading ?{
+                    number 10 * -> number;
+                    byte 48 - number + -> number;
+                }:{
+                    true -> reading;
+                    byte 48 - -> number;
+                };
+            }:{
+                reading ?{
+                    number_index 0 = ?{
+                        number -> lhs;
+                    }:{
+                        number_index 1 = ?{
+                            number -> rhs;
+                        }:{
+                            number_index 2 = ?{
+                                number -> then_value;
+                            }:{
+                                number_index 3 = ?{
+                                    number -> else_value;
+                                }:{
+                                    false -> valid;
+                                };
+                            };
+                        };
+                    };
+                    number_index 1 + -> number_index;
+                    false -> reading;
+                }:{
+                    0 0 + :drop;
+                };
+                byte :classify 3 = ?{
+                    marker -> marker;
+                }:{
+                    [next_marker::marker byte :branch_marker];
+                    next_marker 255 = ?{
+                        false -> valid;
+                    }:{
+                        0 0 + :drop;
+                    };
+                    next_marker -> marker;
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    reading ?{
+        false -> valid;
+    }:{
+        0 0 + :drop;
+    };
+    valid number_index 4 = :and marker 12 = :and ?{
+        6 lhs rhs then_value else_value :BranchNode_make;
+    }:{
+        0 0 0 0 0 :BranchNode_make;
+    };
+};
+
+
+// Bounded repeat parser for: decimal #{ decimal !; }.
+:repeat_marker<phase:word byte:word> -> word {
+    phase 0 = ?{
+        byte 35 = ?{ 1 }:{ 255 };
+    }:{
+        phase 1 = ?{
+            byte 123 = ?{ 2 }:{ 255 };
+        }:{
+            phase 2 = ?{
+                byte 33 = ?{ 3 }:{ 255 };
+            }:{
+                phase 3 = ?{
+                    byte 59 = ?{ 4 }:{ 255 };
+                }:{
+                    phase 4 = ?{
+                        byte 125 = ?{ 5 }:{ 255 };
+                    }:{
+                        255;
+                    };
+                };
+            };
+        };
+    };
+};
+
+:parse_repeat<source:bytes> -> AstNode {
+    [index::0];
+    [length::source :bytes_len];
+    [number::0];
+    [number_index::0];
+    [reading::false];
+    [count::0];
+    [body::0];
+    [marker::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                reading ?{
+                    number 10 * -> number;
+                    byte 48 - number + -> number;
+                }:{
+                    true -> reading;
+                    byte 48 - -> number;
+                };
+            }:{
+                reading ?{
+                    number_index 0 = ?{
+                        number -> count;
+                    }:{
+                        number_index 1 = ?{
+                            number -> body;
+                        }:{
+                            false -> valid;
+                        };
+                    };
+                    number_index 1 + -> number_index;
+                    false -> reading;
+                }:{
+                    0 0 + :drop;
+                };
+                byte :classify 3 = ?{
+                    marker -> marker;
+                }:{
+                    [next_marker::marker byte :repeat_marker];
+                    next_marker 255 = ?{
+                        false -> valid;
+                    }:{
+                        0 0 + :drop;
+                    };
+                    next_marker -> marker;
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    reading ?{
+        false -> valid;
+    }:{
+        0 0 + :drop;
+    };
+    valid number_index 2 = :and marker 5 = :and ?{
+        7 count body 0 :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+
+// Bounded mutable-local parser for:
+// [x::init]; assign -> x; x !;
+:local_marker<phase:word byte:word> -> word {
+    phase 0 = ?{
+        byte 91 = ?{ 1 }:{ 255 };
+    }:{
+        phase 1 = ?{
+            byte 58 = ?{ 2 }:{ 255 };
+        }:{
+            phase 2 = ?{
+                byte 58 = ?{ 3 }:{ 255 };
+            }:{
+                phase 3 = ?{
+                    byte 93 = ?{ 4 }:{ 255 };
+                }:{
+                    phase 4 = ?{
+                        byte 59 = ?{ 5 }:{ 255 };
+                    }:{
+                        phase 5 = ?{
+                            byte 45 = ?{ 6 }:{ 255 };
+                        }:{
+                            phase 6 = ?{
+                                byte 62 = ?{ 7 }:{ 255 };
+                            }:{
+                                phase 7 = ?{
+                                    byte 59 = ?{ 8 }:{ 255 };
+                                }:{
+                                    phase 8 = ?{
+                                        byte 33 = ?{ 9 }:{ 255 };
+                                    }:{
+                                        phase 9 = ?{
+                                            byte 59 = ?{ 10 }:{ 255 };
+                                        }:{
+                                            255;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:parse_local<source:bytes> -> AstNode {
+    [index::0];
+    [length::source :bytes_len];
+    [number::0];
+    [number_index::0];
+    [reading::false];
+    [initial::0];
+    [assigned::0];
+    [marker::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                reading ?{
+                    number 10 * -> number;
+                    byte 48 - number + -> number;
+                }:{
+                    true -> reading;
+                    byte 48 - -> number;
+                };
+            }:{
+                reading ?{
+                    number_index 0 = ?{
+                        number -> initial;
+                    }:{
+                        number_index 1 = ?{
+                            number -> assigned;
+                        }:{
+                            false -> valid;
+                        };
+                    };
+                    number_index 1 + -> number_index;
+                    false -> reading;
+                }:{
+                    0 0 + :drop;
+                };
+                byte :classify 3 = ?{
+                    marker -> marker;
+                }:{
+                    byte :classify 2 = ?{
+                        0 0 + :drop;
+                    }:{
+                        [next_marker::marker byte :local_marker];
+                        next_marker 255 = ?{
+                            false -> valid;
+                        }:{
+                            0 0 + :drop;
+                        };
+                        next_marker -> marker;
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    reading ?{
+        false -> valid;
+    }:{
+        0 0 + :drop;
+    };
+    valid number_index 2 = :and marker 10 = :and ?{
+        8 initial assigned 0 :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+
+// Bounded direct-call parser for: :helper;
+:call_marker<phase:word byte:word> -> word {
+    phase 0 = ?{
+        byte 58 = ?{ 1 }:{ 255 };
+    }:{
+        phase 1 = ?{
+            byte 59 = ?{ 2 }:{ 255 };
+        }:{
+            255;
+        };
+    };
+};
+
+:parse_call<source:bytes> -> AstNode {
+    [index::0];
+    [length::source :bytes_len];
+    [marker::0];
+    [seen_name::false];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :classify 3 = ?{
+                0 0 + :drop;
+            }:{
+                byte :classify 2 = ?{
+                    true -> seen_name;
+                }:{
+                    [next_marker::marker byte :call_marker];
+                    next_marker 255 = ?{
+                        false -> valid;
+                    }:{
+                        0 0 + :drop;
+                    };
+                    next_marker -> marker;
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    valid marker 2 = :and seen_name :and ?{
+        9 0 0 0 :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+
+// Bounded argument-call parser for: decimal :helper;
+:parse_call_arg<source:bytes> -> AstNode {
+    [index::0];
+    [length::source :bytes_len];
+    [number::0];
+    [number_index::0];
+    [reading::false];
+    [argument::0];
+    [marker::0];
+    [seen_name::false];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                reading ?{
+                    number 10 * -> number;
+                    byte 48 - number + -> number;
+                }:{
+                    true -> reading;
+                    byte 48 - -> number;
+                };
+            }:{
+                reading ?{
+                    number_index 0 = ?{
+                        number -> argument;
+                    }:{
+                        false -> valid;
+                    };
+                    number_index 1 + -> number_index;
+                    false -> reading;
+                }:{
+                    0 0 + :drop;
+                };
+                byte :classify 3 = ?{
+                    0 0 + :drop;
+                }:{
+                    byte :classify 2 = ?{
+                        true -> seen_name;
+                    }:{
+                        [next_marker::marker byte :call_marker];
+                        next_marker 255 = ?{
+                            false -> valid;
+                        }:{
+                            0 0 + :drop;
+                        };
+                        next_marker -> marker;
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    reading ?{
+        false -> valid;
+    }:{
+        0 0 + :drop;
+    };
+    valid number_index 1 = :and marker 2 = :and seen_name :and ?{
+        10 argument 0 0 :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+
+// Bounded one-argument function declaration parser for:
+// :inc<x:word> -> word { x 1 +; };
+:function_marker<phase:word byte:word> -> word {
+    phase 0 = ?{
+        byte 58 = ?{ 1 }:{ 255 };
+    }:{
+        phase 1 = ?{
+            byte 60 = ?{ 2 }:{ 255 };
+        }:{
+            phase 2 = ?{
+                byte 58 = ?{ 3 }:{ 255 };
+            }:{
+                phase 3 = ?{
+                    byte 62 = ?{ 4 }:{ 255 };
+                }:{
+                    phase 4 = ?{
+                        byte 45 = ?{ 5 }:{ 255 };
+                    }:{
+                        phase 5 = ?{
+                            byte 62 = ?{ 6 }:{ 255 };
+                        }:{
+                            phase 6 = ?{
+                                byte 123 = ?{ 7 }:{ 255 };
+                            }:{
+                                phase 7 = ?{
+                                    byte 43 = ?{ 8 }:{ 255 };
+                                }:{
+                                    phase 8 = ?{
+                                        byte 59 = ?{ 9 }:{ 255 };
+                                    }:{
+                                        phase 9 = ?{
+                                            byte 125 = ?{ 10 }:{ 255 };
+                                        }:{
+                                            phase 10 = ?{
+                                                byte 59 = ?{ 11 }:{ 255 };
+                                            }:{
+                                                255;
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+// Bounded symbol table for the self-host function-link slice.
+// Slot 0 is inc; slot 1 is double. Unknown names return 255.
+:symbol_slot_after_colon<source:bytes> -> word {
+    [index::0];
+    [length::source :bytes_len];
+    [phase::0];
+    [first::0];
+    [name_length::0];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            phase 0 = ?{
+                byte 58 = ?{
+                    1 -> phase;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                phase 1 = ?{
+                    byte :classify 3 = ?{
+                        0 0 + :drop;
+                    }:{
+                        byte :is_ident_start ?{
+                            byte -> first;
+                            1 -> name_length;
+                            2 -> phase;
+                        }:{
+                            3 -> phase;
+                        };
+                    };
+                }:{
+                    phase 2 = ?{
+                        byte :is_ident_cont ?{
+                            name_length 1 + -> name_length;
+                        }:{
+                            3 -> phase;
+                        };
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    [is_inc::name_length 3 = first 105 = :and];
+    [is_double::name_length 6 = first 100 = :and];
+    is_inc ?{
+        0;
+    }:{
+        is_double ?{
+            1;
+        }:{
+            255;
+        };
+    };
+};
+
+
+// Preserve a bounded identifier payload instead of collapsing it to a fixed
+// slot. The returned array is [valid, length, byte0, ... byte31].
+:symbol_payload_after_colon<source:bytes> -> array {
+    [index::0];
+    [length::source :bytes_len];
+    [phase::0];
+    [name_length::0];
+    [payload::35 :array_new];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            phase 0 = ?{
+                byte 58 = ?{
+                    1 -> phase;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                phase 1 = ?{
+                    byte :is_ident_start ?{
+                        payload 2 byte :array_set;
+                        1 -> name_length;
+                        2 -> phase;
+                    }:{
+                        false -> valid;
+                        3 -> phase;
+                    };
+                }:{
+                    phase 2 = ?{
+                        byte :is_ident_cont ?{
+                            name_length 32 < ?{
+                                [write_index::name_length 2 +];
+                                payload write_index byte :array_set;
+                                name_length 1 + -> name_length;
+                            }:{
+                                false -> valid;
+                            };
+                        }:{
+                            3 -> phase;
+                        };
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    [has_name::name_length 0 >];
+    [complete::phase 2 = phase 3 = :or];
+    [accepted::valid complete :and has_name :and];
+    accepted ?{ payload 0 1 :array_set; }:{ payload 0 0 :array_set; };
+    payload 1 name_length :array_set;
+    payload;
+};
+
+
+// Parse up to three bounded named addition declarations from one source file.
+// The flat result is [valid, count, body_opcode, records...], with each record
+// laid out as [name_length, name_byte0..name_byte31, body_constant]. Calls and
+// literals in
+// the top-level sequence are ignored; only a colon followed by an identifier and
+// '<' starts a declaration. This is a source-file list kernel, not the full 1.0
+// grammar, and deliberately rejects a fourth declaration, mixed body operators,
+// or a non-u8 body value.
+:parse_named_function_list_source<source:bytes> -> array {
+    [list::105 :array_new];
+    list 0 1 :array_set;
+    list 1 0 :array_set;
+    list 2 0 :array_set;
+    [index::0];
+    [length::source :bytes_len];
+    [phase::0];
+    [name_base::0];
+    [name_length::0];
+    [candidate_valid::false];
+    [constant::0];
+    [number::0];
+    [number_digits::0];
+    [reading_number::false];
+    [number_count::0];
+    [plus_seen::false];
+    [state_seen::false];
+    [one_body_operator::false];
+    [function_count::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            phase 0 = ?{
+                byte 58 = ?{
+                    [base::function_count 34 * 3 +];
+                    base -> name_base;
+                    0 -> name_length;
+                    function_count 3 < -> candidate_valid;
+                    1 -> phase;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                phase 1 = ?{
+                    byte :is_ident_start ?{
+                        candidate_valid ?{
+                            list name_base 1 + name_length + byte :array_set;
+                        }:{
+                            0 0 + :drop;
+                        };
+                        name_length 1 + -> name_length;
+                        2 -> phase;
+                    }:{
+                        byte 60 = ?{
+                            false -> valid;
+                            6 -> phase;
+                        }:{
+                            0 -> phase;
+                        };
+                    };
+                }:{
+                    phase 2 = ?{
+                        byte :is_ident_cont ?{
+                            name_length 32 < ?{
+                                candidate_valid ?{
+                                    list name_base 1 + name_length + byte :array_set;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                                name_length 1 + -> name_length;
+                            }:{
+                                false -> candidate_valid;
+                                false -> valid;
+                            };
+                        }:{
+                            byte 60 = ?{
+                                candidate_valid name_length 0 > :and ?{
+                                    list name_base name_length :array_set;
+                                    0 -> number;
+                                    0 -> number_digits;
+                                    false -> reading_number;
+                                    0 -> number_count;
+                                    false -> plus_seen;
+                                    false -> state_seen;
+                                    false -> one_body_operator;
+                                    3 -> phase;
+                                }:{
+                                    false -> valid;
+                                    6 -> phase;
+                                };
+                            }:{
+                                0 -> phase;
+                            };
+                        };
+                    }:{
+                        phase 3 = ?{
+                            byte 123 = ?{
+                                0 -> number;
+                                0 -> number_digits;
+                                false -> reading_number;
+                                0 -> number_count;
+                                false -> plus_seen;
+                                false -> state_seen;
+                                false -> one_body_operator;
+                                4 -> phase;
+                            }:{
+                                byte 125 = ?{
+                                    false -> valid;
+                                    6 -> phase;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                            };
+                        }:{
+                            phase 4 = ?{
+                                byte :is_digit ?{
+                                    candidate_valid ?{
+                                        [digit::byte 48 -];
+                                        reading_number ?{
+                                            number_digits 3 < ?{
+                                                number 25 > ?{
+                                                    false -> candidate_valid;
+                                                    false -> valid;
+                                                }:{
+                                                    number 25 = ?{
+                                                        digit 5 <= ?{
+                                                            number 10 * digit + -> number;
+                                                            number_digits 1 + -> number_digits;
+                                                        }:{
+                                                            false -> candidate_valid;
+                                                            false -> valid;
+                                                        };
+                                                    }:{
+                                                        number 10 * digit + -> number;
+                                                        number_digits 1 + -> number_digits;
+                                                    };
+                                                };
+                                            }:{
+                                                false -> candidate_valid;
+                                                false -> valid;
+                                            };
+                                        }:{
+                                            digit -> number;
+                                            1 -> number_digits;
+                                            true -> reading_number;
+                                        };
+                                    }:{
+                                        0 0 + :drop;
+                                    };
+                                }:{
+                                    reading_number ?{
+                                        number_count 0 = ?{
+                                            number -> constant;
+                                        }:{
+                                            false -> valid;
+                                        };
+                                        number_count 1 + -> number_count;
+                                        false -> reading_number;
+                                    }:{
+                                        0 0 + :drop;
+                                    };
+                                    byte 43 = ?{
+                                        number_count 1 = ?{
+                                            true -> plus_seen;
+                                            true -> one_body_operator;
+                                        }:{
+                                            false -> valid;
+                                        };
+                                    }:{
+                                        byte 126 = ?{
+                                            number_count 1 = ?{
+                                                true -> state_seen;
+                                                true -> one_body_operator;
+                                            }:{
+                                                false -> valid;
+                                            };
+                                        }:{
+                                            0 0 + :drop;
+                                        };
+                                    };
+                                    byte 125 = ?{
+                                        number_count 1 = one_body_operator :and
+                                        plus_seen state_seen :and :not :and
+                                        candidate_valid :and ?{
+                                            5 -> phase;
+                                        }:{
+                                            false -> valid;
+                                            6 -> phase;
+                                        };
+                                    }:{
+                                        0 0 + :drop;
+                                    };
+                                };
+                            }:{
+                                phase 5 = ?{
+                                    byte 59 = ?{
+                                        [body_opcode::state_seen ?{ 6; }:{ 4; }];
+                                        [list_opcode::list 2 :array_get];
+                                        [opcode_compatible::list_opcode 0 =
+                                            list_opcode body_opcode = :or];
+                                        [commit_valid::candidate_valid function_count 3 < :and
+                                            name_length 0 > :and number_count 1 = :and
+                                            one_body_operator :and
+                                            plus_seen state_seen :and :not :and
+                                            opcode_compatible :and];
+                                        commit_valid ?{
+                                            list 2 body_opcode :array_set;
+                                            list name_base 33 + constant :array_set;
+                                            function_count 1 + -> function_count;
+                                            0 -> phase;
+                                        }:{
+                                            false -> valid;
+                                            6 -> phase;
+                                        };
+                                    }:{
+                                        byte :classify 3 = ?{
+                                            0 0 + :drop;
+                                        }:{
+                                            false -> valid;
+                                            6 -> phase;
+                                        };
+                                    };
+                                }:{
+                                    phase 6 = ?{
+                                        byte 59 = ?{
+                                            0 -> phase;
+                                        }:{
+                                            0 0 + :drop;
+                                        };
+                                    }:{
+                                        0 0 + :drop;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    [complete::phase 0 =];
+    [accepted::valid complete :and function_count 0 > :and function_count 3 <= :and];
+    accepted ?{
+        list 0 1 :array_set;
+    }:{
+        list 0 0 :array_set;
+    };
+    list 1 function_count :array_set;
+    list;
+};
+
+
+
+// Find top-level function declarations and preserve their exact source spans.
+// Result: [valid, count, start0, length0, start1, length1, start2, length2].
+// A colon used for a top-level call is ignored unless it is followed by an
+// identifier and '<'. Braces in the top-level sequence are tracked so calls
+// inside snapshots/branches cannot be mistaken for declarations.
+:parse_function_spans<source:bytes> -> array {
+    [tokens::source :lex_token_stream];
+    [token_count::tokens 1 :array_get];
+    [spans::8 :array_new];
+    spans 0 1 :array_set;
+    spans 1 0 :array_set;
+    [outer::0];
+    [top_depth::0];
+    [function_count::0];
+    [valid::tokens 0 :array_get 1 =];
+    63 #{
+        valid outer token_count < :and ?{
+            [at_top::top_depth 0 =];
+            [declaration::at_top
+                source tokens outer 58 :token_is_char :and
+                outer 1 + token_count < :and
+                tokens outer 1 + 2 :token_is_kind :and
+                outer 2 + token_count < :and
+                source tokens outer 2 + 60 :token_is_char :and];
+            declaration ?{
+                function_count 3 < ?{
+                    [start::tokens outer 1 :token_field];
+                    [scan::outer 1 +];
+                    [depth::0];
+                    [body_seen::false];
+                    [body_closed::false];
+                    [end_token::255];
+                    [scan_valid::true];
+                    63 #{
+                        scan_valid end_token 255 = :and ?{
+                            scan token_count < ?{
+                                [opens::source tokens scan 123 :token_is_char
+                                    source tokens scan 64 123 :token_match2 :or
+                                    source tokens scan 35 123 :token_match2 :or
+                                    source tokens scan 63 123 :token_match2 :or];
+                                opens ?{
+                                    depth 1 + -> depth;
+                                    true -> body_seen;
+                                }:{
+                                    source tokens scan 125 :token_is_char ?{
+                                        depth 0 > ?{
+                                            depth 1 - -> depth;
+                                            depth 0 = ?{
+                                                true -> body_closed;
+                                            }:{
+                                                0 0 + :drop;
+                                            };
+                                        }:{
+                                            false -> scan_valid;
+                                        };
+                                    }:{
+                                        body_closed ?{
+                                            source tokens scan 59 :token_is_char ?{
+                                                scan -> end_token;
+                                            }:{
+                                                0 0 + :drop;
+                                            };
+                                        }:{
+                                            0 0 + :drop;
+                                        };
+                                    };
+                                };
+                                end_token 255 = ?{
+                                    scan 1 + -> scan;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                            }:{
+                                false -> scan_valid;
+                            };
+                        }:{
+                            0 0 + :drop;
+                        };
+                    };
+                    [span_valid::scan_valid body_seen :and
+                        body_closed :and end_token 255 != :and];
+                    span_valid ?{
+                        [end_start::tokens end_token 1 :token_field];
+                        [end_width::tokens end_token 2 :token_field];
+                        [length::end_start end_width + start -];
+                        [base::function_count 2 * 2 +];
+                        spans base start :array_set;
+                        spans base 1 + length :array_set;
+                        function_count 1 + -> function_count;
+                        end_token 1 + -> outer;
+                    }:{
+                        false -> valid;
+                    };
+                }:{
+                    false -> valid;
+                };
+            }:{
+                [opens::source tokens outer 123 :token_is_char
+                    source tokens outer 64 123 :token_match2 :or
+                    source tokens outer 35 123 :token_match2 :or
+                    source tokens outer 63 123 :token_match2 :or];
+                opens ?{
+                    top_depth 1 + -> top_depth;
+                    outer 1 + -> outer;
+                }:{
+                    source tokens outer 125 :token_is_char ?{
+                        top_depth 0 > ?{
+                            top_depth 1 - -> top_depth;
+                            outer 1 + -> outer;
+                        }:{
+                            false -> valid;
+                        };
+                    }:{
+                        outer 1 + -> outer;
+                    };
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+    [accepted::valid top_depth 0 = :and function_count 0 > :and];
+    accepted ?{
+        spans 0 1 :array_set;
+    }:{
+        spans 0 0 :array_set;
+    };
+    spans 1 function_count :array_set;
+    tokens :array_free;
+    spans;
+};
+
+:parse_function_spans_wide<source:bytes> -> array {
+    [spans::18 :array_new];
+    spans 0 1 :array_set;
+    spans 1 0 :array_set;
+    [length::source :bytes_len];
+    [index::0];
+    [top_depth::0];
+    [function_count::0];
+    [valid::true];
+    [in_comment::false];
+    255 #{
+        valid index length < :and ?{
+            [byte::source index :bytes_get];
+            in_comment ?{
+                byte 10 = ?{
+                    false -> in_comment;
+                }:{
+                    0 0 + :drop;
+                };
+                index 1 + -> index;
+            }:{
+                byte 47 = ?{
+                    [next::index 1 +];
+                    next length < ?{
+                        source next :bytes_get 47 = ?{
+                            true -> in_comment;
+                            index 2 + -> index;
+                        }:{
+                            index 1 + -> index;
+                        };
+                    }:{
+                        index 1 + -> index;
+                    };
+                }:{
+                    byte 58 = top_depth 0 = :and ?{
+                        [name_start::index 1 +];
+                        [has_first::name_start length < ?{
+                            source name_start :bytes_get :is_ident_start;
+                        }:{
+                            false;
+                        }];
+                        [name_cursor::name_start];
+                        [name_scanning::has_first];
+                        255 #{
+                            name_scanning ?{
+                                name_cursor length < ?{
+                                    source name_cursor :bytes_get :is_ident_cont ?{
+                                        name_cursor 1 + -> name_cursor;
+                                    }:{
+                                        false -> name_scanning;
+                                    };
+                                }:{
+                                    false -> name_scanning;
+                                };
+                            }:{
+                                0 0 + :drop;
+                            };
+                        };
+                        [declaration::has_first name_cursor length < :and
+                            source name_cursor :bytes_get 60 = :and];
+                        declaration ?{
+                            function_count 8 < ?{
+                                [scan::index];
+                                [depth::0];
+                                [body_seen::false];
+                                [body_closed::false];
+                                [end_index::255];
+                                [scan_valid::true];
+                                [scan_comment::false];
+                                255 #{
+                                    scan_valid end_index 255 = :and ?{
+                                        scan length < ?{
+                                            [scan_byte::source scan :bytes_get];
+                                            scan_comment ?{
+                                                scan_byte 10 = ?{
+                                                    false -> scan_comment;
+                                                }:{
+                                                    0 0 + :drop;
+                                                };
+                                                scan 1 + -> scan;
+                                            }:{
+                                                scan_byte 47 = ?{
+                                                    [scan_next::scan 1 +];
+                                                    scan_next length < ?{
+                                                        source scan_next :bytes_get 47 = ?{
+                                                            true -> scan_comment;
+                                                            scan 2 + -> scan;
+                                                        }:{
+                                                            scan 1 + -> scan;
+                                                        };
+                                                    }:{
+                                                        scan 1 + -> scan;
+                                                    };
+                                                }:{
+                                                    scan_byte 123 = ?{
+                                                        [opened_depth::depth 1 +];
+                                                        opened_depth -> depth;
+                                                        true -> body_seen;
+                                                        scan 1 + -> scan;
+                                                    }:{
+                                                        scan_byte 125 = ?{
+                                                            depth 0 > ?{
+                                                                [closed_depth::depth 1 -];
+                                                                closed_depth -> depth;
+                                                                closed_depth 0 = ?{
+                                                                    true -> body_closed;
+                                                                }:{
+                                                                    0 0 + :drop;
+                                                                };
+                                                                scan 1 + -> scan;
+                                                            }:{
+                                                                false -> scan_valid;
+                                                            };
+                                                        }:{
+                                                            body_closed ?{
+                                                                scan_byte 59 = ?{
+                                                                    scan -> end_index;
+                                                                }:{
+                                                                    scan 1 + -> scan;
+                                                                };
+                                                            }:{
+                                                                scan 1 + -> scan;
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        }:{
+                                            false -> scan_valid;
+                                        };
+                                    }:{
+                                        0 0 + :drop;
+                                    };
+                                };
+                                [span_valid::scan_valid body_seen :and
+                                    body_closed :and end_index 255 != :and];
+                                span_valid ?{
+                                    [span_length::end_index 1 + index -];
+                                    [base::function_count 2 * 2 +];
+                                    spans base index :array_set;
+                                    spans base 1 + span_length :array_set;
+                                    function_count 1 + -> function_count;
+                                    end_index 1 + -> index;
+                                }:{
+                                    false -> valid;
+                                };
+                            }:{
+                                false -> valid;
+                                index 1 + -> index;
+                            };
+                        }:{
+                            index 1 + -> index;
+                        };
+                    }:{
+                        byte 123 = ?{
+                            top_depth 1 + -> top_depth;
+                            index 1 + -> index;
+                        }:{
+                            byte 125 = ?{
+                                top_depth 0 > ?{
+                                    top_depth 1 - -> top_depth;
+                                    index 1 + -> index;
+                                }:{
+                                    false -> valid;
+                                    index 1 + -> index;
+                                };
+                            }:{
+                                index 1 + -> index;
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+    [accepted::valid top_depth 0 = :and function_count 0 > :and
+        function_count 8 <= :and];
+    accepted ?{
+        spans 0 1 :array_set;
+    }:{
+        spans 0 0 :array_set;
+    };
+    spans 1 function_count :array_set;
+    spans;
+};
+
+// Recreate one standalone 0.1 source unit from a source-file span. The
+// header parser intentionally requires `%u8;`, so the bounded bridge restores
+// that directive before handing the slice to the typed contract parser.
+:function_source_from_span<source:bytes start:word length:word> -> bytes {
+    [body::source start length :bytes_slice];
+    [body_length::body :bytes_len];
+    [out::body_length 5 + :bytes_new];
+    out 0 37 :bytes_set;
+    out 1 117 :bytes_set;
+    out 2 56 :bytes_set;
+    out 3 59 :bytes_set;
+    out 4 32 :bytes_set;
+    [index::0];
+    255 #{
+        index body_length < ?{
+            out index 5 + body index :bytes_get :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    body :bytes_free;
+    out;
+};
+
+
+// Compare a source-file function declaration's identifier with one call
+// spelling such as `:step;`. The span itself is authoritative: only the
+// identifier immediately after its leading colon is considered, so a nested
+// call or a later identifier cannot accidentally select the function.
+:source_span_name_matches<source:bytes start:word length:word call:bytes> -> bool {
+    [call_name::call :symbol_payload_after_colon];
+    [source_length::source :bytes_len];
+    [span_end::start length +];
+    [span_shape::start source_length < span_end source_length <= :and];
+    [name_start::start 1 +];
+    [name_shape::span_shape name_start span_end < :and ?{
+        source name_start :bytes_get :is_ident_start;
+    }:{
+        false;
+    }];
+    [scanning::name_shape];
+    [overflow::false];
+    [cursor::name_start];
+    [name_length::0];
+    32 #{
+        scanning ?{
+            cursor span_end < ?{
+                [byte::source cursor :bytes_get];
+                byte :is_ident_cont ?{
+                    name_length 32 < ?{
+                        name_length 1 + -> name_length;
+                        cursor 1 + -> cursor;
+                    }:{
+                        true -> overflow;
+                        false -> scanning;
+                    };
+                }:{
+                    false -> scanning;
+                };
+            }:{
+                false -> scanning;
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+    [call_valid::call_name 0 :array_get 1 =];
+    [call_length::call_valid ?{ call_name 1 :array_get; }:{ 0; }];
+    [shape::name_shape call_valid :and overflow :not :and
+        name_length call_length = :and];
+    [same::true];
+    [index::0];
+    32 #{
+        shape index name_length < :and ?{
+            source name_start index + :bytes_get
+            call_name index 2 + :array_get = -> same;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    call_name :array_free;
+    shape same :and;
+};
+
+:parse_function_definition_from_span<source:bytes start:word length:word> -> array {
+    [unit::source start length :function_source_from_span];
+    [result::unit :parse_function_definition];
+    unit :bytes_free;
+    result;
+};
+
+// Parse the bounded source-file declarations through the same typed function
+// contract used by the single-function path. Result layout is
+// [valid, count, descriptor0(16), descriptor1(16), descriptor2(16)].
+:parse_function_span_definitions<source:bytes> -> array {
+    [spans::source :parse_function_spans];
+    [count::spans 1 :array_get];
+    [out::50 :array_new];
+    out 0 spans 0 :array_get :array_set;
+    out 1 count :array_set;
+    [valid::spans 0 :array_get 1 =];
+    [slot::0];
+    3 #{
+        valid slot count < :and ?{
+            [span_base::slot 2 * 2 +];
+            [start::spans span_base :array_get];
+            [length::spans span_base 1 + :array_get];
+            [definition::source start length :parse_function_definition_from_span];
+            [definition_valid::definition 0 :array_get 1 =];
+            definition_valid ?{
+                0 0 + :drop;
+            }:{
+                false -> valid;
+            };
+            [base::slot 16 * 2 +];
+            [copy_index::0];
+            16 #{
+                out base copy_index + definition copy_index :array_get :array_set;
+                copy_index 1 + -> copy_index;
+            };
+            definition :array_free;
+            slot 1 + -> slot;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    out 0 valid_word :array_set;
+    spans :array_free;
+    out;
+};
+
+// Expected non-whitespace bytes for the supported one-argument header:
+// x:word> -> word {
+:sequence_header_expected<step:word> -> word {
+    step 0 = ?{ 120; }:{
+        step 1 = ?{ 58; }:{
+            step 2 = ?{ 119; }:{
+                step 3 = ?{ 111; }:{
+                    step 4 = ?{ 114; }:{
+                        step 5 = ?{ 100; }:{
+                            step 6 = ?{ 62; }:{
+                                step 7 = ?{ 45; }:{
+                                    step 8 = ?{ 62; }:{
+                                        step 9 = ?{ 119; }:{
+                                            step 10 = ?{ 111; }:{
+                                                step 11 = ?{ 114; }:{
+                                                    step 12 = ?{ 100; }:{ 123; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+};
+
+:sequence_header_space_allowed<step:word> -> bool {
+    step 0 =
+    step 1 = :or
+    step 2 = :or
+    step 6 = :or
+    step 7 = :or
+    step 9 = :or
+    step 13 = :or;
+};
+
+// Parse up to three bounded one-argument postfix function bodies.
+// The flat typed descriptor is [valid, count, 8, records...]. Each record
+// has stride 40: name_length/name bytes, op_count, two [opcode, constant]
+// pairs, compact effect class, and a dynamic flag in the final field.
+// Supported bodies are x N (+|~) [N (+|~)] ; with at most two ordered
+// clauses. This is a real body sequence kernel; it deliberately remains
+// smaller than the full 1.0 grammar and rejects unsupported syntax instead
+// of silently dropping it.
+:parse_named_function_sequence_source<source:bytes> -> array {
+    [list::123 :array_new];
+    list 0 1 :array_set;
+    list 1 0 :array_set;
+    list 2 8 :array_set;
+    [index::0];
+    [length::source :bytes_len];
+    [phase::0];
+    [name_base::0];
+    [name_length::0];
+    [candidate_valid::false];
+    [function_count::0];
+    [header_step::0];
+    [body_phase::0];
+    [number::0];
+    [number_digits::0];
+    [reading_number::false];
+    [pending_constant::0];
+    [op_count::0];
+    [effect_class::0];
+    [dynamic_step::0];
+    [dynamic_flag::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            phase 0 = ?{
+                byte 58 = ?{
+                    [base::function_count 40 * 3 +];
+                    base -> name_base;
+                    0 -> name_length;
+                    function_count 3 < -> candidate_valid;
+                    0 -> dynamic_step;
+                    0 -> dynamic_flag;
+                    1 -> phase;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                phase 1 = ?{
+                    byte :is_ident_start ?{
+                        candidate_valid ?{
+                            list name_base 1 + name_length + byte :array_set;
+                        }:{
+                            0 0 + :drop;
+                        };
+                        name_length 1 + -> name_length;
+                        2 -> phase;
+                    }:{
+                        byte 60 = ?{
+                            false -> valid;
+                            6 -> phase;
+                        }:{
+                            0 0 + :drop;
+                        };
+                    };
+                }:{
+                    phase 2 = ?{
+                        byte :is_ident_cont ?{
+                            name_length 32 < ?{
+                                candidate_valid ?{
+                                    list name_base 1 + name_length + byte :array_set;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                                name_length 1 + -> name_length;
+                            }:{
+                                false -> candidate_valid;
+                                false -> valid;
+                            };
+                        }:{
+                            byte 60 = ?{
+                                candidate_valid name_length 0 > :and ?{
+                                    list name_base name_length :array_set;
+                                    0 -> body_phase;
+                                    0 -> number;
+                                    0 -> number_digits;
+                                    false -> reading_number;
+                                    0 -> pending_constant;
+                                    0 -> op_count;
+                                    0 -> effect_class;
+                                    0 -> dynamic_step;
+                                    0 -> dynamic_flag;
+                                    0 -> header_step;
+                                    3 -> phase;
+                                }:{
+                                    false -> valid;
+                                    6 -> phase;
+                                };
+                            }:{
+                                0 -> phase;
+                            };
+                        };
+                    }:{
+                        phase 3 = ?{
+                            dynamic_step 0 = ?{
+                                byte :classify 3 = ?{
+                                    header_step :sequence_header_space_allowed ?{
+                                        0 0 + :drop;
+                                    }:{
+                                        false -> candidate_valid;
+                                        false -> valid;
+                                        6 -> phase;
+                                    };
+                                }:{
+                                    byte 91 = header_step 13 = :and ?{
+                                        1 -> dynamic_step;
+                                    }:{
+                                        [expected::header_step :sequence_header_expected];
+                                        byte expected = ?{
+                                            header_step 13 = ?{
+                                                0 -> body_phase;
+                                                0 -> number;
+                                                0 -> number_digits;
+                                                false -> reading_number;
+                                                0 -> pending_constant;
+                                                0 -> op_count;
+                                                0 -> effect_class;
+                                                4 -> phase;
+                                            }:{
+                                                header_step 1 + -> header_step;
+                                            };
+                                        }:{
+                                            false -> candidate_valid;
+                                            false -> valid;
+                                            6 -> phase;
+                                        };
+                                    };
+                                };
+                            }:{
+                                dynamic_step 9 = ?{
+                                    byte :classify 3 = ?{
+                                        0 0 + :drop;
+                                    }:{
+                                        byte 123 = ?{
+                                            0 -> dynamic_step;
+                                            0 -> body_phase;
+                                            0 -> number;
+                                            0 -> number_digits;
+                                            false -> reading_number;
+                                            0 -> pending_constant;
+                                            0 -> op_count;
+                                            0 -> effect_class;
+                                            4 -> phase;
+                                        }:{
+                                            false -> candidate_valid;
+                                            false -> valid;
+                                            6 -> phase;
+                                        };
+                                    };
+                                }:{
+                                    [dynamic_expected::dynamic_step 1 = ?{ 100; }:{
+                                        dynamic_step 2 = ?{ 121; }:{
+                                            dynamic_step 3 = ?{ 110; }:{
+                                                dynamic_step 4 = ?{ 97; }:{
+                                                    dynamic_step 5 = ?{ 109; }:{
+                                                        dynamic_step 6 = ?{ 105; }:{
+                                                            dynamic_step 7 = ?{ 99; }:{
+                                                                dynamic_step 8 = ?{ 93; }:{ 255; }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }];
+                                    byte dynamic_expected = ?{
+                                        dynamic_step 8 = ?{
+                                            1 -> dynamic_flag;
+                                            9 -> dynamic_step;
+                                        }:{
+                                            dynamic_step 1 + -> dynamic_step;
+                                        };
+                                    }:{
+                                        false -> candidate_valid;
+                                        false -> valid;
+                                        6 -> phase;
+                                    };
+                                };
+                            };
+                        }:{
+                            phase 4 = ?{
+                                body_phase 0 = ?{
+                                    byte :classify 3 = ?{
+                                        0 0 + :drop;
+                                    }:{
+                                        byte 120 = ?{
+                                            1 -> body_phase;
+                                        }:{
+                                            false -> candidate_valid;
+                                        };
+                                    };
+                                }:{
+                                    body_phase 1 = ?{
+                                        reading_number ?{
+                                            byte :is_digit ?{
+                                                number_digits 3 < ?{
+                                                    [digit::byte 48 -];
+                                                    number 25 > ?{
+                                                        false -> candidate_valid;
+                                                        false -> valid;
+                                                    }:{
+                                                        number 25 = ?{
+                                                            digit 5 <= ?{
+                                                                number 10 * digit + -> number;
+                                                                number_digits 1 + -> number_digits;
+                                                            }:{
+                                                                false -> candidate_valid;
+                                                                false -> valid;
+                                                            };
+                                                        }:{
+                                                            number 10 * digit + -> number;
+                                                            number_digits 1 + -> number_digits;
+                                                        };
+                                                    };
+                                                }:{
+                                                    false -> candidate_valid;
+                                                    false -> valid;
+                                                };
+                                            }:{
+                                                number -> pending_constant;
+                                                false -> reading_number;
+                                                2 -> body_phase;
+                                                byte :classify 3 = ?{
+                                                    0 0 + :drop;
+                                                }:{
+                                                    [operator::byte 43 = ?{ 4; }:{
+                                                        byte 126 = ?{ 6; }:{ 0; }
+                                                    }];
+                                                    operator 0 = ?{
+                                                        false -> candidate_valid;
+                                                    }:{
+                                                        op_count 2 < ?{
+                                                            candidate_valid ?{
+                                                                [target::name_base 34 + op_count 2 * +];
+                                                                [constant_target::name_base 35 + op_count 2 * +];
+                                                                list target operator :array_set;
+                                                                list constant_target pending_constant :array_set;
+                                                                op_count 1 + -> op_count;
+                                                                operator 6 = ?{
+                                                                    1 -> effect_class;
+                                                                }:{
+                                                                    0 0 + :drop;
+                                                                };
+                                                                3 -> body_phase;
+                                                            }:{
+                                                                0 0 + :drop;
+                                                            };
+                                                        }:{
+                                                            false -> candidate_valid;
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        }:{
+                                            byte :is_digit ?{
+                                                byte 48 - -> number;
+                                                1 -> number_digits;
+                                                true -> reading_number;
+                                            }:{
+                                                byte :classify 3 = ?{
+                                                    0 0 + :drop;
+                                                }:{
+                                                    false -> candidate_valid;
+                                                };
+                                            };
+                                        };
+                                    }:{
+                                        body_phase 2 = ?{
+                                            byte :classify 3 = ?{
+                                                0 0 + :drop;
+                                            }:{
+                                                [operator::byte 43 = ?{ 4; }:{
+                                                    byte 126 = ?{ 6; }:{ 0; }
+                                                }];
+                                                operator 0 = ?{
+                                                    false -> candidate_valid;
+                                                }:{
+                                                    op_count 2 < ?{
+                                                        candidate_valid ?{
+                                                            [target::name_base 34 + op_count 2 * +];
+                                                            [constant_target::name_base 35 + op_count 2 * +];
+                                                            list target operator :array_set;
+                                                            list constant_target pending_constant :array_set;
+                                                            op_count 1 + -> op_count;
+                                                            operator 6 = ?{
+                                                                1 -> effect_class;
+                                                            }:{
+                                                                0 0 + :drop;
+                                                            };
+                                                            3 -> body_phase;
+                                                        }:{
+                                                            0 0 + :drop;
+                                                        };
+                                                    }:{
+                                                        false -> candidate_valid;
+                                                    };
+                                                };
+                                            };
+                                        }:{
+                                            byte :is_digit ?{
+                                                byte 48 - -> number;
+                                                1 -> number_digits;
+                                                true -> reading_number;
+                                                1 -> body_phase;
+                                            }:{
+                                                byte 125 = ?{
+                                                    candidate_valid op_count 0 > :and ?{
+                                                        list name_base 38 + effect_class :array_set;
+                                                        5 -> phase;
+                                                    }:{
+                                                        false -> candidate_valid;
+                                                        6 -> phase;
+                                                    };
+                                                }:{
+                                                    byte 59 = ?{
+                                                        0 0 + :drop;
+                                                    }:{
+                                                        byte :classify 3 = ?{
+                                                            0 0 + :drop;
+                                                        }:{
+                                                            false -> candidate_valid;
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            }:{
+                                phase 5 = ?{
+                                    byte 59 = ?{
+                                        [commit_valid::candidate_valid function_count 3 < :and
+                                            name_length 0 > :and op_count 0 > :and
+                                            op_count 2 <= :and];
+                                        commit_valid ?{
+                                            list name_base 33 + op_count :array_set;
+                                            list name_base 39 + dynamic_flag :array_set;
+                                            function_count 1 + -> function_count;
+                                            0 -> phase;
+                                        }:{
+                                            false -> valid;
+                                            6 -> phase;
+                                        };
+                                    }:{
+                                        byte :classify 3 = ?{
+                                            0 0 + :drop;
+                                        }:{
+                                            false -> valid;
+                                            6 -> phase;
+                                        };
+                                    };
+                                }:{
+                                    phase 6 = ?{
+                                        byte 59 = ?{
+                                            0 -> phase;
+                                        }:{
+                                            0 0 + :drop;
+                                        };
+                                    }:{
+                                        0 0 + :drop;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    [complete::phase 0 =];
+    [accepted::valid complete :and function_count 0 > :and function_count 3 <= :and];
+    accepted ?{
+        list 0 1 :array_set;
+    }:{
+        list 0 0 :array_set;
+    };
+    list 1 function_count :array_set;
+    list;
+};
+
+:parse_function_add<source:bytes> -> AstNode {
+    [index::0];
+    [length::source :bytes_len];
+    [number::0];
+    [number_index::0];
+    [reading::false];
+    [constant::0];
+    [marker::0];
+    [seen_name::false];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                reading ?{
+                    number 10 * -> number;
+                    byte 48 - number + -> number;
+                }:{
+                    true -> reading;
+                    byte 48 - -> number;
+                };
+            }:{
+                reading ?{
+                    number_index 0 = ?{
+                        number -> constant;
+                    }:{
+                        false -> valid;
+                    };
+                    number_index 1 + -> number_index;
+                    false -> reading;
+                }:{
+                    0 0 + :drop;
+                };
+                byte :classify 3 = ?{
+                    0 0 + :drop;
+                }:{
+                    byte :classify 2 = ?{
+                        true -> seen_name;
+                    }:{
+                        [next_marker::marker byte :function_marker];
+                        next_marker 255 = ?{
+                            false -> valid;
+                        }:{
+                            0 0 + :drop;
+                        };
+                        next_marker -> marker;
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    reading ?{
+        false -> valid;
+    }:{
+        0 0 + :drop;
+    };
+    valid number_index 1 = :and marker 11 = :and seen_name :and ?{
+        11 constant 1 0 :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+
+:parse_function_add_symbol<source:bytes> -> AstNode {
+    [node::source :parse_function_add];
+    [slot::source :symbol_slot_after_colon];
+    [valid::node :AstNode_tag 11 = slot 255 != :and];
+    valid ?{
+        11 node :AstNode_value slot 0 :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+:parse_call_arg_symbol<source:bytes> -> AstNode {
+    [node::source :parse_call_arg];
+    [slot::source :symbol_slot_after_colon];
+    [valid::node :AstNode_tag 10 = slot 255 != :and];
+    valid ?{
+        10 node :AstNode_value slot 0 :AstNode_make;
+    }:{
+        0 0 0 0 :AstNode_make;
+    };
+};
+
+// Bounded general output sequence parser.
+// Each item is a word literal followed by !;.
+// The returned typed array is [valid, encoded_word_count, opcode, value, ...].
+:sequence_marker<phase:word byte:word> -> word {
+    phase 1 = ?{
+        byte 33 = ?{ 2 }:{ 255 };
+    }:{
+        phase 2 = ?{
+            byte 59 = ?{ 0 }:{ 255 };
+        }:{
+            255;
+        };
+    };
+};
+
+:parse_output_sequence<source:bytes> -> array {
+    [index::0];
+    [length::source :bytes_len];
+    [stream::length 2 + :array_new];
+    [number::0];
+    [reading::false];
+    [phase::0];
+    [word_count::2];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                phase 0 = ?{
+                    reading ?{
+                        number 10 * -> number;
+                        byte 48 - number + -> number;
+                    }:{
+                        true -> reading;
+                        byte 48 - -> number;
+                    };
+                }:{
+                    false -> valid;
+                };
+            }:{
+                reading ?{
+                    phase 0 = ?{
+                        stream word_count 1 :array_set;
+                        [value_index::word_count 1 +];
+                        stream value_index number :array_set;
+                        value_index 1 + -> word_count;
+                        false -> reading;
+                        1 -> phase;
+                    }:{
+                        false -> valid;
+                    };
+                }:{
+                    0 0 + :drop;
+                };
+                byte :classify 3 = ?{
+                    0 0 + :drop;
+                }:{
+                    [next_phase::phase byte :sequence_marker];
+                    next_phase 255 = ?{
+                        false -> valid;
+                    }:{
+                        next_phase -> phase;
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    reading ?{
+        false -> valid;
+    }:{
+        0 0 + :drop;
+    };
+    [shape::phase 0 =];
+    valid shape :and ?{
+        stream 0 1 :array_set;
+    }:{
+        stream 0 0 :array_set;
+    };
+    stream 1 word_count 2 - :array_set;
+    stream;
+};
+
+// Bounded postfix addition/output sequence parser.
+// Each item is `word word + !;` and the typed array stores
+// [valid, item_count, opcode, lhs, rhs, reserved, ...].
+:parse_binary_output_sequence<source:bytes operator:word opcode:word> -> array {
+    [index::0];
+    [length::source :bytes_len];
+    [stream::255 :array_new];
+    [number::0];
+    [lhs::0];
+    [rhs::0];
+    [reading::false];
+    [phase::0];
+    [write::2];
+    [items::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                phase 0 = ?{
+                    reading ?{
+                        number 10 * -> number;
+                        byte 48 - number + -> number;
+                    }:{
+                        true -> reading;
+                        byte 48 - -> number;
+                    };
+                }:{
+                    phase 1 = ?{
+                        reading ?{
+                            number 10 * -> number;
+                            byte 48 - number + -> number;
+                        }:{
+                            true -> reading;
+                            byte 48 - -> number;
+                        };
+                    }:{
+                        false -> valid;
+                    };
+                };
+            }:{
+                reading ?{
+                    phase 0 = ?{
+                        number -> lhs;
+                        false -> reading;
+                        1 -> phase;
+                    }:{
+                        phase 1 = ?{
+                            number -> rhs;
+                            false -> reading;
+                            2 -> phase;
+                        }:{
+                            false -> valid;
+                        };
+                    };
+                }:{
+                    phase 0 = ?{
+                        byte :classify 3 = ?{
+                            0 0 + :drop;
+                        }:{
+                            false -> valid;
+                        };
+                    }:{
+                        phase 1 = ?{
+                            byte :classify 3 = ?{
+                                0 0 + :drop;
+                            }:{
+                                false -> valid;
+                            };
+                        }:{
+                            phase 2 = ?{
+                                byte :classify 3 = ?{
+                                    0 0 + :drop;
+                                }:{
+                                    byte operator = ?{
+                                        3 -> phase;
+                                    }:{
+                                        false -> valid;
+                                    };
+                                };
+                            }:{
+                                phase 3 = ?{
+                                    byte :classify 3 = ?{
+                                        0 0 + :drop;
+                                    }:{
+                                        byte 33 = ?{
+                                            4 -> phase;
+                                        }:{
+                                            false -> valid;
+                                        };
+                                    };
+                                }:{
+                                    phase 4 = ?{
+                                        byte :classify 3 = ?{
+                                            0 0 + :drop;
+                                        }:{
+                                            byte 59 = ?{
+                                                items 20 < ?{
+                                                    stream write opcode :array_set;
+                                                    stream write 1 + lhs :array_set;
+                                                    stream write 2 + rhs :array_set;
+                                                    stream write 3 + 0 :array_set;
+                                                    write 4 + -> write;
+                                                    items 1 + -> items;
+                                                    0 -> phase;
+                                                }:{
+                                                    false -> valid;
+                                                };
+                                            }:{
+                                                false -> valid;
+                                            };
+                                        };
+                                    }:{
+                                        false -> valid;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    reading ?{
+        false -> valid;
+    }:{
+        0 0 + :drop;
+    };
+    [complete::phase 0 =];
+    [has_items::items 0 >];
+    valid complete :and has_items :and ?{
+        stream 0 1 :array_set;
+        stream 1 items :array_set;
+    }:{
+        stream 0 0 :array_set;
+        stream 1 0 :array_set;
+    };
+    stream;
+};
+
+:parse_add_output_sequence<source:bytes> -> array {
+    source 43 3 :parse_binary_output_sequence;
+};
+
+:parse_state_output_sequence<source:bytes> -> array {
+    source 126 2 :parse_binary_output_sequence;
+};
+
+// Bounded repeated argument-call/output parser.
+// Each item is word :helper !; and stores
+// [valid, item_count, opcode=10, argument, reserved, reserved, ...].
+:parse_call_output_sequence<source:bytes> -> array {
+    [index::0];
+    [length::source :bytes_len];
+    [stream::255 :array_new];
+    [number::0];
+    [argument::0];
+    [reading::false];
+    [phase::0];
+    [name_seen::false];
+    [write::2];
+    [items::0];
+    [valid::true];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            byte :is_digit ?{
+                phase 0 = ?{
+                    reading ?{
+                        number 10 * -> number;
+                        byte 48 - number + -> number;
+                    }:{
+                        true -> reading;
+                        byte 48 - -> number;
+                    };
+                }:{
+                    phase 2 = ?{
+                        name_seen ?{
+                            0 0 + :drop;
+                        }:{
+                            false -> valid;
+                        };
+                    }:{
+                        phase 3 = ?{
+                            name_seen ?{
+                                0 0 + :drop;
+                            }:{
+                                false -> valid;
+                            };
+                        }:{
+                            false -> valid;
+                        };
+                    };
+                };
+            }:{
+                reading ?{
+                    phase 0 = ?{
+                        number -> argument;
+                        false -> reading;
+                        1 -> phase;
+                    }:{
+                        false -> valid;
+                    };
+                }:{
+                    phase 0 = ?{
+                        byte :classify 3 = ?{
+                            0 0 + :drop;
+                        }:{
+                            false -> valid;
+                        };
+                    }:{
+                        phase 1 = ?{
+                            byte :classify 3 = ?{
+                                0 0 + :drop;
+                            }:{
+                                byte 58 = ?{
+                                    2 -> phase;
+                                }:{
+                                    false -> valid;
+                                };
+                            };
+                        }:{
+                            phase 2 = ?{
+                                byte :is_ident_start ?{
+                                    true -> name_seen;
+                                    3 -> phase;
+                                }:{
+                                    false -> valid;
+                                };
+                            }:{
+                                phase 3 = ?{
+                                    byte :is_ident_cont ?{
+                                        0 0 + :drop;
+                                    }:{
+                                        byte :classify 3 = ?{
+                                            0 0 + :drop;
+                                        }:{
+                                            byte 33 = ?{
+                                                4 -> phase;
+                                            }:{
+                                                false -> valid;
+                                            };
+                                        };
+                                    };
+                                }:{
+                                    phase 4 = ?{
+                                        byte :classify 3 = ?{
+                                            0 0 + :drop;
+                                        }:{
+                                            byte 59 = ?{
+                                                items 29 < ?{
+                                                    stream write 10 :array_set;
+                                                    stream write 1 + argument :array_set;
+                                                    stream write 2 + 0 :array_set;
+                                                    stream write 3 + 0 :array_set;
+                                                    write 4 + -> write;
+                                                    items 1 + -> items;
+                                                    false -> name_seen;
+                                                    0 -> phase;
+                                                }:{
+                                                    false -> valid;
+                                                };
+                                            }:{
+                                                false -> valid;
+                                            };
+                                        };
+                                    }:{
+                                        false -> valid;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    reading ?{
+        false -> valid;
+    }:{
+        0 0 + :drop;
+    };
+    [complete::phase 0 =];
+    [has_items::items 0 >];
+    valid complete :and has_items :and ?{
+        stream 0 1 :array_set;
+        stream 1 items :array_set;
+    }:{
+        stream 0 0 :array_set;
+        stream 1 0 :array_set;
+    };
+    stream;
+};
+
+:parse_add_left<source:bytes> -> word {
+    source :parse_add :AstNode_left;
+};
+
+:parse_add_right<source:bytes> -> word {
+    source :parse_add :AstNode_right;
+};
+:token_field<tokens:array index:word field:word> -> word {
+    [base::index 4 * 2 + field +];
+    tokens base :array_get;
+};
+
+:token_kind<tokens:array index:word> -> word {
+    tokens index 0 :token_field;
+};
+
+:token_is_kind<tokens:array index:word expected:word> -> bool {
+    tokens index :token_kind expected =;
+};
+
+:token_is_char<source:bytes tokens:array index:word expected:word> -> bool {
+    [start::tokens index 1 :token_field];
+    [length::tokens index 2 :token_field];
+    length 1 = source start :bytes_get expected = :and;
+};
+
+:token_match2<source:bytes tokens:array index:word first:word second:word> -> bool {
+    [start::tokens index 1 :token_field];
+    [length::tokens index 2 :token_field];
+    length 2 = ?{
+        source start :bytes_get first =
+        source start 1 + :bytes_get second = :and;
+    }:{
+        false;
+    };
+};
+
+
+:token_match3<source:bytes tokens:array index:word a:word b:word c:word> -> bool {
+    [start::tokens index 1 :token_field];
+    [length::tokens index 2 :token_field];
+    length 3 = ?{
+        source start :bytes_get a =
+        source start 1 + :bytes_get b = :and
+        source start 2 + :bytes_get c = :and;
+    }:{
+        false;
+    };
+};
+
+
+:token_match4<source:bytes tokens:array index:word a:word b:word c:word d:word> -> bool {
+    [start::tokens index 1 :token_field];
+    [length::tokens index 2 :token_field];
+    length 4 = ?{
+        source start :bytes_get a =
+        source start 1 + :bytes_get b = :and
+        source start 2 + :bytes_get c = :and
+        source start 3 + :bytes_get d = :and;
+    }:{
+        false;
+    };
+};
+
+
+:token_match5<source:bytes tokens:array index:word a:word b:word c:word d:word e:word> -> bool {
+    [start::tokens index 1 :token_field];
+    [length::tokens index 2 :token_field];
+    length 5 = ?{
+        source start :bytes_get a =
+        source start 1 + :bytes_get b = :and
+        source start 2 + :bytes_get c = :and
+        source start 3 + :bytes_get d = :and
+        source start 4 + :bytes_get e = :and;
+    }:{
+        false;
+    };
+};
+
+
+:token_match6<source:bytes tokens:array index:word a:word b:word c:word d:word e:word f:word> -> bool {
+    [start::tokens index 1 :token_field];
+    [length::tokens index 2 :token_field];
+    length 6 = ?{
+        source start :bytes_get a =
+        source start 1 + :bytes_get b = :and
+        source start 2 + :bytes_get c = :and
+        source start 3 + :bytes_get d = :and
+        source start 4 + :bytes_get e = :and
+        source start 5 + :bytes_get f = :and;
+    }:{
+        false;
+    };
+};
+
+:token_match7<source:bytes tokens:array index:word a:word b:word c:word d:word e:word f:word g:word> -> bool {
+    [start::tokens index 1 :token_field];
+    [length::tokens index 2 :token_field];
+    length 7 = ?{
+        source start :bytes_get a =
+        source start 1 + :bytes_get b = :and
+        source start 2 + :bytes_get c = :and
+        source start 3 + :bytes_get d = :and
+        source start 4 + :bytes_get e = :and
+        source start 5 + :bytes_get f = :and
+        source start 6 + :bytes_get g = :and;
+    }:{
+        false;
+    };
+};
+
+:token_equal<source:bytes tokens:array left:word right:word> -> bool {
+    [left_start::tokens left 1 :token_field];
+    [left_length::tokens left 2 :token_field];
+    [right_start::tokens right 1 :token_field];
+    [right_length::tokens right 2 :token_field];
+    [equal::left_length right_length =];
+    [offset::0];
+
+    63 #{
+        equal ?{
+            offset left_length < ?{
+                source left_start offset + :bytes_get
+                source right_start offset + :bytes_get = ?{
+                    0 0 + :drop;
+                }:{
+                    false -> equal;
+                };
+                offset 1 + -> offset;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+    equal;
+};
+
+:token_type_code<source:bytes tokens:array index:word> -> word {
+    source tokens index 119 111 114 100 :token_match4 ?{
+        1;
+    }:{
+        source tokens index 98 111 111 108 :token_match4 ?{
+            2;
+        }:{
+            source tokens index 118 111 105 100 :token_match4 ?{
+                3;
+            }:{
+                255;
+            };
+        };
+    };
+};
+
+:dynamic_attribute_at<source:bytes tokens:array index:word> -> bool {
+    [count::tokens 1 :array_get];
+    [open_valid::index count < ?{
+        source tokens index 91 :token_is_char;
+    }:{
+        false;
+    }];
+    [name_valid::open_valid ?{
+        index 1 + count < ?{
+            source tokens index 1 + 100 121 110 97 109 105 99 :token_match7;
+        }:{
+            false;
+        };
+    }:{
+        false;
+    }];
+    [close_valid::name_valid ?{
+        index 2 + count < ?{
+            source tokens index 2 + 93 :token_is_char;
+        }:{
+            false;
+        };
+    }:{
+        false;
+    }];
+    open_valid name_valid :and close_valid :and;
+};
+
+// Parse one bounded function header and locate its balanced body.
+// Result: [valid, name_start, name_length, parameter_count, return_code,
+// body_open_token, body_close_token, next_token_after_semicolon, bool_param_mask,
+// dynamic_flag].
+:parse_function_header<source:bytes> -> array {
+    [tokens::source :lex_token_stream];
+    [count::tokens 1 :array_get];
+    [valid::tokens 0 :array_get 1 =];
+    [cursor::0];
+    [name_start::0];
+    [name_length::0];
+    [parameter_count::0];
+    [parameter_bool_mask::0];
+    [return_code::0];
+    [body_open::255];
+    [body_close::255];
+    [scan_cursor::0];
+    [depth::0];
+    [scan_done::false];
+    [param_done::false];
+    [dynamic_flag::false];
+    [result::10 :array_new];
+
+    count 3 >= ?{
+        [prefix::source tokens 0 37 :token_is_char
+            source tokens 1 117 56 :token_match2 :and
+            source tokens 2 59 :token_is_char :and];
+        prefix ?{
+            3 -> cursor;
+        }:{
+            false -> valid;
+        };
+    }:{
+        false -> valid;
+    };
+
+    valid ?{
+        cursor 1 + count < ?{
+            source tokens cursor 58 :token_is_char ?{
+                [name_index::cursor 1 +];
+                name_index count < ?{
+                    tokens name_index 2 :token_is_kind ?{
+                        tokens name_index 1 :token_field -> name_start;
+                        tokens name_index 2 :token_field -> name_length;
+                        name_length 0 > ?{
+                            name_index 1 + -> cursor;
+                        }:{
+                            false -> valid;
+                        };
+                    }:{
+                        false -> valid;
+                    };
+                }:{
+                    false -> valid;
+                };
+            }:{
+                false -> valid;
+            };
+        }:{
+            false -> valid;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    valid ?{
+        cursor count < ?{
+            source tokens cursor 60 :token_is_char ?{
+                cursor 1 + -> cursor;
+            }:{
+                false -> valid;
+            };
+        }:{
+            false -> valid;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    63 #{
+        valid ?{
+            param_done ?{
+                0 0 + :drop;
+            }:{
+                cursor count < ?{
+                    source tokens cursor 62 :token_is_char ?{
+                        true -> param_done;
+                        cursor 1 + -> cursor;
+                    }:{
+                        tokens cursor 2 :token_is_kind ?{
+                            parameter_count 1 + -> parameter_count;
+                            cursor 1 + -> cursor;
+                            cursor count < ?{
+                                source tokens cursor 58 :token_is_char ?{
+                                    cursor 1 + -> cursor;
+                                    cursor count < ?{
+                                        [type_code::source tokens cursor :token_type_code];
+                                        type_code 255 = ?{
+                                            false -> valid;
+                                        }:{
+                                            type_code 2 = ?{
+                                                parameter_count 8 < ?{
+                                                    1 parameter_count 1 - <<
+                                                    parameter_bool_mask | -> parameter_bool_mask;
+                                                }:{
+                                                    false -> valid;
+                                                };
+                                            }:{
+                                                0 0 + :drop;
+                                            };
+                                        };
+                                        cursor 1 + -> cursor;
+                                    }:{
+                                        false -> valid;
+                                    };
+                                }:{
+                                    0 0 + :drop;
+                                };
+                            }:{
+                                false -> valid;
+                            };
+                        }:{
+                            false -> valid;
+                        };
+                    };
+                }:{
+                    false -> valid;
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+
+    valid ?{
+        cursor count < ?{
+            source tokens cursor 45 62 :token_match2 ?{
+                cursor 1 + -> cursor;
+                cursor count < ?{
+                    [type_code::source tokens cursor :token_type_code];
+                    type_code 255 = ?{
+                        false -> valid;
+                    }:{
+                        type_code -> return_code;
+                    };
+                    cursor 1 + -> cursor;
+                }:{
+                    false -> valid;
+                };
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    valid ?{
+        cursor count < ?{
+            source tokens cursor :dynamic_attribute_at ?{
+                true -> dynamic_flag;
+                cursor 3 + -> cursor;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            false -> valid;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    valid ?{
+        cursor count < ?{
+            source tokens cursor 123 :token_is_char ?{
+                cursor -> body_open;
+                1 -> depth;
+                cursor 1 + -> scan_cursor;
+            }:{
+                false -> valid;
+            };
+        }:{
+            false -> valid;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    valid ?{
+        63 #{
+            scan_done ?{
+                0 0 + :drop;
+            }:{
+                scan_cursor count < ?{
+                    source tokens scan_cursor 123 :token_is_char
+                    source tokens scan_cursor 63 123 :token_match2 :or
+                    source tokens scan_cursor 35 123 :token_match2 :or
+                    source tokens scan_cursor 64 123 :token_match2 :or ?{
+                        depth 1 + -> depth;
+                        scan_cursor 1 + -> scan_cursor;
+                    }:{
+                        source tokens scan_cursor 125 :token_is_char ?{
+                            depth 1 = ?{
+                                0 -> depth;
+                                scan_cursor -> body_close;
+                                true -> scan_done;
+                            }:{
+                                depth 1 - -> depth;
+                                scan_cursor 1 + -> scan_cursor;
+                            };
+                        }:{
+                            scan_cursor 1 + -> scan_cursor;
+                        };
+                    };
+                }:{
+                    false -> valid;
+                    true -> scan_done;
+                };
+            };
+        };
+        body_close 255 = ?{
+            false -> valid;
+        }:{
+            0 0 + :drop;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    valid ?{
+        body_close 255 != ?{
+            [after::body_close 1 +];
+            after count < ?{
+                source tokens after 59 :token_is_char ?{
+                    after 1 + -> cursor;
+                }:{
+                    false -> valid;
+                };
+            }:{
+                false -> valid;
+            };
+        }:{
+            false -> valid;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    result 0 valid_word :array_set;
+    result 1 name_start :array_set;
+    result 2 name_length :array_set;
+    result 3 parameter_count :array_set;
+    result 4 return_code :array_set;
+    result 5 body_open :array_set;
+    result 6 body_close :array_set;
+    result 7 cursor :array_set;
+    result 8 parameter_bool_mask :array_set;
+    result 9 dynamic_flag ?{ 1; }:{ 0; } :array_set;
+    result;
+};
+
+// Bounded typed call table. Layout: [valid, count, records...]. Each record
+// has stride 37: [name_length, name_byte0..name_byte31, argument_count,
+// argument_mask, return_type, effect]. Argument and return types use 1=word and 2=bool.
+:call_table_new<count:word> -> array {
+    [valid::count 0 > count 3 <= :and];
+    valid ?{
+        [table::count 37 * 2 + :array_new];
+        table 0 1 :array_set;
+        table 1 count :array_set;
+        table;
+    }:{
+        0 :array_new;
+    };
+};
+
+:call_table_record_name_matches<table:array base:word name:array> -> bool {
+    [table_length::table :array_len];
+    [name_length::name :array_len];
+    [record_length::table base :array_get];
+    [name_valid::name_length 35 >= ?{ name 0 :array_get 1 = name 1 :array_get 32 <= :and; }:{ false; }];
+    [shape::name_valid record_length name 1 :array_get = record_length 0 > :and record_length 32 <= :and :and];
+    [same::true];
+    [offset::0];
+    32 #{
+        shape ?{
+            offset record_length < ?{
+                table base 1 + offset + :array_get
+                name offset 2 + :array_get = -> same;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        offset 1 + -> offset;
+    };
+    base 37 + table_length <= shape same :and :and;
+};
+
+:call_table_signature_valid<argument_count:word argument_mask:word return_type:word> -> bool {
+    [count_valid::argument_count 0 >= argument_count 2 <= :and];
+    [mask_valid::argument_count 0 = ?{
+        argument_mask 0 =;
+    }:{
+        argument_count 1 = ?{
+            argument_mask 1 = argument_mask 2 = :or;
+        }:{
+            argument_count 2 = ?{
+                argument_mask 5 = argument_mask 6 = :or
+                argument_mask 9 = argument_mask 10 = :or :or;
+            }:{
+                false;
+            };
+        };
+    }];
+    count_valid mask_valid :and return_type 1 >= :and return_type 2 <= :and;
+};
+
+:call_table_put_signature<table:array slot:word name:array argument_count:word argument_mask:word return_type:word effect:word> -> array {
+    [table_size::table :array_len];
+    [table_valid::table_size 2 >= ?{ table 0 :array_get 1 = table 1 :array_get 0 > :and table 1 :array_get 3 <= :and; }:{ false; }];
+    [count::table_valid ?{ table 1 :array_get; }:{ 0; }];
+    [name_size::name :array_len];
+    [name_valid::name_size 35 >= ?{ name 0 :array_get 1 = name 1 :array_get 0 > :and name 1 :array_get 32 <= :and; }:{ false; }];
+    [type_valid::argument_count argument_mask return_type :call_table_signature_valid];
+    [slot_valid::table_valid slot count < :and];
+    [duplicate::false];
+    name_valid table_valid :and ?{
+        [scan::0];
+        3 #{
+            scan slot < ?{
+                [scan_base::scan 37 * 2 +];
+                table scan_base name :call_table_record_name_matches ?{
+                    true -> duplicate;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+            scan 1 + -> scan;
+        };
+    }:{
+        0 0 + :drop;
+    };
+    [valid::name_valid type_valid :and slot_valid :and duplicate :not :and];
+    valid ?{
+        [base::slot 37 * 2 +];
+        table base name 1 :array_get :array_set;
+        [copy_index::0];
+        32 #{
+            copy_index name 1 :array_get < ?{
+                table base 1 + copy_index + name copy_index 2 + :array_get :array_set;
+            }:{
+                0 0 + :drop;
+            };
+            copy_index 1 + -> copy_index;
+        };
+        table base 33 + argument_count :array_set;
+        table base 34 + argument_mask :array_set;
+        table base 35 + return_type :array_set;
+        table base 36 + effect :array_set;
+    }:{
+        0 0 + :drop;
+    };
+    table;
+};
+
+:call_table_put<table:array slot:word name:array argument_type:word return_type:word effect:word> -> array {
+    table slot name 1 argument_type return_type effect :call_table_put_signature;
+};
+
+:call_table_put_signature_source<table:array slot:word source:bytes argument_count:word argument_mask:word return_type:word effect:word> -> array {
+    [name::source :symbol_payload_after_colon];
+    [result::table slot name argument_count argument_mask return_type effect :call_table_put_signature];
+    name :array_free;
+    result;
+};
+
+
+// Update only the effect summary of an already registered signature. Signature
+// identity remains immutable; this is used by the bounded source-span linker
+// after parsing function bodies and propagating their compact effect summary.
+:call_table_set_effect<table:array slot:word effect:word> -> array {
+    [table_size::table :array_len];
+    [table_valid::table_size 2 >= ?{
+        table 0 :array_get 1 = table 1 :array_get 0 > :and
+        table 1 :array_get 3 <= :and;
+    }:{ false; }];
+    [count::table_valid ?{ table 1 :array_get; }:{ 0; }];
+    [slot_valid::table_valid slot count < :and];
+    [effect_valid::effect 15 & effect =];
+    slot_valid effect_valid :and ?{
+        [base::slot 37 * 2 +];
+        table base 36 + effect :array_set;
+    }:{
+        0 0 + :drop;
+    };
+    table;
+};
+
+:call_table_put_source<table:array slot:word source:bytes argument_type:word return_type:word effect:word> -> array {
+    table slot source 1 argument_type return_type effect :call_table_put_signature_source;
+};
+
+:call_table_put_definition<table:array slot:word source:bytes definition:array> -> array {
+    [definition_size::definition :array_len];
+    [definition_valid::definition_size 11 >= ?{ definition 0 :array_get 1 =; }:{ false; }];
+    [header::source :parse_function_header];
+    [header_valid::header 0 :array_get 1 =];
+    [parameter_count::header 3 :array_get];
+    [parameter_type::parameter_count 0 = ?{
+        0;
+    }:{
+        parameter_count 1 = ?{
+            header 8 :array_get 1 & 0 != ?{ 2; }:{ 1; };
+        }:{
+            255;
+        };
+    }];
+    [return_code::header 4 :array_get];
+    [return_type::return_code 1 = ?{ 1; }:{
+        return_code 2 = ?{ 2; }:{ 255; };
+    }];
+    [effect::definition_valid ?{ definition 10 :array_get; }:{ 0; }];
+    [valid::definition_valid header_valid :and
+        parameter_count 0 = parameter_count 1 = :or :and
+        parameter_type 255 != :and return_type 255 != :and];
+    [result::valid ?{
+        table slot source parameter_count parameter_type return_type effect :call_table_put_signature_source;
+    }:{
+        0 :array_new;
+    }];
+    header :array_free;
+    result;
+};
+
+:body_table_name_matches<source:bytes tokens:array call_index:word table:array base:word> -> bool {
+    [name_length::table base :array_get];
+    [call_length::tokens call_index 2 :token_field];
+    [name_start::tokens call_index 1 :token_field];
+    [shape::name_length call_length = name_length 0 > :and name_length 32 <= :and];
+    [same::true];
+    [offset::0];
+    32 #{
+        shape ?{
+            offset name_length < ?{
+                source name_start offset + :bytes_get
+                table base 1 + offset + :array_get = -> same;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        offset 1 + -> offset;
+    };
+    shape same :and;
+};
+
+:body_call_code<source:bytes tokens:array index:word> -> word {
+    [call_index::index 1 +];
+    source tokens call_index 100 117 112 :token_match3 ?{
+        10;
+    }:{
+        source tokens call_index 100 114 111 112 :token_match4 ?{
+            11;
+        }:{
+            source tokens call_index 115 119 97 112 :token_match4 ?{
+                12;
+            }:{
+                source tokens call_index 110 111 116 :token_match3 ?{
+                    21;
+                }:{
+                    source tokens call_index 97 110 100 :token_match3 ?{
+                        22;
+                    }:{
+                        source tokens call_index 111 114 :token_match2 ?{
+                            23;
+                        }:{
+                            source tokens call_index 105 110 99 :token_match3 ?{
+                                29;
+                            }:{
+                                source tokens call_index 100 111 117 98 108 101 :token_match6 ?{
+                                    30;
+                                }:{
+                                    255;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:body_arithmetic_code<source:bytes tokens:array index:word> -> word {
+    source tokens index 43 :token_is_char ?{
+        3;
+    }:{
+        source tokens index 45 :token_is_char ?{
+            4;
+        }:{
+            source tokens index 42 :token_is_char ?{
+                5;
+            }:{
+                source tokens index 47 :token_is_char ?{
+                    6;
+                }:{
+                    source tokens index 37 :token_is_char ?{
+                        7;
+                    }:{
+                        255;
+                    };
+                };
+            };
+        };
+    };
+};
+
+:body_state_code<source:bytes tokens:array index:word> -> word {
+    source tokens index 126 :token_is_char ?{
+        8;
+    }:{
+        source tokens index 126 48 :token_match2
+        source tokens index 126 49 :token_match2 :or
+        source tokens index 126 50 :token_match2 :or
+        source tokens index 126 51 :token_match2 :or ?{
+            8;
+        }:{
+            255;
+        };
+    };
+};
+
+:body_compare_code<source:bytes tokens:array index:word> -> word {
+    source tokens index 33 61 :token_match2 ?{
+        16;
+    }:{
+        source tokens index 60 61 :token_match2 ?{
+            18;
+        }:{
+            source tokens index 62 61 :token_match2 ?{
+                20;
+            }:{
+                source tokens index 61 :token_is_char ?{
+                    15;
+                }:{
+                    source tokens index 60 :token_is_char ?{
+                        17;
+                    }:{
+                        source tokens index 62 :token_is_char ?{
+                            19;
+                        }:{
+                            255;
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:body_punctuation_code<source:bytes tokens:array index:word> -> word {
+    source tokens index 59 :token_is_char ?{
+        0;
+    }:{
+        [comparison::source tokens index :body_compare_code];
+        comparison 255 != ?{
+            comparison;
+        }:{
+            [state::source tokens index :body_state_code];
+            state 255 != ?{
+                state;
+            }:{
+                [arithmetic::source tokens index :body_arithmetic_code];
+                arithmetic 255 != ?{
+                    arithmetic;
+                }:{
+                    source tokens index 33 :token_is_char ?{
+                        9;
+                    }:{
+                        source tokens index 63 123 :token_match2 ?{
+                            24;
+                        }:{
+                            source tokens index 35 123 :token_match2 ?{
+                                25;
+                            }:{
+                                source tokens index 91 :token_is_char ?{
+                                    26;
+                                }:{
+                                    source tokens index 45 62 :token_match2 ?{
+                                        27;
+                                    }:{
+                                        source tokens index 64 123 :token_match2 ?{
+                                            28;
+                                        }:{
+                                            255;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:body_identifier_type<source:bytes tokens:array index:word header:array local_names:array local_types:array> -> word {
+    [result::0];
+    [found::false];
+    [matched::false];
+    [parameter_count::header 3 :array_get];
+    [parameter_bool_mask::header 8 :array_get];
+    [scan::6];
+    [parameter_index::0];
+
+    63 #{
+        found ?{
+            0 0 + :drop;
+        }:{
+            parameter_index parameter_count < ?{
+                tokens scan 2 :token_is_kind ?{
+                    source tokens index scan :token_equal ?{
+                        [bit::1 parameter_index <<];
+                        parameter_bool_mask bit & 0 != ?{
+                            2 -> result;
+                        }:{
+                            1 -> result;
+                        };
+                        true -> matched;
+                        true -> found;
+                    }:{
+                        0 0 + :drop;
+                    };
+                    parameter_index 1 + -> parameter_index;
+                    scan 1 + -> scan;
+                    source tokens scan 58 :token_is_char ?{
+                        scan 2 + -> scan;
+                    }:{
+                        0 0 + :drop;
+                    };
+                }:{
+                    true -> found;
+                };
+            }:{
+                true -> found;
+            };
+        };
+    };
+    matched ?{
+        0 0 + :drop;
+    }:{
+        [local_index::0];
+        16 #{
+            matched ?{
+                0 0 + :drop;
+            }:{
+                [local_name::local_names local_index :array_get];
+                local_name 255 != ?{
+                    source tokens index local_name :token_equal ?{
+                        local_types local_index :array_get -> result;
+                        true -> matched;
+                    }:{
+                        0 0 + :drop;
+                    };
+                }:{
+                    0 0 + :drop;
+                };
+            };
+            local_index 1 + -> local_index;
+        };
+    };
+    result;
+};
+
+
+:body_repeat_at<source:bytes tokens:array index:word end:word> -> bool {
+    [next::index 1 +];
+    next end < ?{
+        tokens index 1 :token_is_kind
+        source tokens next 35 123 :token_match2 :and;
+    }:{
+        false;
+    };
+
+};
+:body_snapshot_at<source:bytes tokens:array index:word end:word> -> bool {
+    [next::index 1 +];
+    next end < ?{
+        source tokens index 64 123 :token_match2;
+    }:{
+        false;
+    };
+};
+
+
+:body_operation_code<source:bytes tokens:array index:word> -> word {
+
+    [kind::tokens index :token_kind];
+    source tokens index 58 :token_is_char ?{
+        source tokens index :body_call_code;
+    }:{
+        kind 1 = ?{
+            1;
+        }:{
+            kind 2 = ?{
+                source tokens index 116 114 117 101 :token_match4 ?{
+                    13;
+                }:{
+                    source tokens index 102 97 108 115 101 :token_match5 ?{
+                        14;
+                    }:{
+                        2;
+                    };
+                };
+            }:{
+                source tokens index :body_punctuation_code;
+            };
+        };
+    };
+};
+
+:body_is_binary<code:word> -> bool {
+    code 3 = code 4 = :or
+    code 5 = :or code 6 = :or code 7 = :or;
+};
+
+:body_is_equality<code:word> -> bool {
+    code 15 = code 16 = :or;
+};
+
+:body_is_word_call<code:word> -> bool {
+    code 29 >= code 44 <= :and;
+};
+
+:body_call_argument_count<code:word> -> word {
+    code 43 >= code 44 <= :and ?{
+        0;
+    }:{
+        code 29 >= code 34 <= :and ?{
+            1;
+        }:{
+            code 35 >= code 42 <= :and ?{ 2; }:{ 255; };
+        };
+    };
+};
+
+:body_call_argument_type<code:word> -> word {
+    code 29 >= code 32 <= :and
+    code 35 >= code 38 <= :and :or ?{
+        1;
+    }:{
+        code 33 >= code 34 <= :and
+        code 39 >= code 42 <= :and :or ?{ 2; }:{ 255; };
+    };
+};
+
+:body_call_second_type<code:word> -> word {
+    [word_second::code 35 = code 36 = :or code 39 = code 40 = :or :or];
+    [bool_second::code 37 = code 38 = :or code 41 = code 42 = :or :or];
+    word_second ?{ 1; }:{ bool_second ?{ 2; }:{ 255; }; };
+};
+
+:body_call_return_type<code:word> -> word {
+    [word_return::code 29 = code 30 = :or code 31 = :or code 33 = :or
+        code 35 = :or code 37 = :or code 39 = :or code 41 = :or code 43 = :or];
+    [bool_return::code 32 = code 34 = :or code 36 = :or code 38 = :or code 40 = :or code 42 = :or code 44 = :or];
+    word_return ?{ 1; }:{ bool_return ?{ 2; }:{ 255; }; };
+};
+
+:body_call_return_code<base:word return_type:word> -> word {
+    base 255 = ?{
+        255;
+    }:{
+        return_type 1 = ?{ base; }:{
+            return_type 2 = ?{ base 1 +; }:{ 255; };
+        };
+    };
+};
+
+:body_call_signature_code<argument_count:word argument_mask:word return_type:word> -> word {
+    argument_count 0 = ?{
+        43 return_type :body_call_return_code;
+    }:{
+        argument_count 1 = ?{
+            [base::argument_mask 1 = ?{ 31; }:{ argument_mask 2 = ?{ 33; }:{ 255; }; }];
+            base return_type :body_call_return_code;
+        }:{
+            argument_count 2 = ?{
+                [base::argument_mask 5 = ?{ 35; }:{
+                    argument_mask 9 = ?{ 37; }:{
+                        argument_mask 6 = ?{ 39; }:{ argument_mask 10 = ?{ 41; }:{ 255; }; };
+                    };
+                }];
+                base return_type :body_call_return_code;
+            }:{
+                255;
+            };
+        };
+    };
+};
+
+:body_table_call_code<source:bytes tokens:array index:word table:array> -> word {
+    [result::255];
+    [table_size::table :array_len];
+    [table_valid::table_size 2 >= ?{ table 0 :array_get 1 = table 1 :array_get 0 > :and table 1 :array_get 3 <= :and; }:{ false; }];
+    [count::table_valid ?{ table 1 :array_get; }:{ 0; }];
+    [call_index::index 1 +];
+    [call_valid::table_valid call_index tokens :array_len < :and tokens call_index 2 :token_is_kind :and];
+    [slot::0];
+    [found::false];
+    3 #{
+        found ?{
+            0 0 + :drop;
+        }:{
+            slot count < ?{
+                [base::slot 37 * 2 +];
+                source tokens call_index table base :body_table_name_matches ?{
+                    [signature::table base 33 + :array_get table base 34 + :array_get table base 35 + :array_get :body_call_signature_code];
+                    [candidate::call_valid signature 255 != :and];
+                    candidate ?{
+                        signature -> result;
+                        true -> found;
+                    }:{
+                        0 0 + :drop;
+                    };
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+        };
+        slot 1 + -> slot;
+    };
+    result;
+};
+
+// Resolve a table-backed call to its unique function slot. The signature
+// code is checked together with the name so an unknown or mismatched call
+// cannot accidentally become slot zero.
+:body_table_call_slot<source:bytes tokens:array index:word table:array> -> word {
+    [result::255];
+    [table_size::table :array_len];
+    [table_valid::table_size 2 >= ?{
+        table 0 :array_get 1 = table 1 :array_get 0 > :and
+        table 1 :array_get 3 <= :and;
+    }:{ false; }];
+    [count::table_valid ?{ table 1 :array_get; }:{ 0; }];
+    [call_index::index 1 +];
+    [call_base_valid::table_valid call_index tokens :array_len < :and
+        tokens call_index 2 :token_is_kind :and];
+    [slot::0];
+    [found::false];
+    3 #{
+        found ?{
+            0 0 + :drop;
+        }:{
+            slot count < ?{
+                [base::slot 37 * 2 +];
+                call_base_valid ?{
+                    source tokens call_index table base :body_table_name_matches ?{
+                        [signature::table base 33 + :array_get
+                            table base 34 + :array_get
+                            table base 35 + :array_get
+                            :body_call_signature_code];
+                        signature 31 >= signature 44 <= :and ?{
+                            slot -> result;
+                            true -> found;
+                        }:{
+                            0 0 + :drop;
+                        };
+                    }:{
+                        0 0 + :drop;
+                    };
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+        };
+        slot 1 + -> slot;
+    };
+    result;
+};
+
+:body_table_call_effect<source:bytes tokens:array index:word table:array> -> word {
+    [result::0];
+    [base_code::source tokens index :body_call_code];
+    base_code 255 = ?{
+        [table_size::table :array_len];
+        [table_valid::table_size 2 >= ?{ table 0 :array_get 1 = table 1 :array_get 0 > :and table 1 :array_get 3 <= :and; }:{ false; }];
+        [count::table_valid ?{ table 1 :array_get; }:{ 0; }];
+        [call_index::index 1 +];
+        [call_valid::table_valid call_index tokens :array_len < :and tokens call_index 2 :token_is_kind :and];
+        [slot::0];
+        [found::false];
+        3 #{
+            found ?{
+                0 0 + :drop;
+            }:{
+                slot count < ?{
+                    [base::slot 37 * 2 +];
+                    call_valid ?{
+                        source tokens call_index table base :body_table_name_matches ?{
+                            [signature::table base 33 + :array_get table base 34 + :array_get table base 35 + :array_get :body_call_signature_code];
+                            signature 31 >= signature 44 <= :and ?{
+                                table base 36 + :array_get -> result;
+                                true -> found;
+                            }:{
+                                0 0 + :drop;
+                            };
+                        }:{
+                            0 0 + :drop;
+                        };
+                    }:{
+                        0 0 + :drop;
+                    };
+                }:{
+                    0 0 + :drop;
+                };
+            };
+            slot 1 + -> slot;
+        };
+    }:{
+        0 0 + :drop;
+    };
+    result;
+};
+
+:body_operation_code_with_table<source:bytes tokens:array index:word table:array> -> word {
+    [base::source tokens index :body_operation_code];
+    base 255 = source tokens index 58 :token_is_char :and ?{
+        source tokens index table :body_table_call_code;
+    }:{
+        base;
+    };
+};
+
+:body_is_ordered_compare<code:word> -> bool {
+    code 17 = code 18 = :or
+    code 19 = :or code 20 = :or;
+};
+
+:body_is_bool_binary<code:word> -> bool {
+    code 22 = code 23 = :or;
+};
+
+// Typed postfix stack transition. Type 1 is word and type 2 is bool. The
+// returned shape matches body_step so the existing bounded summary can retain
+// its effect/class accounting while rejecting mixed or underflowing programs.
+:body_type_step<code:word value_type:word types:array stack:word call_effect:word> -> array {
+    [step::6 :array_new];
+    [valid::true];
+    [next_stack::stack];
+    [effect::call_effect];
+    [class::0];
+    [may_trap::0];
+
+    code 0 = ?{
+        0 0 + :drop;
+    }:{
+        code 1 = code 2 = :or ?{
+            value_type 0 != ?{
+                types stack value_type :array_set;
+                stack 1 + -> next_stack;
+                1 -> class;
+            }:{
+                false -> valid;
+            };
+        }:{
+            code 13 = code 14 = :or ?{
+                types stack 2 :array_set;
+                stack 1 + -> next_stack;
+                1 -> class;
+            }:{
+                code :body_is_binary ?{
+                    stack 2 >= ?{
+                        [left_type::types stack 2 - :array_get];
+                        [right_type::types stack 1 - :array_get];
+                        left_type 1 = right_type 1 = :and ?{
+                            types stack 2 - 1 :array_set;
+                            stack 1 - -> next_stack;
+                            code 6 = code 7 = :or ?{
+                                4 -> effect;
+                                1 -> may_trap;
+                            }:{
+                                0 0 + :drop;
+                            };
+                            1 -> class;
+                        }:{
+                            false -> valid;
+                        };
+                    }:{
+                        false -> valid;
+                    };
+                }:{
+                    code 8 = ?{
+                        stack 2 >= ?{
+                            [left_type::types stack 2 - :array_get];
+                            [right_type::types stack 1 - :array_get];
+                            left_type 1 = right_type 1 = :and ?{
+                                types stack 2 - 1 :array_set;
+                                stack 1 - -> next_stack;
+                                1 -> effect;
+                                2 -> class;
+                            }:{
+                                false -> valid;
+                            };
+                        }:{
+                            false -> valid;
+                        };
+                    }:{
+                        code 9 = ?{
+                            stack 1 >= ?{
+                                [top_type::types stack 1 - :array_get];
+                                top_type 1 = ?{
+                                    stack 1 - -> next_stack;
+                                    2 -> effect;
+                                    3 -> class;
+                                }:{
+                                    false -> valid;
+                                };
+                            }:{
+                                false -> valid;
+                            };
+                        }:{
+                            code 10 = ?{
+                                stack 1 >= ?{
+                                    [top_type::types stack 1 - :array_get];
+                                    types stack top_type :array_set;
+                                    stack 1 + -> next_stack;
+                                    1 -> class;
+                                }:{
+                                    false -> valid;
+                                };
+                            }:{
+                                code 11 = ?{
+                                    stack 1 >= ?{
+                                        stack 1 - -> next_stack;
+                                    }:{
+                                        false -> valid;
+                                    };
+                                }:{
+                                    code 12 = ?{
+                                        stack 2 >= ?{
+                                            [left_type::types stack 2 - :array_get];
+                                            [right_type::types stack 1 - :array_get];
+                                            types stack 2 - right_type :array_set;
+                                            types stack 1 - left_type :array_set;
+                                        }:{
+                                            false -> valid;
+                                        };
+                                    }:{
+                                        code :body_is_word_call ?{
+                                            [argument_count::code :body_call_argument_count];
+                                            [return_type::code :body_call_return_type];
+                                            argument_count 0 = ?{
+                                                return_type 255 != ?{
+                                                    types stack return_type :array_set;
+                                                    stack 1 + -> next_stack;
+                                                    1 -> class;
+                                                }:{
+                                                    false -> valid;
+                                                };
+                                            }:{
+                                            argument_count 1 = ?{
+                                                stack 1 >= ?{
+                                                    [top_type::types stack 1 - :array_get];
+                                                    [argument_type::code :body_call_argument_type];
+                                                    argument_type 255 != top_type argument_type = :and
+                                                    return_type 255 != :and ?{
+                                                        types stack 1 - return_type :array_set;
+                                                        1 -> class;
+                                                    }:{
+                                                        false -> valid;
+                                                    };
+                                                }:{
+                                                    false -> valid;
+                                                };
+                                            }:{
+                                                argument_count 2 = ?{
+                                                    stack 2 >= ?{
+                                                        [first_type::types stack 2 - :array_get];
+                                                        [second_type::types stack 1 - :array_get];
+                                                        [first_expected::code :body_call_argument_type];
+                                                        [second_expected::code :body_call_second_type];
+                                                        [valid_call::first_expected 255 != first_type first_expected = :and
+                                                            second_expected 255 != second_type second_expected = :and
+                                                            return_type 255 != :and :and];
+                                                        valid_call ?{
+                                                            types stack 2 - return_type :array_set;
+                                                            stack 1 - -> next_stack;
+                                                            1 -> class;
+                                                        }:{
+                                                            false -> valid;
+                                                        };
+                                                    }:{
+                                                        false -> valid;
+                                                    };
+                                                }:{
+                                                    false -> valid;
+                                                };
+                                            };
+                                            };
+                                        }:{
+                                            code :body_is_equality ?{
+                                            stack 2 >= ?{
+                                                [left_type::types stack 2 - :array_get];
+                                                [right_type::types stack 1 - :array_get];
+                                                left_type right_type = ?{
+                                                    types stack 2 - 2 :array_set;
+                                                    stack 1 - -> next_stack;
+                                                    1 -> class;
+                                                }:{
+                                                    false -> valid;
+                                                };
+                                            }:{
+                                                false -> valid;
+                                            };
+                                        }:{
+                                            code :body_is_ordered_compare ?{
+                                                stack 2 >= ?{
+                                                    [left_type::types stack 2 - :array_get];
+                                                    [right_type::types stack 1 - :array_get];
+                                                    left_type 1 = right_type 1 = :and ?{
+                                                        types stack 2 - 2 :array_set;
+                                                        stack 1 - -> next_stack;
+                                                        1 -> class;
+                                                    }:{
+                                                        false -> valid;
+                                                    };
+                                                }:{
+                                                    false -> valid;
+                                                };
+                                            }:{
+                                                code 21 = ?{
+                                                    stack 1 >= ?{
+                                                        [top_type::types stack 1 - :array_get];
+                                                        top_type 2 = ?{
+                                                            types stack 1 - 2 :array_set;
+                                                            1 -> class;
+                                                        }:{
+                                                            false -> valid;
+                                                        };
+                                                    }:{
+                                                        false -> valid;
+                                                    };
+                                                }:{
+                                                    code :body_is_bool_binary ?{
+                                                        stack 2 >= ?{
+                                                            [left_type::types stack 2 - :array_get];
+                                                            [right_type::types stack 1 - :array_get];
+                                                            left_type 2 = right_type 2 = :and ?{
+                                                                types stack 2 - 2 :array_set;
+                                                                stack 1 - -> next_stack;
+                                                                1 -> class;
+                                                            }:{
+                                                                false -> valid;
+                                                            };
+                                                        }:{
+                                                            false -> valid;
+                                                        };
+                                                    }:{
+                                                        false -> valid;
+                                                    };
+                                                };
+                                            };
+                                        };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    step 0 valid_word :array_set;
+    step 1 next_stack :array_set;
+    step 2 effect :array_set;
+    step 3 class :array_set;
+    step 4 may_trap :array_set;
+    step;
+};
+
+:body_local_declaration_at<source:bytes tokens:array index:word end:word> -> bool {
+    [name_index::index 1 +];
+    [type_index::index 2 +];
+    [init_index::index 3 +];
+    [close_index::index 4 +];
+    [semi_index::index 5 +];
+    semi_index end < ?{
+        source tokens index 91 :token_is_char
+        tokens name_index 2 :token_is_kind :and
+        source tokens type_index 58 58 :token_match2 :and
+        tokens init_index 1 :token_is_kind :and
+        source tokens close_index 93 :token_is_char :and
+        source tokens semi_index 59 :token_is_char :and;
+    }:{
+        false;
+    };
+};
+
+:body_local_store_at<source:bytes tokens:array index:word end:word> -> bool {
+    [target_index::index 1 +];
+    [semi_index::index 2 +];
+    semi_index end < ?{
+        source tokens index 45 62 :token_match2
+        tokens target_index 2 :token_is_kind :and
+        source tokens semi_index 59 :token_is_char :and;
+    }:{
+        false;
+    };
+};
+
+:body_local_declaration_step<source:bytes tokens:array index:word end:word local_names:array local_types:array stack:word> -> array {
+    [step::10 :array_new];
+    [valid::source tokens index end :body_local_declaration_at];
+    [duplicate::false];
+    [free_slot::255];
+    [name_index::index 1 +];
+
+    valid ?{
+        [slot::0];
+        16 #{
+            [candidate::local_names slot :array_get];
+            candidate 255 != ?{
+                source tokens name_index candidate :token_equal ?{
+                    true -> duplicate;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                free_slot 255 = ?{
+                    slot -> free_slot;
+                }:{
+                    0 0 + :drop;
+                };
+            };
+            slot 1 + -> slot;
+        };
+        duplicate ?{
+            false -> valid;
+        }:{
+            free_slot 255 = ?{
+                false -> valid;
+            }:{
+                local_names free_slot name_index :array_set;
+                local_types free_slot 1 :array_set;
+            };
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    step 0 valid_word :array_set;
+    step 1 stack :array_set;
+    step 2 0 :array_set;
+    step 3 0 :array_set;
+    step 4 0 :array_set;
+    step 5 index 6 + :array_set;
+    step 6 stack :array_set;
+    step 7 0 :array_set;
+    step 8 0 :array_set;
+    step 9 0 :array_set;
+    step;
+};
+
+:body_local_name_protected<source:bytes tokens:array target:word protected_names:array> -> bool {
+    [result::false];
+    [slot::0];
+    16 #{
+        result ?{
+            0 0 + :drop;
+        }:{
+            [candidate::protected_names slot :array_get];
+            candidate 255 != ?{
+                source tokens target candidate :token_equal ?{
+                    true -> result;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+            slot 1 + -> slot;
+        };
+    };
+    result;
+};
+
+:body_local_store_step<source:bytes tokens:array index:word end:word local_names:array local_types:array types:array stack:word protected_names:array> -> array {
+    [step::10 :array_new];
+    [valid::source tokens index end :body_local_store_at];
+    [target_index::index 1 +];
+    [slot::255];
+    [scan::0];
+
+    valid ?{
+        16 #{
+            slot 255 = ?{
+                [candidate::local_names scan :array_get];
+                candidate 255 != ?{
+                    source tokens target_index candidate :token_equal ?{
+                        scan -> slot;
+                    }:{
+                        0 0 + :drop;
+                    };
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+            scan 1 + -> scan;
+        };
+        slot 255 = ?{
+            false -> valid;
+        }:{
+            [protected::source tokens target_index protected_names :body_local_name_protected];
+            protected ?{
+                false -> valid;
+            }:{
+                stack 1 >= ?{
+                types stack 1 - :array_get 1 = ?{
+                    stack 1 - -> stack;
+                    local_types slot 1 :array_set;
+                }:{
+                    false -> valid;
+                };
+            }:{
+                false -> valid;
+            };
+            };
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    step 0 valid_word :array_set;
+    step 1 stack :array_set;
+    step 2 0 :array_set;
+    step 3 0 :array_set;
+    step 4 0 :array_set;
+    step 5 index 3 + :array_set;
+    step 6 stack :array_set;
+    step 7 0 :array_set;
+    step 8 0 :array_set;
+    step 9 0 :array_set;
+    step;
+};
+
+:body_segment_summary_with_policy<source:bytes tokens:array start:word end:word header:array types:array stack:word local_names:array local_types:array call_table:array allow_locals:word protected_names:array> -> array {
+    [result::8 :array_new];
+    [valid::true];
+    [cursor::start];
+    [max_stack::stack];
+    [effect::0];
+    [op_count::0];
+    [first_bad::255];
+    [state_count::0];
+    [output_count::0];
+
+    63 #{
+        valid ?{
+            cursor end < ?{
+                [code::source tokens cursor call_table :body_operation_code_with_table];
+                [is_branch::code 24 =];
+                [is_repeat::source tokens cursor end :body_repeat_at];
+                [is_snapshot::source tokens cursor end :body_snapshot_at];
+                [is_local::code 26 = code 27 = :or];
+                [local_summary::is_local allow_locals 0 != :and];
+                [is_summary::is_branch is_repeat :or is_snapshot :or local_summary :or];
+                code 0 != ?{
+                    op_count 1 + -> op_count;
+                    [operand_type::code 2 = ?{ source tokens cursor header local_names local_types :body_identifier_type; }:{ 1; }];
+                    [step::1 :array_new];
+                    is_summary ?{
+                        step :array_free;
+                        is_branch ?{
+                            source tokens cursor header types stack local_names local_types call_table allow_locals protected_names :body_branch_summary -> step;
+                        }:{
+                            is_repeat ?{
+                                source tokens cursor end header types stack local_names local_types call_table allow_locals protected_names :body_repeat_summary -> step;
+                            }:{
+                                is_snapshot ?{
+                                    source tokens cursor end header types stack local_names local_types call_table allow_locals protected_names :body_snapshot_summary -> step;
+                                }:{
+                                    code 26 = ?{
+                                        source tokens cursor end local_names local_types stack :body_local_declaration_step -> step;
+                                    }:{
+                                        source tokens cursor end local_names local_types types stack protected_names :body_local_store_step -> step;
+                                    };
+                                };
+                            };
+                        };
+                    }:{
+                        [call_effect::source tokens cursor call_table :body_table_call_effect];
+                        [normal_step::code operand_type types stack call_effect :body_type_step];
+                        step :array_free;
+                        normal_step -> step;
+                    };
+                    step 0 :array_get 1 = ?{
+                        step 1 :array_get -> stack;
+                        is_summary ?{
+                            step 6 :array_get max_stack > ?{
+                                step 6 :array_get -> max_stack;
+                            }:{
+                                0 0 + :drop;
+                            };
+                            op_count step 7 :array_get + -> op_count;
+                            step 2 :array_get effect | -> effect;
+                            state_count step 8 :array_get + -> state_count;
+                            output_count step 9 :array_get + -> output_count;
+                        }:{
+                            stack max_stack > ?{
+                                stack -> max_stack;
+                            }:{
+                                0 0 + :drop;
+                            };
+                            step 2 :array_get effect | -> effect;
+                            step 3 :array_get 2 = ?{
+                                state_count 1 + -> state_count;
+                            }:{
+                                step 3 :array_get 3 = ?{
+                                    output_count 1 + -> output_count;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                            };
+                        };
+                    }:{
+                        false -> valid;
+                        first_bad 255 = ?{
+                            cursor -> first_bad;
+                        }:{
+                            0 0 + :drop;
+                        };
+                    };
+                    is_summary ?{
+                        step 0 :array_get 1 = ?{
+                            step 5 :array_get -> cursor;
+                        }:{
+                            0 0 + :drop;
+                        };
+                    }:{
+                        code 10 >= code 12 <= :and
+                        code 21 >= code 23 <= :and :or
+                        code 29 >= code 44 <= :and :or ?{
+                            cursor 2 + -> cursor;
+                        }:{
+                            cursor 1 + -> cursor;
+                        };
+                    };
+                    step :array_free;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    result 0 valid_word :array_set;
+    result 1 stack :array_set;
+    result 2 max_stack :array_set;
+    result 3 effect :array_set;
+    result 4 op_count :array_set;
+    result 5 first_bad :array_set;
+    result 6 state_count :array_set;
+    result 7 output_count :array_set;
+    result;
+};
+:body_segment_summary<source:bytes tokens:array start:word end:word header:array types:array stack:word local_names:array local_types:array call_table:array protected_names:array> -> array {
+    source tokens start end header types stack local_names local_types call_table 0 protected_names :body_segment_summary_with_policy;
+};
+
+
+// Recursive typed snapshot summary. The body shares the current typed value
+// stack while state operations are accounted as one captured-context region;
+// Nested snapshots share captured-context accounting; snapshot-local declarations
+// are isolated while stores to pre-existing locals are rejected by the protected set.
+:body_snapshot_summary<source:bytes tokens:array index:word end:word header:array types:array stack:word local_names:array local_types:array call_table:array allow_locals:word protected_names:array> -> array {
+    [result::10 :array_new];
+    [valid::source tokens index end :body_snapshot_at];
+    [body_start::index 1 +];
+    [body_close::valid ?{ source tokens body_start end :body_block_close; }:{ 255; }];
+    [body_done::body_close 255 !=];
+    [next_stack::stack];
+    [next_cursor::index];
+    [effect::0];
+    [max_stack::stack];
+    [op_count::0];
+    [first_bad::255];
+    [state_count::0];
+    [output_count::0];
+    [inner_local_names::16 :array_new];
+    [inner_local_types::16 :array_new];
+    [local_copy_index::0];
+    16 #{
+        inner_local_names local_copy_index local_names local_copy_index :array_get :array_set;
+        inner_local_types local_copy_index local_types local_copy_index :array_get :array_set;
+        local_copy_index 1 + -> local_copy_index;
+    };
+    [protected_for_body::16 :array_new];
+    [protected_copy_index::0];
+    16 #{
+        allow_locals 3 = ?{
+            protected_for_body protected_copy_index protected_names protected_copy_index :array_get :array_set;
+        }:{
+            protected_for_body protected_copy_index local_names protected_copy_index :array_get :array_set;
+        };
+        protected_copy_index 1 + -> protected_copy_index;
+    };
+
+    body_done ?{
+        0 0 + :drop;
+    }:{
+        false -> valid;
+        index -> first_bad;
+    };
+
+    valid body_done :and ?{
+        [body_summary::source tokens body_start body_close header types stack inner_local_names inner_local_types call_table 3 protected_for_body :body_segment_summary_with_policy];
+        body_summary 0 :array_get 1 = ?{
+            body_summary 1 :array_get -> next_stack;
+            body_summary 2 :array_get -> max_stack;
+            body_summary 3 :array_get -> effect;
+            [boundary_effect::1 2 | 8 |];
+            effect boundary_effect | -> effect;
+            body_summary 4 :array_get -> op_count;
+            body_summary 5 :array_get -> first_bad;
+            body_summary 6 :array_get -> state_count;
+            body_summary 7 :array_get -> output_count;
+            body_close 1 + -> next_cursor;
+        }:{
+            false -> valid;
+            body_summary 5 :array_get -> first_bad;
+            first_bad 255 = ?{
+                index -> first_bad;
+            }:{
+                0 0 + :drop;
+            };
+        };
+        body_summary :array_free;
+    }:{
+        0 0 + :drop;
+    };
+
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    result 0 valid_word :array_set;
+    result 1 next_stack :array_set;
+    result 2 effect :array_set;
+    result 3 0 :array_set;
+    result 4 0 :array_set;
+    result 5 next_cursor :array_set;
+    result 6 max_stack :array_set;
+    result 7 op_count :array_set;
+    result 8 state_count :array_set;
+    result 9 output_count :array_set;
+    inner_local_names :array_free;
+    inner_local_types :array_free;
+    protected_for_body :array_free;
+    result;
+};
+
+// Recursive typed repeat summary. A decimal literal followed by `#{` is a
+// fixed-count loop. The body must preserve stack depth and types so every
+// iteration has the same input contract; nested repeats and snapshots use the
+// same summary, while repeat-local declarations are isolated and stores to
+// enclosing locals remain type-checked.
+:body_repeat_summary<source:bytes tokens:array index:word end:word header:array types:array stack:word local_names:array local_types:array call_table:array allow_locals:word protected_names:array> -> array {
+    [result::10 :array_new];
+    [valid::source tokens index end :body_repeat_at];
+    [body_start::index 2 +];
+    [body_close::valid ?{ source tokens body_start end :body_block_close; }:{ 255; }];
+    [body_done::body_close 255 !=];
+    [next_stack::stack];
+    [next_cursor::index];
+    [effect::0];
+    [max_stack::stack];
+    [op_count::0];
+    [first_bad::255];
+    [state_count::0];
+    [output_count::0];
+    [initial_types::64 :array_new];
+    [body_types::64 :array_new];
+    [body_local_names::16 :array_new];
+    [body_local_types::16 :array_new];
+    [local_copy_index::0];
+    16 #{
+        body_local_names local_copy_index local_names local_copy_index :array_get :array_set;
+        body_local_types local_copy_index local_types local_copy_index :array_get :array_set;
+        local_copy_index 1 + -> local_copy_index;
+    };
+    [repeat_mode::allow_locals 3 = ?{ 3; }:{ 2; }];
+
+    [copy_index::0];
+    63 #{
+        copy_index stack < ?{
+            [copy_value::types copy_index :array_get];
+            initial_types copy_index copy_value :array_set;
+            body_types copy_index copy_value :array_set;
+            copy_index 1 + -> copy_index;
+        }:{
+            0 0 + :drop;
+        };
+    };
+
+    body_done ?{
+        0 0 + :drop;
+    }:{
+        false -> valid;
+        index -> first_bad;
+    };
+
+    valid body_done :and ?{
+        [body_summary::source tokens body_start body_close header body_types stack body_local_names body_local_types call_table repeat_mode protected_names :body_segment_summary_with_policy];
+        [summary_valid::body_summary 0 :array_get 1 =];
+        [summary_stack::body_summary 1 :array_get];
+        summary_valid summary_stack stack = :and ?{
+            [types_match::true];
+            [type_index::0];
+            63 #{
+                types_match ?{
+                    type_index stack < ?{
+                        [initial_type::initial_types type_index :array_get];
+                        [body_type::body_types type_index :array_get];
+                        initial_type body_type = ?{
+                            0 0 + :drop;
+                        }:{
+                            false -> types_match;
+                        };
+                        type_index 1 + -> type_index;
+                    }:{
+                        0 0 + :drop;
+                    };
+                }:{
+                    0 0 + :drop;
+                };
+            };
+            types_match ?{
+                [copy_back_index::0];
+                63 #{
+                    copy_back_index stack < ?{
+                        [copy_back_value::body_types copy_back_index :array_get];
+                        types copy_back_index copy_back_value :array_set;
+                        copy_back_index 1 + -> copy_back_index;
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+                body_summary 2 :array_get -> max_stack;
+                body_summary 3 :array_get -> effect;
+                body_summary 4 :array_get -> op_count;
+                body_summary 6 :array_get -> state_count;
+                body_summary 7 :array_get -> output_count;
+                body_close 1 + -> next_cursor;
+            }:{
+                false -> valid;
+                index -> first_bad;
+            };
+        }:{
+            false -> valid;
+            body_summary 5 :array_get -> first_bad;
+            first_bad 255 = ?{
+                index -> first_bad;
+            }:{
+                0 0 + :drop;
+            };
+        };
+        body_summary :array_free;
+    }:{
+        0 0 + :drop;
+    };
+
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    result 0 valid_word :array_set;
+    result 1 next_stack :array_set;
+    result 2 effect :array_set;
+    result 3 0 :array_set;
+    result 4 0 :array_set;
+    result 5 body_close 1 + :array_set;
+    result 6 max_stack :array_set;
+    result 7 op_count :array_set;
+    result 8 state_count :array_set;
+    result 9 output_count :array_set;
+    initial_types :array_free;
+    body_types :array_free;
+    body_local_names :array_free;
+    body_local_types :array_free;
+    result;
+};
+
+// Find the matching closing brace for a typed block, including nested branch, repeat, and snapshot blocks.
+:body_block_close<source:bytes tokens:array start:word end:word> -> word {
+    [cursor::start];
+    [depth::1];
+    [result::255];
+    63 #{
+        result 255 = ?{
+            cursor end < ?{
+                [opens::source tokens cursor 123 :token_is_char
+                    source tokens cursor 63 123 :token_match2 :or
+                    source tokens cursor 35 123 :token_match2 :or
+                    source tokens cursor 64 123 :token_match2 :or];
+                opens ?{
+                    depth 1 + -> depth;
+                    cursor 1 + -> cursor;
+                }:{
+                    source tokens cursor 125 :token_is_char ?{
+                        depth 1 = ?{
+                            cursor -> result;
+                        }:{
+                            depth 1 - -> depth;
+                            cursor 1 + -> cursor;
+                        };
+                    }:{
+                        cursor 1 + -> cursor;
+                    };
+                };
+            }:{
+                0 -> depth;
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+    result;
+};
+
+// Typed branch summary. The condition is the value immediately
+// below the ? token; both arms start from the remaining stack and must join
+// with identical depth and value types. Nested branches use the same recursive
+// summary and balanced block scanner; branch arms clone lexical locals without
+// leaking arm-only declarations into the enclosing scope.
+:body_branch_summary<source:bytes tokens:array index:word header:array types:array stack:word local_names:array local_types:array call_table:array allow_locals:word protected_names:array> -> array {
+    [result::10 :array_new];
+    [valid::true];
+    [condition_type::0];
+    [base_stack::0];
+    [count::tokens 1 :array_get];
+    [question_next::index 1 +];
+    [then_start::index 1 +];
+    [then_close::valid ?{ source tokens then_start count :body_block_close; }:{ 255; }];
+    [then_done::then_close 255 !=];
+    [else_marker::0];
+    [else_open::0];
+    [else_start::0];
+    [else_close::255];
+    [else_done::false];
+    [then_types::64 :array_new];
+    [else_types::64 :array_new];
+    [then_local_names::16 :array_new];
+    [then_local_types::16 :array_new];
+    [else_local_names::16 :array_new];
+    [else_local_types::16 :array_new];
+    [local_copy_index::0];
+    16 #{
+        then_local_names local_copy_index local_names local_copy_index :array_get :array_set;
+        then_local_types local_copy_index local_types local_copy_index :array_get :array_set;
+        else_local_names local_copy_index local_names local_copy_index :array_get :array_set;
+        else_local_types local_copy_index local_types local_copy_index :array_get :array_set;
+        local_copy_index 1 + -> local_copy_index;
+    };
+    [next_stack::0];
+    [effect::0];
+    [max_stack::stack];
+    [op_count::0];
+    [first_bad::255];
+    [state_count::0];
+    [output_count::0];
+    [next_cursor::index];
+
+    stack 1 >= ?{
+        types stack 1 - :array_get -> condition_type;
+        condition_type 2 = ?{
+            stack 1 - -> base_stack;
+        }:{
+            false -> valid;
+            index -> first_bad;
+        };
+    }:{
+        false -> valid;
+        index -> first_bad;
+    };
+
+    valid then_done :and ?{
+        then_close 1 + -> else_marker;
+        source tokens else_marker 58 :token_is_char ?{
+            else_marker 1 + -> else_open;
+            source tokens else_open 123 :token_is_char ?{
+                else_open 1 + -> else_start;
+            }:{
+                false -> valid;
+                index -> first_bad;
+            };
+        }:{
+            false -> valid;
+            index -> first_bad;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    valid then_done :and ?{
+        source tokens else_start count :body_block_close -> else_close;
+        else_close 255 != ?{
+            true -> else_done;
+        }:{
+            false -> valid;
+            index -> first_bad;
+        };
+    }:{
+        0 0 + :drop;
+    };
+
+    valid then_done :and else_done :and ?{
+        [copy_index::0];
+        63 #{
+            copy_index base_stack < ?{
+                [copy_value::types copy_index :array_get];
+                then_types copy_index copy_value :array_set;
+                else_types copy_index copy_value :array_set;
+                copy_index 1 + -> copy_index;
+            }:{
+                0 0 + :drop;
+            };
+        };
+        [then_summary::source tokens then_start then_close header then_types base_stack then_local_names then_local_types call_table allow_locals protected_names :body_segment_summary_with_policy];
+        [else_summary::source tokens else_start else_close header else_types base_stack else_local_names else_local_types call_table allow_locals protected_names :body_segment_summary_with_policy];
+        [arms_valid::then_summary 0 :array_get 1 = else_summary 0 :array_get 1 = :and];
+        arms_valid ?{
+            [then_stack::then_summary 1 :array_get];
+            [else_stack::else_summary 1 :array_get];
+            then_stack else_stack = ?{
+                [join_valid::true];
+                [join_index::0];
+                63 #{
+                    join_valid ?{
+                        join_index then_stack < ?{
+                            [then_type::then_types join_index :array_get];
+                            [else_type::else_types join_index :array_get];
+                            then_type else_type = ?{
+                                0 0 + :drop;
+                            }:{
+                                false -> join_valid;
+                            };
+                            join_index 1 + -> join_index;
+                        }:{
+                            0 0 + :drop;
+                        };
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+                join_valid ?{
+                    [join_copy_index::0];
+                    63 #{
+                        join_copy_index then_stack < ?{
+                            [join_copy_value::then_types join_copy_index :array_get];
+                            types join_copy_index join_copy_value :array_set;
+                            join_copy_index 1 + -> join_copy_index;
+                        }:{
+                            0 0 + :drop;
+                        };
+                    };
+                    then_stack -> next_stack;
+                    [then_max::then_summary 2 :array_get];
+                    then_max max_stack > ?{
+                        then_max -> max_stack;
+                    }:{
+                        0 0 + :drop;
+                    };
+                    [else_max::else_summary 2 :array_get];
+                    else_max max_stack > ?{
+                        else_max -> max_stack;
+                    }:{
+                        0 0 + :drop;
+                    };
+                    [then_effect::then_summary 3 :array_get];
+                    [else_effect::else_summary 3 :array_get];
+                    then_effect else_effect | -> effect;
+                    then_summary 4 :array_get else_summary 4 :array_get + -> op_count;
+                    [then_bad::then_summary 5 :array_get];
+                    then_bad 255 != ?{
+                        then_bad -> first_bad;
+                    }:{
+                        else_summary 5 :array_get -> first_bad;
+                    };
+                    then_summary 6 :array_get else_summary 6 :array_get + -> state_count;
+                    then_summary 7 :array_get else_summary 7 :array_get + -> output_count;
+                    else_close 1 + -> next_cursor;
+                }:{
+                    false -> valid;
+                    index -> first_bad;
+                };
+            }:{
+                false -> valid;
+                [then_bad::then_summary 5 :array_get];
+                then_bad 255 != ?{
+                    then_bad -> first_bad;
+                }:{
+                    else_summary 5 :array_get -> first_bad;
+                };
+            };
+        }:{
+            false -> valid;
+        };
+        then_summary :array_free;
+        else_summary :array_free;
+    }:{
+        0 0 + :drop;
+    };
+
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    result 0 valid_word :array_set;
+    result 1 next_stack :array_set;
+    result 2 effect :array_set;
+    result 3 0 :array_set;
+    result 4 0 :array_set;
+    result 5 next_cursor :array_set;
+    result 6 max_stack :array_set;
+    result 7 op_count :array_set;
+    result 8 state_count :array_set;
+    result 9 output_count :array_set;
+    then_types :array_free;
+    else_types :array_free;
+    then_local_names :array_free;
+    then_local_types :array_free;
+    else_local_names :array_free;
+    else_local_types :array_free;
+    result;
+};
+
+:body_step<code:word stack:word> -> array {
+    [step::6 :array_new];
+    [valid::true];
+    [next_stack::stack];
+    [effect::0];
+    [class::0];
+    [may_trap::0];
+
+    code 0 = ?{
+        0 0 + :drop;
+    }:{
+        code 1 = code 2 = :or ?{
+            stack 1 + -> next_stack;
+            1 -> class;
+        }:{
+            code :body_is_binary ?{
+                stack 2 >= ?{
+                    stack 1 - -> next_stack;
+                    code 6 = code 7 = :or ?{
+                        4 -> effect;
+                        1 -> may_trap;
+                    }:{
+                        0 0 + :drop;
+                    };
+                }:{
+                    false -> valid;
+                };
+            }:{
+                code 10 = ?{
+                    stack 1 >= ?{
+                        stack 1 + -> next_stack;
+                        1 -> class;
+                    }:{
+                        false -> valid;
+                    };
+                }:{
+                    code 11 = ?{
+                        stack 1 >= ?{
+                            stack 1 - -> next_stack;
+                        }:{
+                            false -> valid;
+                        };
+                    }:{
+                        code 12 = ?{
+                            stack 2 >= ?{
+                                0 0 + :drop;
+                            }:{
+                                false -> valid;
+                            };
+                        }:{
+                            code 8 = ?{
+                                stack 2 >= ?{
+                                    stack 1 - -> next_stack;
+                                    1 -> effect;
+                                    2 -> class;
+                                }:{
+                                    false -> valid;
+                                };
+                            }:{
+                                code 9 = ?{
+                                    stack 1 >= ?{
+                                        stack 1 - -> next_stack;
+                                        2 -> effect;
+                                        3 -> class;
+                                    }:{
+                                        false -> valid;
+                                    };
+                                }:{
+                                    false -> valid;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    step 0 valid_word :array_set;
+    step 1 next_stack :array_set;
+    step 2 effect :array_set;
+    step 3 class :array_set;
+    step 4 may_trap :array_set;
+    step;
+};
+
+:parse_function_body_summary_with_table<source:bytes header:array call_table:array> -> array {
+    [result::11 :array_new];
+    [tokens::source :lex_token_stream];
+    [header_valid::header 0 :array_get 1 =];
+    [stream_valid::tokens 0 :array_get 1 =];
+    [valid::header_valid stream_valid :and];
+    [body_open::header 5 :array_get];
+    [body_close::header 6 :array_get];
+    [cursor::0];
+    [stack::0];
+    [types::64 :array_new];
+    [local_names::16 :array_new];
+    [local_types::16 :array_new];
+    [protected_names::16 :array_new];
+    [local_init_index::0];
+    16 #{
+        local_names local_init_index 255 :array_set;
+        local_types local_init_index 0 :array_set;
+        protected_names local_init_index 255 :array_set;
+        local_init_index 1 + -> local_init_index;
+    };
+    [max_stack::0];
+    [effect::0];
+    [op_count::0];
+    [first_bad::255];
+    [state_count::0];
+    [output_count::0];
+    [final_type::0];
+
+    header_valid ?{
+        body_open 1 + -> cursor;
+    }:{
+        0 0 + :drop;
+    };
+
+    63 #{
+        valid ?{
+            cursor body_close < ?{
+                [code::source tokens cursor call_table :body_operation_code_with_table];
+                [is_branch::code 24 =];
+                [is_repeat::source tokens cursor body_close :body_repeat_at];
+                [is_control::is_branch is_repeat :or];
+                [is_local::code 26 = code 27 = :or];
+                [is_snapshot::source tokens cursor body_close :body_snapshot_at];
+                [is_summary::is_control is_local :or is_snapshot :or];
+                [step::1 :array_new];
+                code 0 != ?{
+                    op_count 1 + -> op_count;
+                    [operand_type::code 2 = ?{ source tokens cursor header local_names local_types :body_identifier_type; }:{ 1; }];
+                    is_summary ?{
+                        step :array_free;
+                        is_branch ?{
+                            source tokens cursor header types stack local_names local_types call_table 1 protected_names :body_branch_summary -> step;
+                        }:{
+                            is_repeat ?{
+                                source tokens cursor body_close header types stack local_names local_types call_table 1 protected_names :body_repeat_summary -> step;
+                            }:{
+                                is_snapshot ?{
+                                    source tokens cursor body_close header types stack local_names local_types call_table 1 protected_names :body_snapshot_summary -> step;
+                                }:{
+                                    code 26 = ?{
+                                        source tokens cursor body_close local_names local_types stack :body_local_declaration_step -> step;
+                                    }:{
+                                        source tokens cursor body_close local_names local_types types stack protected_names :body_local_store_step -> step;
+                                    };
+                                };
+                            };
+                        };
+                    }:{
+                        [call_effect::source tokens cursor call_table :body_table_call_effect];
+                        [normal_step::code operand_type types stack call_effect :body_type_step];
+                        step :array_free;
+                        normal_step -> step;
+                    };
+                    step 0 :array_get 1 = ?{
+                        step 1 :array_get -> stack;
+                        is_summary ?{
+                            step 6 :array_get max_stack > ?{
+                                step 6 :array_get -> max_stack;
+                            }:{
+                                0 0 + :drop;
+                            };
+                            op_count step 7 :array_get + -> op_count;
+                        }:{
+                            stack max_stack > ?{
+                                stack -> max_stack;
+                            }:{
+                                0 0 + :drop;
+                            };
+                        };
+                        step 2 :array_get effect | -> effect;
+                        is_summary ?{
+                            state_count step 8 :array_get + -> state_count;
+                            output_count step 9 :array_get + -> output_count;
+                        }:{
+                            step 3 :array_get 2 = ?{
+                                state_count 1 + -> state_count;
+                            }:{
+                                step 3 :array_get 3 = ?{
+                                    output_count 1 + -> output_count;
+                                }:{
+                                    0 0 + :drop;
+                                };
+                            };
+                        };
+                    }:{
+                        false -> valid;
+                        first_bad 255 = ?{
+                            cursor -> first_bad;
+                        }:{
+                            0 0 + :drop;
+                        };
+                    };
+                }:{
+                    0 0 + :drop;
+                };
+                is_summary ?{
+                    step 0 :array_get 1 = ?{
+                        step 5 :array_get -> cursor;
+                    }:{
+                        0 0 + :drop;
+                    };
+                    step :array_free;
+                }:{
+                    code 10 >= code 12 <= :and
+                    code 21 >= code 23 <= :and :or
+                        code 29 >= code 44 <= :and :or ?{
+                        cursor 2 + -> cursor;
+                    }:{
+                        cursor 1 + -> cursor;
+                    };
+                    step :array_free;
+                };
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+
+    stack 1 >= ?{
+        types stack 1 - :array_get -> final_type;
+    }:{
+        0 0 + :drop;
+    };
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    result 0 valid_word :array_set;
+    result 1 max_stack :array_set;
+    result 2 stack :array_set;
+    result 3 effect :array_set;
+    result 4 op_count :array_set;
+    result 5 first_bad :array_set;
+    result 6 state_count :array_set;
+    result 7 output_count :array_set;
+    result 8 body_open :array_set;
+    result 9 body_close :array_set;
+    result 10 final_type :array_set;
+    types :array_free;
+    local_names :array_free;
+    local_types :array_free;
+    tokens :array_free;
+    result;
+};
+
+
+:parse_function_body_summary<source:bytes header:array> -> array {
+    [call_table::0 :array_new];
+    [result::source header call_table :parse_function_body_summary_with_table];
+    call_table :array_free;
+    result;
+};
+
+// Combine the generic header and bounded body summary into one function
+// contract descriptor. The result is [valid, name span, signature, body span,
+// stack/effect summary, dynamic flag]. Return code 1/2 requires one final
+// value, return code 3 requires an empty stack; omitted return syntax remains
+// intentionally open.
+:parse_function_definition_with_table<source:bytes call_table:array> -> array {
+    [header::source :parse_function_header];
+    [summary::source header call_table :parse_function_body_summary_with_table];
+    [header_valid::header 0 :array_get 1 =];
+    [summary_valid::summary 0 :array_get 1 =];
+    [return_code::header 4 :array_get];
+    [final_stack::summary 2 :array_get];
+    [final_type::summary 10 :array_get];
+    [contract::return_code 3 = ?{
+        final_stack 0 =;
+    }:{
+        return_code 1 = ?{
+            final_stack 1 = final_type 1 = :and;
+        }:{
+            return_code 2 = ?{
+                final_stack 1 = final_type 2 = :and;
+            }:{
+                true;
+            };
+        };
+    }];
+    [valid::header_valid summary_valid :and contract :and];
+    [result::16 :array_new];
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    [name_start::header 1 :array_get];
+    [name_length::header 2 :array_get];
+    [parameter_count::header 3 :array_get];
+    [body_open::header 5 :array_get];
+    [body_close::header 6 :array_get];
+    [next_token::header 7 :array_get];
+    [max_stack::summary 1 :array_get];
+    [effect::summary 3 :array_get];
+    [op_count::summary 4 :array_get];
+    [first_bad::summary 5 :array_get];
+    [state_count::summary 6 :array_get];
+    [output_count::summary 7 :array_get];
+    [dynamic_flag::header 9 :array_get];
+
+    result 0 valid_word :array_set;
+    result 1 name_start :array_set;
+    result 2 name_length :array_set;
+    result 3 parameter_count :array_set;
+    result 4 return_code :array_set;
+    result 5 body_open :array_set;
+    result 6 body_close :array_set;
+    result 7 next_token :array_set;
+    result 8 max_stack :array_set;
+    result 9 final_stack :array_set;
+    result 10 effect :array_set;
+    result 11 op_count :array_set;
+    result 12 first_bad :array_set;
+    result 13 state_count :array_set;
+    result 14 output_count :array_set;
+    result 15 dynamic_flag :array_set;
+    summary :array_free;
+    header :array_free;
+    result;
+};
+
+:parse_function_definition<source:bytes> -> array {
+    [call_table::0 :array_new];
+    [result::source call_table :parse_function_definition_with_table];
+    call_table :array_free;
+    result;
+};

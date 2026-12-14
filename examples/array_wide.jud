@@ -1,0 +1,44 @@
+%u8;
+// array_u16은 요소마다 2 byte를 little-endian으로 저장한다.
+[raw16::2 :bytes_new];
+raw16 0 0x34 :bytes_set;
+raw16 1 0x12 :bytes_set;
+[wide16::raw16 :u16_from_bytes];
+[values16::2 :array_u16_new];
+values16 0 wide16 :array_u16_set;
+values16 :array_u16_len !;
+[back16::values16 0 :array_u16_get :u16_to_bytes];
+back16 0 :bytes_get !;
+back16 1 :bytes_get !;
+back16 :bytes_free;
+raw16 :bytes_free;
+values16 :array_u16_free;
+
+// u32/u64 배열도 같은 typed handle·수명 규칙을 사용한다.
+[values32::2 :array_u32_new];
+[wide32::42 :u32_from_word];
+values32 1 wide32 :array_u32_set;
+values32 :array_u32_len !;
+[back32::values32 1 :array_u32_get :u32_to_bytes];
+back32 0 :bytes_get !;
+back32 1 :bytes_get !;
+back32 2 :bytes_get !;
+back32 3 :bytes_get !;
+back32 :bytes_free;
+values32 :array_u32_free;
+
+[values64::2 :array_u64_new];
+[wide64::44 :u64_from_word];
+values64 1 wide64 :array_u64_set;
+values64 :array_u64_len !;
+[back64::values64 1 :array_u64_get :u64_to_bytes];
+back64 0 :bytes_get !;
+back64 1 :bytes_get !;
+back64 2 :bytes_get !;
+back64 3 :bytes_get !;
+back64 4 :bytes_get !;
+back64 5 :bytes_get !;
+back64 6 :bytes_get !;
+back64 7 :bytes_get !;
+back64 :bytes_free;
+values64 :array_u64_free;

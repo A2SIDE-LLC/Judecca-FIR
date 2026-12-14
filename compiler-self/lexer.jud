@@ -1,0 +1,746 @@
+%u8;
+
+// Stage 0.1 self-hosting kernel: ASCII source-byte classification.
+// Token kind: 0=other, 1=decimal digit, 2=identifier-start, 3=whitespace.
+
+:is_digit<x:word> -> bool {
+    x 48 >= x 57 <= :and;
+};
+
+:is_ident_start<x:word> -> bool {
+    x 65 >= x 90 <= :and
+    x 97 >= x 122 <= :and :or
+    x 95 = :or;
+};
+
+:is_ident_cont<x:word> -> bool {
+    x :is_ident_start ?{
+        true;
+    }:{
+        x 48 >= x 57 <= :and;
+    };
+};
+
+:classify<x:word> -> word {
+    x :is_digit ?{
+        1;
+    }:{
+        x :is_ident_start ?{
+            2;
+        }:{
+            x 32 = x 9 = :or x 10 = :or ?{
+                3;
+            }:{
+                0;
+            };
+        };
+    };
+};
+
+// Count decimal source bytes without copying or hiding the input handle.
+:count_digits<source:bytes> -> word {
+    [index::0];
+    [count::0];
+    [length::source :bytes_len];
+    // 0.1 repeat counts are fixed literals; the stage scans a bounded 255-byte window.
+    255 #{
+        index length < ?{
+            source index :bytes_get :is_digit ?{
+                count 1 + -> count;
+            }:{
+                count 0 + -> count;
+            };
+        }:{
+            count 0 + -> count;
+        };
+        index 1 + -> index;
+    };
+    count;
+};
+
+
+// Per-byte token classes for the next self-hosting parser slice.
+// 0=whitespace, 1=digit, 2=identifier, 3=:, 4=;, 5=open delimiter,
+// 6=close delimiter, 7=operator/other punctuation, 8=line comment.
+:lex_token_kinds<source:bytes> -> array {
+    [index::0];
+    [length::source :bytes_len];
+    [tokens::length :array_new];
+    [in_comment::false];
+    255 #{
+        index length < ?{
+            [byte::source index :bytes_get];
+            [next::index 1 +];
+            [kind::0];
+            in_comment ?{
+                8 -> kind;
+                byte 10 = ?{
+                    false -> in_comment;
+                }:{
+                    true -> in_comment;
+                };
+            }:{
+                byte 32 = ?{
+                    0 -> kind;
+                }:{
+                    byte 9 = ?{
+                        0 -> kind;
+                    }:{
+                        byte 10 = ?{
+                            0 -> kind;
+                        }:{
+                            byte 13 = ?{
+                                0 -> kind;
+                            }:{
+                                byte :is_ident_cont ?{
+                                    byte :is_ident_start ?{
+                                        2 -> kind;
+                                    }:{
+                                        1 -> kind;
+                                    };
+                                }:{
+                                    byte 58 = ?{
+                                        3 -> kind;
+                                    }:{
+                                        byte 59 = ?{
+                                            4 -> kind;
+                                        }:{
+                                            byte 123 = byte 91 = :or byte 40 = :or ?{
+                                                5 -> kind;
+                                            }:{
+                                                byte 125 = byte 93 = :or byte 41 = :or ?{
+                                                    6 -> kind;
+                                                }:{
+                                                    byte 47 = ?{
+                                                        next length < ?{
+                                                            source next :bytes_get 47 = ?{
+                                                                8 -> kind;
+                                                                true -> in_comment;
+                                                            }:{
+                                                                7 -> kind;
+                                                            };
+                                                        }:{
+                                                            7 -> kind;
+                                                        };
+                                                    }:{
+                                                        7 -> kind;
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+            tokens index kind :array_set;
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    tokens;
+};
+// Token stream uses [valid, count, records...]. Each record is
+// [kind, start, length, numeric_value] and the fixed 255-word buffer
+// deliberately rejects sources that would require more than 63 tokens.
+:pair_is<source:bytes index:word length:word left:word right:word> -> bool {
+    [next::index 1 +];
+    next length < ?{
+        source index :bytes_get left =
+        source next :bytes_get right = :and;
+    }:{
+        false;
+    };
+};
+
+:state_variant_pair<source:bytes index:word length:word> -> bool {
+    [next::index 1 +];
+    next length < ?{
+        [byte::source next :bytes_get];
+        byte 48 >= byte 51 <= :and;
+    }:{
+        false;
+    };
+};
+
+:is_space<x:word> -> bool {
+    x 32 = x 9 = :or x 10 = :or x 13 = :or;
+};
+
+:is_operator_byte<x:word> -> bool {
+    x 33 = x 35 = :or x 37 = :or x 38 = :or
+    x 40 = x 41 = :or x 42 = :or x 43 = :or
+    x 45 = :or x 47 = :or x 58 = :or x 59 = :or
+    x 60 = :or x 61 = :or x 62 = :or x 63 = :or
+    x 64 = :or x 91 = :or x 93 = :or x 94 = :or
+    x 123 = :or x 124 = :or x 125 = :or x 126 = :or :or;
+};
+
+:operator_length<source:bytes index:word length:word> -> word {
+    [byte::source index :bytes_get];
+    byte 45 = ?{
+        source index length 45 62 :pair_is ?{ 2; }:{ 1; };
+    }:{
+        byte 58 = ?{
+            source index length 58 58 :pair_is ?{ 2; }:{ 1; };
+        }:{
+            byte 60 = ?{
+                source index length 60 60 :pair_is
+                source index length 60 61 :pair_is :or ?{ 2; }:{ 1; };
+            }:{
+                byte 62 = ?{
+                    source index length 62 62 :pair_is
+                    source index length 62 61 :pair_is :or ?{ 2; }:{ 1; };
+                }:{
+                    byte 61 = ?{
+                        source index length 61 61 :pair_is ?{ 2; }:{ 1; };
+                    }:{
+                        byte 33 = ?{
+                            source index length 33 61 :pair_is ?{ 2; }:{ 1; };
+                        }:{
+                            byte 35 = ?{
+                                source index length 35 123 :pair_is ?{ 2; }:{ 1; };
+                            }:{
+                                byte 64 = ?{
+                                    source index length 64 123 :pair_is ?{ 2; }:{ 1; };
+                                }:{
+                                    byte 63 = ?{
+                                        source index length 63 123 :pair_is ?{ 2; }:{ 1; };
+                                    }:{
+                                        byte 126 = ?{
+                                            source index length :state_variant_pair
+                                            ?{ 2; }:{ 1; };
+                                        }:{
+                                            1;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:scan_decimal<source:bytes start:word> -> array {
+    [cursor::start];
+    [length::source :bytes_len];
+    [value::0];
+    [valid::1];
+    [seen::0];
+    [done::0];
+    255 #{
+        done 1 = ?{
+            0 0 + :drop;
+        }:{
+            cursor length < ?{
+                [byte::source cursor :bytes_get];
+                byte :is_digit ?{
+                    [digit::byte 48 -];
+                    value 25 > ?{
+                        0 -> valid;
+                    }:{
+                        value 25 = digit 5 > :and ?{
+                            0 -> valid;
+                        }:{
+                            value 10 * digit + -> value;
+                        };
+                    };
+                    1 -> seen;
+                    cursor 254 = ?{
+                        1 -> done;
+                    }:{
+                        cursor 1 + -> cursor;
+                    };
+                }:{
+                    1 -> done;
+                };
+            }:{
+                1 -> done;
+            };
+        };
+    };
+    seen 1 = ?{
+        0 0 + :drop;
+    }:{
+        0 -> valid;
+    };
+    [result::3 :array_new];
+    result 0 cursor :array_set;
+    result 1 value :array_set;
+    result 2 valid :array_set;
+    result;
+};
+
+:scan_identifier<source:bytes start:word> -> array {
+    [cursor::start];
+    [length::source :bytes_len];
+    [seen::0];
+    [done::0];
+    255 #{
+        done 1 = ?{
+            0 0 + :drop;
+        }:{
+            cursor length < ?{
+                source cursor :bytes_get :is_ident_cont ?{
+                    1 -> seen;
+                    cursor 254 = ?{
+                        1 -> done;
+                    }:{
+                        cursor 1 + -> cursor;
+                    };
+                }:{
+                    1 -> done;
+                };
+            }:{
+                1 -> done;
+            };
+        };
+    };
+    [result::3 :array_new];
+    result 0 cursor :array_set;
+    result 1 0 :array_set;
+    result 2 seen :array_set;
+    result;
+};
+
+
+// Copy a checked byte range without exposing the source handle. The current
+// u8 stage keeps the range bounded by the logical source length; later wide-word
+// stages can replace the counters without changing this ownership contract.
+:bytes_slice<source:bytes start:word length:word> -> bytes {
+    [source_length::source :bytes_len];
+    [range_valid::start source_length <=
+        length source_length start - <= :and];
+    [out::range_valid ?{ length :bytes_new; }:{ 0 :bytes_new; }];
+    [index::0];
+    range_valid ?{
+        255 #{
+            index length < ?{
+                out index source start index + :bytes_get :bytes_set;
+            }:{
+                0 0 + :drop;
+            };
+            index 1 + -> index;
+        };
+    }:{
+        0 0 + :drop;
+    };
+    out;
+};
+
+:put_token<tokens:array count:word kind:word start:word width:word value:word> -> word {
+    [base::count 4 * 2 +];
+    tokens base kind :array_set;
+    tokens base 1 + start :array_set;
+    tokens base 2 + width :array_set;
+    tokens base 3 + value :array_set;
+    count 1 +;
+};
+
+:lex_token_stream<source:bytes> -> array {
+    [length::source :bytes_len];
+    [tokens::255 :array_new];
+    [index::0];
+    [count::0];
+    [valid::1];
+    [done::0];
+    [in_comment::0];
+    255 #{
+        done 1 = ?{
+            0 0 + :drop;
+        }:{
+            index length < ?{
+                [byte::source index :bytes_get];
+                [next::index 1 +];
+                in_comment 1 = ?{
+                    byte 10 = ?{
+                        0 -> in_comment;
+                    }:{
+                        0 0 + :drop;
+                    };
+                }:{
+                    byte :is_space ?{
+                        0 0 + :drop;
+                    }:{
+                        byte 47 = ?{
+                            source index length 47 47 :pair_is ?{
+                                1 -> in_comment;
+                            }:{
+                                [width::source index length :operator_length];
+                                count 63 < ?{
+                                    tokens count 4 index width 0 :put_token -> count;
+                                }:{
+                                    0 -> valid;
+                                };
+                                index width + -> next;
+                            };
+                        }:{
+                            byte :is_digit ?{
+                                [scan::source index :scan_decimal];
+                                [scan_end::scan 0 :array_get];
+                                [scan_value::scan 1 :array_get];
+                                [scan_valid::scan 2 :array_get];
+                                scan :array_free;
+                                scan_valid 1 = ?{
+                                    [width::scan_end index -];
+                                    count 63 < ?{
+                                        tokens count 1 index width
+                                        scan_value :put_token -> count;
+                                    }:{
+                                        0 -> valid;
+                                    };
+                                }:{
+                                    0 -> valid;
+                                    0 0 + :drop;
+                                };
+                                scan_end -> next;
+                            }:{
+                                byte :is_ident_start ?{
+                                    [scan::source index :scan_identifier];
+                                    [scan_end::scan 0 :array_get];
+                                    scan :array_free;
+                                    [width::scan_end index -];
+                                    count 63 < ?{
+                                        tokens count 2 index width 0 :put_token -> count;
+                                    }:{
+                                        0 -> valid;
+                                    };
+                                    scan_end -> next;
+                                }:{
+                                    byte 59 = ?{
+                                        count 63 < ?{
+                                            tokens count 3 index 1 0 :put_token -> count;
+                                        }:{
+                                            0 -> valid;
+                                        };
+                                    }:{
+                                        byte :is_operator_byte ?{
+                                            [width::source index length :operator_length];
+                                            count 63 < ?{
+                                                tokens count 4 index width 0 :put_token -> count;
+                                            }:{
+                                                0 -> valid;
+                                            };
+                                            index width + -> next;
+                                        }:{
+                                            0 -> valid;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+                next 255 = ?{
+                    1 -> done;
+                }:{
+                    next -> index;
+                };
+            }:{
+                1 -> done;
+            };
+        };
+    };
+    tokens 0 valid :array_set;
+    tokens 1 count :array_set;
+    tokens;
+};
+
+// ---------------------------------------------------------------------------
+// Wide (u16-indexed) lexer for sources up to 16,320 bytes / 2,040 tokens.
+// Output bytes layout:
+//   header (4B): [ok: u8, count_lo: u8, count_hi: u8, 0]
+//   token i at 4 + i*4: [kind: u8, start_lo: u8, start_hi: u8, len: u8]
+//   kind: 1=number, 2=ident, 3=semicolon, 4=operator/delimiter
+// ---------------------------------------------------------------------------
+
+:wbuf_get_u16<buf:bytes off:u16> -> u16 {
+    [lo::buf off :bytes_get_u16];
+    [hi::buf off 1 :u16_from_word :u16_add :bytes_get_u16];
+    [base::255 :u16_from_word 1 :u16_from_word :u16_add];
+    hi :u16_from_word base :u16_mul lo :u16_from_word :u16_add;
+};
+
+:wbuf_set_u16<buf:bytes off:u16 val:u16> {
+    [base::255 :u16_from_word 1 :u16_from_word :u16_add];
+    [lo::val base :u16_rem :u16_to_word];
+    [hi::val base :u16_div :u16_to_word];
+    buf off lo :bytes_set_u16;
+    buf off 1 :u16_from_word :u16_add hi :bytes_set_u16;
+};
+
+:wlex_pair_is<source:bytes pos:u16 len:u16 a:word b:word> -> bool {
+    [next::pos 1 :u16_from_word :u16_add];
+    next len :u16_lt ?{
+        source pos :bytes_get_u16 a =
+        source next :bytes_get_u16 b = :and;
+    }:{
+        false;
+    };
+};
+
+:wlex_state_pair<source:bytes pos:u16 len:u16> -> bool {
+    [next::pos 1 :u16_from_word :u16_add];
+    next len :u16_lt ?{
+        [b::source next :bytes_get_u16];
+        source pos :bytes_get_u16 126 = b 48 >= :and b 51 <= :and;
+    }:{
+        false;
+    };
+};
+
+:wlex_is_op_byte<x:word> -> bool {
+    x :is_operator_byte
+    x 40 = :or x 41 = :or x 44 = :or x 46 = :or;
+};
+
+:wlex_op_len<source:bytes pos:u16 len:u16> -> word {
+    [byte::source pos :bytes_get_u16];
+    byte 45 = ?{
+        source pos len 45 62 :wlex_pair_is ?{ 2; }:{ 1; };
+    }:{
+        byte 58 = ?{
+            source pos len 58 58 :wlex_pair_is ?{ 2; }:{ 1; };
+        }:{
+            byte 60 = ?{
+                source pos len 60 60 :wlex_pair_is
+                source pos len 60 61 :wlex_pair_is :or ?{ 2; }:{ 1; };
+            }:{
+                byte 62 = ?{
+                    source pos len 62 62 :wlex_pair_is
+                    source pos len 62 61 :wlex_pair_is :or ?{ 2; }:{ 1; };
+                }:{
+                    byte 61 = ?{
+                        source pos len 61 61 :wlex_pair_is ?{ 2; }:{ 1; };
+                    }:{
+                        byte 33 = ?{
+                            source pos len 33 61 :wlex_pair_is ?{ 2; }:{ 1; };
+                        }:{
+                            byte 35 = ?{
+                                source pos len 35 123 :wlex_pair_is ?{ 2; }:{ 1; };
+                            }:{
+                                byte 64 = ?{
+                                    source pos len 64 123 :wlex_pair_is ?{ 2; }:{ 1; };
+                                }:{
+                                    byte 63 = ?{
+                                        source pos len 63 123 :wlex_pair_is ?{ 2; }:{ 1; };
+                                    }:{
+                                        byte 126 = ?{
+                                            source pos len :wlex_state_pair ?{ 2; }:{ 1; };
+                                        }:{
+                                            1;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:wlex_scan_ident<source:bytes start:u16 len:u16> -> word {
+    [w::0];
+    [done::false];
+    81 #{
+        done ?{
+            0 0 + :drop;
+        }:{
+            [p::start w :u16_from_word :u16_add];
+            p len :u16_lt ?{
+                source p :bytes_get_u16 :is_ident_cont ?{
+                    w 1 + -> w;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+    w 80 <= ?{ w; }:{ 255; };
+};
+
+:wlex_is_hex_digit<b:word> -> bool {
+    b 48 >= b 57 <= :and
+    b 65 >= b 70 <= :and :or
+    b 97 >= b 102 <= :and :or;
+};
+
+:wlex_scan_number<source:bytes start:u16 len:u16> -> word {
+    [is_hex::start 2 :u16_from_word :u16_add len :u16_lt];
+    is_hex ?{
+        [b0::source start :bytes_get_u16];
+        [b1::source start 1 :u16_from_word :u16_add :bytes_get_u16];
+        b0 48 = b1 120 = b1 88 = :or :and -> is_hex;
+    }:{
+        0 0 + :drop;
+    };
+    is_hex ?{
+        [w::2];
+        [done::false];
+        19 #{
+            done ?{
+                0 0 + :drop;
+            }:{
+                [p::start w :u16_from_word :u16_add];
+                p len :u16_lt ?{
+                    source p :bytes_get_u16 :wlex_is_hex_digit ?{
+                        w 1 + -> w;
+                    }:{
+                        true -> done;
+                    };
+                }:{
+                    true -> done;
+                };
+            };
+        };
+        w 3 >= w 20 <= :and ?{ w; }:{ 255; };
+    }:{
+        [w::0];
+        [done::false];
+        21 #{
+            done ?{
+                0 0 + :drop;
+            }:{
+                [p::start w :u16_from_word :u16_add];
+                p len :u16_lt ?{
+                    source p :bytes_get_u16 :is_digit ?{
+                        w 1 + -> w;
+                    }:{
+                        true -> done;
+                    };
+                }:{
+                    true -> done;
+                };
+            };
+        };
+        w 20 <= ?{ w; }:{ 255; };
+    };
+};
+
+:wlex_put_tok<tokens:bytes count:u16 kind:word start:u16 width:word> -> u16 {
+    [off::4 :u16_from_word count 4 :u16_from_word :u16_mul :u16_add];
+    tokens off kind :bytes_set_u16;
+    tokens off 1 :u16_from_word :u16_add start :wbuf_set_u16;
+    tokens off 3 :u16_from_word :u16_add width :bytes_set_u16;
+    count 1 :u16_from_word :u16_add;
+};
+
+:wlex_chunk<source:bytes len:u16 tokens:bytes state:bytes> {
+    [pos::state 0 :u16_from_word :wbuf_get_u16];
+    [count::state 2 :u16_from_word :wbuf_get_u16];
+    [valid::state 4 :bytes_get];
+    [in_comment::state 5 :bytes_get];
+    [max_tok::255 :u16_from_word 16 :u16_from_word :u16_mul];
+    128 #{
+        valid 1 = pos len :u16_lt :and ?{
+            [byte::source pos :bytes_get_u16];
+            [next::pos 1 :u16_from_word :u16_add];
+            in_comment 1 = ?{
+                byte 10 = ?{
+                    0 -> in_comment;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                byte :is_space ?{
+                    0 0 + :drop;
+                }:{
+                    byte 47 = ?{
+                        source pos len 47 47 :wlex_pair_is ?{
+                            1 -> in_comment;
+                            pos 2 :u16_from_word :u16_add -> next;
+                        }:{
+                            count max_tok :u16_lt ?{
+                                tokens count 4 pos 1 :wlex_put_tok -> count;
+                            }:{
+                                0 -> valid;
+                            };
+                        };
+                    }:{
+                        byte :is_digit ?{
+                            [w::source pos len :wlex_scan_number];
+                            w 255 = count max_tok :u16_ge :or ?{
+                                0 -> valid;
+                            }:{
+                                tokens count 1 pos w :wlex_put_tok -> count;
+                                pos w :u16_from_word :u16_add -> next;
+                            };
+                        }:{
+                            byte :is_ident_start ?{
+                                [w::source pos len :wlex_scan_ident];
+                                w 255 = count max_tok :u16_ge :or ?{
+                                    0 -> valid;
+                                }:{
+                                    tokens count 2 pos w :wlex_put_tok -> count;
+                                    pos w :u16_from_word :u16_add -> next;
+                                };
+                            }:{
+                                byte 59 = ?{
+                                    count max_tok :u16_lt ?{
+                                        tokens count 3 pos 1 :wlex_put_tok -> count;
+                                    }:{
+                                        0 -> valid;
+                                    };
+                                }:{
+                                    byte :wlex_is_op_byte ?{
+                                        [w::source pos len :wlex_op_len];
+                                        count max_tok :u16_lt ?{
+                                            tokens count 4 pos w :wlex_put_tok -> count;
+                                            pos w :u16_from_word :u16_add -> next;
+                                        }:{
+                                            0 -> valid;
+                                        };
+                                    }:{
+                                        0 -> valid;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+            next -> pos;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    state 0 :u16_from_word pos :wbuf_set_u16;
+    state 2 :u16_from_word count :wbuf_set_u16;
+    state 4 valid :bytes_set;
+    state 5 in_comment :bytes_set;
+};
+
+:lex_token_stream_wide<source:bytes> -> bytes {
+    [len::source :bytes_len_u16];
+    [max_src::255 :u16_from_word 128 :u16_from_word :u16_mul];
+    [buf_cap::4 :u16_from_word 255 :u16_from_word 64 :u16_from_word :u16_mul :u16_add];
+    [tokens::buf_cap :bytes_new_u16];
+    [state::6 :bytes_new];
+    len max_src :u16_le ?{
+        state 4 1 :bytes_set;
+        255 #{
+            [pos::state 0 :u16_from_word :wbuf_get_u16];
+            state 4 :bytes_get 1 = pos len :u16_lt :and ?{
+                source len tokens state :wlex_chunk;
+            }:{
+                0 0 + :drop;
+            };
+        };
+        tokens 0 state 4 :bytes_get :bytes_set;
+        tokens 1 :u16_from_word state 2 :u16_from_word :wbuf_get_u16 :wbuf_set_u16;
+    }:{
+        tokens 0 0 :bytes_set;
+    };
+    state :bytes_free;
+    tokens;
+};

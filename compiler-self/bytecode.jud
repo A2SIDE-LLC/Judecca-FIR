@@ -1,0 +1,3937 @@
+%u8;
+import ir;
+import optimizer;
+
+// JBC0 encoder for bounded literal, binary-add, and state-add main programs.
+// The host test feeds the returned bytes into deserialize_bytecode.
+:fnv_init<dummy:word> -> u64 {
+    [bytes::8 :bytes_new];
+    bytes 0 37 :bytes_set;
+    bytes 1 35 :bytes_set;
+    bytes 2 34 :bytes_set;
+    bytes 3 132 :bytes_set;
+    bytes 4 228 :bytes_set;
+    bytes 5 156 :bytes_set;
+    bytes 6 242 :bytes_set;
+    bytes 7 203 :bytes_set;
+    bytes :u64_from_bytes;
+    bytes :bytes_free;
+};
+
+:fnv_prime<dummy:word> -> u64 {
+    [bytes::8 :bytes_new];
+    bytes 0 179 :bytes_set;
+    bytes 1 1 :bytes_set;
+    bytes 2 0 :bytes_set;
+    bytes 3 0 :bytes_set;
+    bytes 4 0 :bytes_set;
+    bytes 5 1 :bytes_set;
+    bytes 6 0 :bytes_set;
+    bytes 7 0 :bytes_set;
+    bytes :u64_from_bytes;
+    bytes :bytes_free;
+};
+
+:write_u16<out:bytes pos:word value:u16> {
+    [encoded::value :u16_to_bytes];
+    out pos encoded 0 :bytes_get :bytes_set;
+    out pos 1 + encoded 1 :bytes_get :bytes_set;
+    encoded :bytes_free;
+};
+
+:write_u32<out:bytes pos:word value:u32> {
+    [encoded::value :u32_to_bytes];
+    out pos encoded 0 :bytes_get :bytes_set;
+    out pos 1 + encoded 1 :bytes_get :bytes_set;
+    out pos 2 + encoded 2 :bytes_get :bytes_set;
+    out pos 3 + encoded 3 :bytes_get :bytes_set;
+    encoded :bytes_free;
+};
+
+:write_u64<out:bytes pos:word value:u64> {
+    [encoded::value :u64_to_bytes];
+    out pos encoded 0 :bytes_get :bytes_set;
+    out pos 1 + encoded 1 :bytes_get :bytes_set;
+    out pos 2 + encoded 2 :bytes_get :bytes_set;
+    out pos 3 + encoded 3 :bytes_get :bytes_set;
+    out pos 4 + encoded 4 :bytes_get :bytes_set;
+    out pos 5 + encoded 5 :bytes_get :bytes_set;
+    out pos 6 + encoded 6 :bytes_get :bytes_set;
+    out pos 7 + encoded 7 :bytes_get :bytes_set;
+    encoded :bytes_free;
+};
+
+:fnv1a_prefix<source:bytes length:word> -> u64 {
+    [hash::0 :fnv_init];
+    [prime::0 :fnv_prime];
+    [index::0];
+    255 #{
+        index length < ?{
+            hash source index :bytes_get :u64_from_word :u64_xor
+            prime :u64_mul -> hash;
+        }:{
+            index 0 + -> index;
+        };
+        index 1 + -> index;
+    };
+    hash;
+};
+
+:emit_main_const<value:word> -> bytes {
+    [out::39 :bytes_new];
+    out 0 74 :bytes_set;
+    out 1 66 :bytes_set;
+    out 2 67 :bytes_set;
+    out 3 48 :bytes_set;
+    out 4 16 :u16_from_word :write_u16;
+    out 6 8 :bytes_set;
+    out 7 0 :bytes_set;
+    out 8 0 :u64_from_word :write_u64;
+    out 16 0 :u16_from_word :write_u16;
+    out 18 0 :u32_from_word :write_u32;
+    out 22 0 :u16_from_word :write_u16;
+    out 24 2 :u32_from_word :write_u32;
+    out 28 0 :bytes_set;
+    out 29 value :bytes_set;
+    out 30 7 :bytes_set;
+    [checksum::out 31 :fnv1a_prefix];
+    out 31 checksum :write_u64;
+    out;
+};
+
+
+:emit_main_ir_call<instruction:record> -> bytes {
+    instruction 0 :record_get 9 = ?{
+        [out::75 :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+        out 22 6 :u32_from_word :write_u32;
+        out 26 104 :bytes_set;
+        out 27 101 :bytes_set;
+        out 28 108 :bytes_set;
+        out 29 112 :bytes_set;
+        out 30 101 :bytes_set;
+        out 31 114 :bytes_set;
+        out 32 0 :u32_from_word :write_u32;
+        out 36 1 :u32_from_word :write_u32;
+        out 40 0 :bytes_set;
+        out 41 0 :u32_from_word :write_u32;
+        out 45 0 :u32_from_word :write_u32;
+        out 49 0 :bytes_set;
+        out 50 0 :bytes_set;
+        out 51 1 :u32_from_word :write_u32;
+        out 55 0 :bytes_set;
+        out 56 42 :bytes_set;
+        out 58 0 :u16_from_word :write_u16;
+        out 59 2 :u32_from_word :write_u32;
+        out 63 14 :bytes_set;
+        out 64 instruction 1 :record_get :u16_from_word :write_u16;
+        out 66 7 :bytes_set;
+        [checksum::out 67 :fnv1a_prefix];
+        out 67 checksum :write_u64;
+        out;
+    }:{
+        instruction 0 :record_get 10 = ?{
+            [out::92 :bytes_new];
+            out 0 74 :bytes_set;
+            out 1 66 :bytes_set;
+            out 2 67 :bytes_set;
+            out 3 48 :bytes_set;
+            out 4 16 :u16_from_word :write_u16;
+            out 6 8 :bytes_set;
+            out 7 0 :bytes_set;
+            out 8 0 :u64_from_word :write_u64;
+            out 16 0 :u16_from_word :write_u16;
+            out 18 1 :u32_from_word :write_u32;
+            out 22 6 :u32_from_word :write_u32;
+            out 26 104 :bytes_set;
+            out 27 101 :bytes_set;
+            out 28 108 :bytes_set;
+            out 29 112 :bytes_set;
+            out 30 101 :bytes_set;
+            out 31 114 :bytes_set;
+            out 32 1 :u32_from_word :write_u32;
+            out 36 0 :bytes_set;
+            out 37 1 :u32_from_word :write_u32;
+            out 41 0 :bytes_set;
+            out 42 1 :u32_from_word :write_u32;
+            out 46 1 :u32_from_word :write_u32;
+            out 50 120 :bytes_set;
+            out 51 0 :u32_from_word :write_u32;
+            out 55 0 :bytes_set;
+            out 56 0 :bytes_set;
+            out 57 3 :u32_from_word :write_u32;
+            out 61 2 :bytes_set;
+            out 62 0 :u16_from_word :write_u16;
+            out 64 0 :bytes_set;
+            out 65 1 :bytes_set;
+            out 66 4 :bytes_set;
+            out 67 1 :u32_from_word :write_u32;
+            out 71 43 :bytes_set;
+            out 72 0 :u16_from_word :write_u16;
+            out 74 3 :u32_from_word :write_u32;
+            out 78 0 :bytes_set;
+            out 79 instruction 1 :record_get :bytes_set;
+            out 80 14 :bytes_set;
+            out 81 0 :u16_from_word :write_u16;
+            out 83 7 :bytes_set;
+            [checksum::out 84 :fnv1a_prefix];
+            out 84 checksum :write_u64;
+            out;
+        }:{
+            instruction 0 :record_get 11 = ?{
+                [out::89 :bytes_new];
+                out 0 74 :bytes_set;
+                out 1 66 :bytes_set;
+                out 2 67 :bytes_set;
+                out 3 48 :bytes_set;
+                out 4 16 :u16_from_word :write_u16;
+                out 6 8 :bytes_set;
+                out 7 0 :bytes_set;
+                out 8 0 :u64_from_word :write_u64;
+                out 16 0 :u16_from_word :write_u16;
+                out 18 1 :u32_from_word :write_u32;
+                out 22 3 :u32_from_word :write_u32;
+                out 26 105 :bytes_set;
+                out 27 110 :bytes_set;
+                out 28 99 :bytes_set;
+                out 29 1 :u32_from_word :write_u32;
+                out 33 0 :bytes_set;
+                out 34 1 :u32_from_word :write_u32;
+                out 38 0 :bytes_set;
+                out 39 1 :u32_from_word :write_u32;
+                out 43 1 :u32_from_word :write_u32;
+                out 47 120 :bytes_set;
+                out 48 0 :u32_from_word :write_u32;
+                out 52 0 :bytes_set;
+                out 53 0 :bytes_set;
+                out 54 3 :u32_from_word :write_u32;
+                out 58 2 :bytes_set;
+                out 59 0 :u16_from_word :write_u16;
+                out 61 0 :bytes_set;
+                out 62 instruction 1 :record_get :bytes_set;
+                out 63 4 :bytes_set;
+                out 64 1 :u32_from_word :write_u32;
+                out 68 43 :bytes_set;
+                out 69 0 :u16_from_word :write_u16;
+                out 71 3 :u32_from_word :write_u32;
+                out 75 0 :bytes_set;
+                out 76 41 :bytes_set;
+                out 77 14 :bytes_set;
+                out 78 0 :u16_from_word :write_u16;
+                out 80 7 :bytes_set;
+                [checksum::out 81 :fnv1a_prefix];
+                out 81 checksum :write_u64;
+                out;
+            }:{
+                [unsupported::0 :bytes_new];
+                unsupported;
+            };
+        };
+    };
+};
+
+:emit_main_ir_ctrl<instruction:record> -> bytes {
+    instruction 0 :record_get 4 = ?{
+        [out::47 :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 0 :u32_from_word :write_u32;
+        out 22 0 :u16_from_word :write_u16;
+        out 24 2 :u32_from_word :write_u32;
+        out 28 15 :bytes_set;
+        out 29 3 :u32_from_word :write_u32;
+        out 33 0 :bytes_set;
+        out 34 instruction 2 :record_get :bytes_set;
+        out 35 0 :bytes_set;
+        out 36 instruction 3 :record_get :bytes_set;
+        out 37 6 :bytes_set;
+        out 38 7 :bytes_set;
+        [checksum::out 39 :fnv1a_prefix];
+        out 39 checksum :write_u64;
+        out;
+    }:{
+        instruction 0 :record_get 5 = ?{
+            [out::61 :bytes_new];
+            out 0 74 :bytes_set;
+            out 1 66 :bytes_set;
+            out 2 67 :bytes_set;
+            out 3 48 :bytes_set;
+            out 4 16 :u16_from_word :write_u16;
+            out 6 8 :bytes_set;
+            out 7 0 :bytes_set;
+            out 8 0 :u64_from_word :write_u64;
+            out 16 0 :u16_from_word :write_u16;
+            out 18 0 :u32_from_word :write_u32;
+            out 22 0 :u16_from_word :write_u16;
+            out 24 4 :u32_from_word :write_u32;
+            out 28 0 :bytes_set;
+            out 29 instruction 1 :record_get :bytes_set;
+            out 30 0 :bytes_set;
+            out 31 instruction 2 :record_get :bytes_set;
+            out 32 5 :bytes_set;
+            out 33 1 :u32_from_word :write_u32;
+            out 37 61 :bytes_set;
+            out 38 16 :bytes_set;
+            out 39 2 :u32_from_word :write_u32;
+            out 43 0 :bytes_set;
+            out 44 instruction 3 :record_get :bytes_set;
+            out 45 7 :bytes_set;
+            out 46 2 :u32_from_word :write_u32;
+            out 50 0 :bytes_set;
+            out 51 instruction 4 :record_get :bytes_set;
+            out 52 7 :bytes_set;
+            [checksum::out 53 :fnv1a_prefix];
+            out 53 checksum :write_u64;
+            out;
+        }:{
+            instruction 0 :record_get 7 = ?{
+                [out::48 :bytes_new];
+                out 0 74 :bytes_set;
+                out 1 66 :bytes_set;
+                out 2 67 :bytes_set;
+                out 3 48 :bytes_set;
+                out 4 16 :u16_from_word :write_u16;
+                out 6 8 :bytes_set;
+                out 7 0 :bytes_set;
+                out 8 0 :u64_from_word :write_u64;
+                out 16 0 :u16_from_word :write_u16;
+                out 18 0 :u32_from_word :write_u32;
+                out 22 0 :u16_from_word :write_u16;
+                out 24 1 :u32_from_word :write_u32;
+                out 28 17 :bytes_set;
+                out 29 instruction 1 :record_get :u32_from_word :write_u32;
+                out 33 2 :u32_from_word :write_u32;
+                out 37 0 :bytes_set;
+                out 38 instruction 2 :record_get :bytes_set;
+                out 39 7 :bytes_set;
+                [checksum::out 40 :fnv1a_prefix];
+                out 40 checksum :write_u64;
+                out;
+            }:{
+                instruction 0 :record_get 8 = ?{
+                    [out::50 :bytes_new];
+                    out 0 74 :bytes_set;
+                    out 1 66 :bytes_set;
+                    out 2 67 :bytes_set;
+                    out 3 48 :bytes_set;
+                    out 4 16 :u16_from_word :write_u16;
+                    out 6 8 :bytes_set;
+                    out 7 0 :bytes_set;
+                    out 8 0 :u64_from_word :write_u64;
+                    out 16 0 :u16_from_word :write_u16;
+                    out 18 0 :u32_from_word :write_u32;
+                    out 22 1 :u16_from_word :write_u16;
+                    out 24 6 :u32_from_word :write_u32;
+                    out 28 0 :bytes_set;
+                    out 29 instruction 1 :record_get :bytes_set;
+                    out 30 3 :bytes_set;
+                    out 31 0 :u16_from_word :write_u16;
+                    out 33 0 :bytes_set;
+                    out 34 instruction 2 :record_get :bytes_set;
+                    out 35 3 :bytes_set;
+                    out 36 0 :u16_from_word :write_u16;
+                    out 38 2 :bytes_set;
+                    out 39 0 :u16_from_word :write_u16;
+                    out 41 7 :bytes_set;
+                    [checksum::out 42 :fnv1a_prefix];
+                    out 42 checksum :write_u64;
+                    out;
+                }:{
+                    instruction :emit_main_ir_call;
+                };
+            };
+        };
+    };
+};
+
+:emit_main_ir<instruction:record> -> bytes {
+    instruction 0 :record_get 1 = ?{
+        instruction 2 :record_get :emit_main_const;
+    }:{
+        instruction 0 :record_get 3 = ?{
+            [out::47 :bytes_new];
+            out 0 74 :bytes_set;
+            out 1 66 :bytes_set;
+            out 2 67 :bytes_set;
+            out 3 48 :bytes_set;
+            out 4 16 :u16_from_word :write_u16;
+            out 6 8 :bytes_set;
+            out 7 0 :bytes_set;
+            out 8 0 :u64_from_word :write_u64;
+            out 16 0 :u16_from_word :write_u16;
+            out 18 0 :u32_from_word :write_u32;
+            out 22 0 :u16_from_word :write_u16;
+            out 24 4 :u32_from_word :write_u32;
+            out 28 0 :bytes_set;
+            out 29 instruction 2 :record_get :bytes_set;
+            out 30 0 :bytes_set;
+            out 31 instruction 3 :record_get :bytes_set;
+            out 32 4 :bytes_set;
+            out 33 1 :u32_from_word :write_u32;
+            out 37 43 :bytes_set;
+            out 38 7 :bytes_set;
+            [checksum::out 39 :fnv1a_prefix];
+            out 39 checksum :write_u64;
+            out;
+        }:{
+            instruction 0 :record_get 2 = ?{
+                [out::42 :bytes_new];
+                out 0 74 :bytes_set;
+                out 1 66 :bytes_set;
+                out 2 67 :bytes_set;
+                out 3 48 :bytes_set;
+                out 4 16 :u16_from_word :write_u16;
+                out 6 8 :bytes_set;
+                out 7 0 :bytes_set;
+                out 8 0 :u64_from_word :write_u64;
+                out 16 0 :u16_from_word :write_u16;
+                out 18 0 :u32_from_word :write_u32;
+                out 22 0 :u16_from_word :write_u16;
+                out 24 4 :u32_from_word :write_u32;
+                out 28 0 :bytes_set;
+                out 29 instruction 2 :record_get :bytes_set;
+                out 30 0 :bytes_set;
+                out 31 instruction 3 :record_get :bytes_set;
+                out 32 6 :bytes_set;
+                out 33 7 :bytes_set;
+                [checksum::out 34 :fnv1a_prefix];
+                out 34 checksum :write_u64;
+                out;
+            }:{
+                instruction :emit_main_ir_ctrl;
+            };
+        };
+    };
+};
+
+:emit_main_from_source<source:bytes> -> bytes {
+    source :lower_first_number :emit_main_ir;
+};
+
+
+:emit_main_from_add<source:bytes> -> bytes {
+    source :lower_add_source :emit_main_ir;
+};
+
+:emit_main_from_state<source:bytes> -> bytes {
+    source :lower_state_source :emit_main_ir;
+};
+
+:emit_main_state_variant_ir<instruction:record> -> bytes {
+    [valid::instruction 0 :record_get 13 =];
+    valid ?{
+        // ~0 is the explicit spelling of the legacy State opcode. Rebuild a
+        // legacy state IR record so the existing canonical emitter keeps one
+        // bytecode layout for both the ~ and ~0 spellings.
+        instruction 1 :record_get 0 = ?{
+            2 1 instruction 2 :record_get instruction 3 :record_get
+            0 1 3 0 :IRInstr_make :emit_main_ir;
+        }:{
+        [out::43 :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 0 :u32_from_word :write_u32;
+        out 22 0 :u16_from_word :write_u16;
+        out 24 4 :u32_from_word :write_u32;
+        out 28 0 :bytes_set;
+        out 29 instruction 2 :record_get :bytes_set;
+        out 30 0 :bytes_set;
+        out 31 instruction 3 :record_get :bytes_set;
+        out 32 77 :bytes_set;
+        out 33 instruction 1 :record_get :bytes_set;
+        out 34 7 :bytes_set;
+        [checksum::out 35 :fnv1a_prefix];
+        out 35 checksum :write_u64;
+        out;
+        };
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_state_variant<source:bytes variant:word> -> bytes {
+    source variant :lower_state_variant_source :emit_main_state_variant_ir;
+};
+
+:emit_main_from_snapshot<source:bytes> -> bytes {
+    source :lower_snapshot_source :emit_main_ir;
+};
+
+// Emit main = snapshot(snapshot(push a; push b; state)); output. Both snapshot
+// nodes are serialized so the VM, rather than this emitter, owns the shared
+// capture and single outer commit rule.
+:emit_main_nested_snapshot_ir<instruction:record> -> bytes {
+    [valid::instruction 0 :record_get 12 =];
+    valid ?{
+        [out::52 :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 0 :u32_from_word :write_u32;
+        out 22 0 :u16_from_word :write_u16;
+        out 24 2 :u32_from_word :write_u32;
+        out 28 15 :bytes_set;
+        out 29 1 :u32_from_word :write_u32;
+        out 33 15 :bytes_set;
+        out 34 3 :u32_from_word :write_u32;
+        out 38 0 :bytes_set;
+        out 39 instruction 2 :record_get :bytes_set;
+        out 40 0 :bytes_set;
+        out 41 instruction 3 :record_get :bytes_set;
+        out 42 6 :bytes_set;
+        out 43 7 :bytes_set;
+        [checksum::out 44 :fnv1a_prefix];
+        out 44 checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_nested_snapshot<source:bytes> -> bytes {
+    source :lower_nested_snapshot_source :emit_main_nested_snapshot_ir;
+};
+
+:emit_main_from_branch<source:bytes> -> bytes {
+    source :lower_branch_source :emit_main_ir;
+};
+
+:emit_main_from_repeat<source:bytes> -> bytes {
+    source :lower_repeat_source :emit_main_ir;
+};
+
+:emit_main_from_local<source:bytes> -> bytes {
+    source :lower_local_source :emit_main_ir;
+};
+
+:emit_main_from_call<source:bytes> -> bytes {
+    source :lower_call_source :emit_main_ir;
+};
+
+:emit_main_from_call_arg<source:bytes> -> bytes {
+    source :lower_call_arg_source :emit_main_ir;
+};
+
+:emit_main_function_call_plan<plan:array> -> bytes {
+    [valid::plan 0 :array_get 1 =];
+    [shape::plan :array_len 4 >=];
+    valid shape :and ?{
+        [constant::plan 1 :array_get];
+        [argument::plan 2 :array_get];
+        [out::89 :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+        out 22 3 :u32_from_word :write_u32;
+        out 26 105 :bytes_set;
+        out 27 110 :bytes_set;
+        out 28 99 :bytes_set;
+        out 29 1 :u32_from_word :write_u32;
+        out 33 0 :bytes_set;
+        out 34 1 :u32_from_word :write_u32;
+        out 38 0 :bytes_set;
+        out 39 1 :u32_from_word :write_u32;
+        out 43 1 :u32_from_word :write_u32;
+        out 47 120 :bytes_set;
+        out 48 0 :u32_from_word :write_u32;
+        out 52 0 :bytes_set;
+        out 53 0 :bytes_set;
+        out 54 3 :u32_from_word :write_u32;
+        out 58 2 :bytes_set;
+        out 59 0 :u16_from_word :write_u16;
+        out 61 0 :bytes_set;
+        out 62 constant :bytes_set;
+        out 63 4 :bytes_set;
+        out 64 1 :u32_from_word :write_u32;
+        out 68 43 :bytes_set;
+        out 69 0 :u16_from_word :write_u16;
+        out 71 3 :u32_from_word :write_u32;
+        out 75 0 :bytes_set;
+        out 76 argument :bytes_set;
+        out 77 14 :bytes_set;
+        out 78 0 :u16_from_word :write_u16;
+        out 80 7 :bytes_set;
+        [checksum::out 81 :fnv1a_prefix];
+        out 81 checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    };
+};
+
+
+// Emit one function using the identifier bytes captured by the IR plan.
+// The JBC0 function record is laid out with dynamic offsets because the name
+// is no longer hard-coded to "inc".
+:emit_main_named_function_call<function:array call:array> -> bytes {
+    [matches::function call :named_payload_matches];
+    [function_valid::function 0 :array_get 1 =];
+    [call_valid::call 0 :array_get 1 =];
+    [name_length::function 1 :array_get];
+    [shape::name_length 32 <=];
+    [valid::matches function_valid :and call_valid :and shape :and];
+    valid ?{
+        [constant::function 34 :array_get];
+        [argument::call 34 :array_get];
+        [function_record_start::22];
+        [name_start::function_record_start 4 +];
+        [parameter_start::name_start name_length +];
+        [code_start::parameter_start 29 +];
+        [main_start::code_start 11 +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start 6 +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+
+        out function_record_start name_length :u32_from_word :write_u32;
+        [index::0];
+        32 #{
+            index name_length < ?{
+                [name_offset::name_start index +];
+                out name_offset function index 2 + :array_get :bytes_set;
+            }:{
+                0 0 + :drop;
+            };
+            index 1 + -> index;
+        };
+
+        out parameter_start 1 :u32_from_word :write_u32;
+        out parameter_start 4 + 0 :bytes_set;
+        out parameter_start 5 + 1 :u32_from_word :write_u32;
+        out parameter_start 9 + 0 :bytes_set;
+        out parameter_start 10 + 1 :u32_from_word :write_u32;
+        out parameter_start 14 + 1 :u32_from_word :write_u32;
+        out parameter_start 18 + 120 :bytes_set;
+        out parameter_start 19 + 0 :u32_from_word :write_u32;
+        out parameter_start 23 + 0 :bytes_set;
+        out parameter_start 24 + 0 :bytes_set;
+        out parameter_start 25 + 3 :u32_from_word :write_u32;
+
+        out code_start 2 :bytes_set;
+        out code_start 1 + 0 :u16_from_word :write_u16;
+        out code_start 3 + 0 :bytes_set;
+        out code_start 4 + constant :bytes_set;
+        out code_start 5 + 4 :bytes_set;
+        out code_start 6 + 1 :u32_from_word :write_u32;
+        out code_start 10 + 43 :bytes_set;
+
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start 0 :bytes_set;
+        out main_code_start 1 + argument :bytes_set;
+        out main_code_start 2 + 14 :bytes_set;
+        out main_code_start 3 + 0 :u16_from_word :write_u16;
+        out main_code_start 5 + 7 :bytes_set;
+
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_named_function_call<function_source:bytes call_source:bytes> -> bytes {
+    [function::function_source :lower_named_function_source];
+    [call::call_source :lower_named_call_source];
+    function call :emit_main_named_function_call;
+};
+
+
+// Write one one-argument addition function at a variable offset and return the
+// first byte after its code. The name bytes come from the identifier payload.
+:write_named_add_function<out:bytes start:word name:array constant:word> -> word {
+    [name_length::name 1 :array_get];
+    [name_start::start 4 +];
+    [parameter_start::name_start name_length +];
+    [code_start::parameter_start 29 +];
+    out start name_length :u32_from_word :write_u32;
+    [index::0];
+    32 #{
+        index name_length < ?{
+            [name_offset::name_start index +];
+            out name_offset name index 2 + :array_get :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    out parameter_start 1 :u32_from_word :write_u32;
+    out parameter_start 4 + 0 :bytes_set;
+    out parameter_start 5 + 1 :u32_from_word :write_u32;
+    out parameter_start 9 + 0 :bytes_set;
+    out parameter_start 10 + 1 :u32_from_word :write_u32;
+    out parameter_start 14 + 1 :u32_from_word :write_u32;
+    out parameter_start 18 + 120 :bytes_set;
+    out parameter_start 19 + 0 :u32_from_word :write_u32;
+    out parameter_start 23 + 0 :bytes_set;
+    out parameter_start 24 + 0 :bytes_set;
+    out parameter_start 25 + 3 :u32_from_word :write_u32;
+    out code_start 2 :bytes_set;
+    out code_start 1 + 0 :u16_from_word :write_u16;
+    out code_start 3 + 0 :bytes_set;
+    out code_start 4 + constant :bytes_set;
+    out code_start 5 + 4 :bytes_set;
+    out code_start 6 + 1 :u32_from_word :write_u32;
+    out code_start 10 + 43 :bytes_set;
+    code_start 11 +;
+};
+
+// Emit two named functions and select the function whose preserved identifier
+// matches the preserved call identifier. Exactly one match is required.
+:emit_main_two_named_function_call<first:array second:array call:array> -> bytes {
+    [first_match::first call :named_payload_matches];
+    [second_match::second call :named_payload_matches];
+    [first_word::first_match ?{ 1; }:{ 0; }];
+    [second_word::second_match ?{ 1; }:{ 0; }];
+    [match_count::first_word second_word +];
+    [one_match::match_count 1 =];
+    [shape::first 0 :array_get 1 = second 0 :array_get 1 = :and
+        first 1 :array_get 32 <= second 1 :array_get 32 <= :and :and];
+    [valid::one_match shape :and];
+    valid ?{
+        [first_length::first 1 :array_get];
+        [second_length::second 1 :array_get];
+        [first_end::66 first_length +];
+        [second_end::first_end 44 + second_length +];
+        [main_start::second_end];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start 6 +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+        [slot::second_word];
+
+        out 22 first first 34 :array_get :write_named_add_function :drop;
+        out first_end second second 34 :array_get :write_named_add_function :drop;
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 2 :u32_from_word :write_u32;
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start 0 :bytes_set;
+        out main_code_start 1 + call 34 :array_get :bytes_set;
+        out main_code_start 2 + 14 :bytes_set;
+        out main_code_start 3 + slot :u16_from_word :write_u16;
+        out main_code_start 5 + 7 :bytes_set;
+
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_two_named_function_call<first_source:bytes second_source:bytes call_source:bytes> -> bytes {
+    [first::first_source :lower_named_function_source];
+    [second::second_source :lower_named_function_source];
+    [call::call_source :lower_named_call_source];
+    first second call :emit_main_two_named_function_call;
+};
+
+
+// Write a function record from the flat IR function-list representation.
+:write_named_add_list_function<out:bytes start:word list:array slot:word> -> word {
+    [list_size::list :array_len];
+    [header_words::list_size 105 >= ?{ 3; }:{ 2; }];
+    [base::slot 34 * header_words +];
+    [name_length::list base :array_get];
+    [name_start::start 4 +];
+    [parameter_start::name_start name_length +];
+    [code_start::parameter_start 29 +];
+    out start name_length :u32_from_word :write_u32;
+    [index::0];
+    32 #{
+        index name_length < ?{
+            [name_offset::name_start index +];
+            [source_offset::base 1 + index +];
+            out name_offset list source_offset :array_get :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    out parameter_start 1 :u32_from_word :write_u32;
+    out parameter_start 4 + 0 :bytes_set;
+    out parameter_start 5 + 1 :u32_from_word :write_u32;
+    out parameter_start 9 + 0 :bytes_set;
+    out parameter_start 10 + 1 :u32_from_word :write_u32;
+    out parameter_start 14 + 1 :u32_from_word :write_u32;
+    out parameter_start 18 + 120 :bytes_set;
+    out parameter_start 19 + 0 :u32_from_word :write_u32;
+    out parameter_start 23 + 0 :bytes_set;
+    out parameter_start 24 + 0 :bytes_set;
+    out parameter_start 25 + 3 :u32_from_word :write_u32;
+    out code_start 2 :bytes_set;
+    out code_start 1 + 0 :u16_from_word :write_u16;
+    out code_start 3 + 0 :bytes_set;
+    out code_start 4 + list base 33 + :array_get :bytes_set;
+    out code_start 5 + 4 :bytes_set;
+    out code_start 6 + 1 :u32_from_word :write_u32;
+    out code_start 10 + 43 :bytes_set;
+    code_start 11 +;
+};
+
+
+// State-body sibling of the add-only writer. Its metadata advertises the
+// context read/advance effects and its compact code tail uses the JBC0 State
+// opcode instead of a Binary("+") string.
+:write_named_state_function<out:bytes start:word list:array slot:word> -> word {
+    [list_size::list :array_len];
+    [header_words::list_size 105 >= ?{ 3; }:{ 2; }];
+    [base::slot 34 * header_words +];
+    [name_length::list base :array_get];
+    [name_start::start 4 +];
+    [parameter_start::name_start name_length +];
+    [code_start::parameter_start 29 +];
+    out start name_length :u32_from_word :write_u32;
+    [index::0];
+    32 #{
+        index name_length < ?{
+            [name_offset::name_start index +];
+            [source_offset::base 1 + index +];
+            out name_offset list source_offset :array_get :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    out parameter_start 1 :u32_from_word :write_u32;
+    out parameter_start 4 + 0 :bytes_set;
+    out parameter_start 5 + 1 :u32_from_word :write_u32;
+    out parameter_start 9 + 0 :bytes_set;
+    out parameter_start 10 + 1 :u32_from_word :write_u32;
+    out parameter_start 14 + 1 :u32_from_word :write_u32;
+    out parameter_start 18 + 120 :bytes_set;
+    [effect_low::3 :u32_from_word];
+    [effect_base::4 :u32_from_word];
+    [effect_shift::8 :u32_from_word];
+    [effect_high::effect_base effect_shift :u32_shl];
+    [effect_mask::effect_low effect_high :u32_add];
+    out parameter_start 19 + effect_mask :write_u32;
+    out parameter_start 23 + 0 :bytes_set;
+    out parameter_start 24 + 0 :bytes_set;
+    out parameter_start 25 + 3 :u32_from_word :write_u32;
+    out code_start 2 :bytes_set;
+    out code_start 1 + 0 :u16_from_word :write_u16;
+    out code_start 3 + 0 :bytes_set;
+    out code_start 4 + list base 33 + :array_get :bytes_set;
+    out code_start 5 + 6 :bytes_set;
+    code_start 6 +;
+};
+
+// 104-word lists are the historical add-only representation. 105-word
+// source-file lists carry body opcode 4 (add) or 6 (state) at index 2.
+:write_named_list_function<out:bytes start:word list:array slot:word> -> word {
+    [list_size::list :array_len];
+    [body_opcode::list_size 105 >= ?{ list 2 :array_get; }:{ 4; }];
+    body_opcode 6 = ?{
+        out start list slot :write_named_state_function;
+    }:{
+        out start list slot :write_named_add_list_function;
+    };
+};
+
+// Emit every entry in a bounded flat list (one to three functions), then use
+// the exact-name link plan to select the call target.
+:emit_main_named_function_list<list:array call:array> -> bytes {
+    [ready::list :array_len 104 >=];
+    ready ?{
+        [link::list call :link_named_function_list_call];
+        [list_size::list :array_len];
+        [header_words::list_size 105 >= ?{ 3; }:{ 2; }];
+        [body_opcode::list_size 105 >= ?{ list 2 :array_get; }:{ 4; }];
+        [count::list 1 :array_get];
+        [first_length::count 0 > ?{ list header_words :array_get; }:{ 0; }];
+        [second_length::count 1 > ?{ list header_words 34 + :array_get; }:{ 0; }];
+        [third_length::count 2 > ?{ list header_words 68 + :array_get; }:{ 0; }];
+        [function_base::body_opcode 6 = ?{ 39; }:{ 44; }];
+        [first_bytes::count 0 > ?{ function_base first_length +; }:{ 0; }];
+        [second_bytes::count 1 > ?{ function_base second_length +; }:{ 0; }];
+        [third_bytes::count 2 > ?{ function_base third_length +; }:{ 0; }];
+        [function_bytes::first_bytes second_bytes + third_bytes +];
+        [main_start::22 function_bytes +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start 6 +];
+        [total_length::checksum_start 8 +];
+        [opcode_shape::body_opcode 0 = body_opcode 4 = :or body_opcode 6 = :or];
+        [shape::count 0 > count 3 <= :and function_bytes 213 <= :and opcode_shape :and];
+        [valid::link 0 :array_get 1 = shape :and];
+        valid ?{
+            [out::total_length :bytes_new];
+            [slot::link 1 :array_get];
+            out 22 list 0 :write_named_list_function :drop;
+            [second_start::22 function_base + first_length +];
+            count 1 > ?{
+                out second_start list 1 :write_named_list_function :drop;
+            }:{
+                0 0 + :drop;
+            };
+            [third_start::second_start function_base + second_length +];
+            count 2 > ?{
+                out third_start list 2 :write_named_list_function :drop;
+            }:{
+                0 0 + :drop;
+            };
+            out 0 74 :bytes_set;
+            out 1 66 :bytes_set;
+            out 2 67 :bytes_set;
+            out 3 48 :bytes_set;
+            out 4 16 :u16_from_word :write_u16;
+            out 6 8 :bytes_set;
+            out 7 0 :bytes_set;
+            out 8 0 :u64_from_word :write_u64;
+            out 16 0 :u16_from_word :write_u16;
+            out 18 count :u32_from_word :write_u32;
+            out main_start 0 :u16_from_word :write_u16;
+            out main_start 2 + 3 :u32_from_word :write_u32;
+            out main_code_start 0 :bytes_set;
+            out main_code_start 1 + call 34 :array_get :bytes_set;
+            out main_code_start 2 + 14 :bytes_set;
+            out main_code_start 3 + slot :u16_from_word :write_u16;
+            out main_code_start 5 + 7 :bytes_set;
+            [checksum::out checksum_start :fnv1a_prefix];
+            out checksum_start checksum :write_u64;
+            out;
+        }:{
+            0 :bytes_new;
+        };
+    }:{
+        0 :bytes_new;
+    };
+};
+
+
+:sequence_record_base<slot:word> -> word {
+    slot 40 * 3 +;
+};
+
+:sequence_code_bytes<list:array slot:word> -> word {
+    [base::slot :sequence_record_base];
+    [op_count::list base 33 + :array_get];
+    [bytes::3];
+    [index::0];
+    2 #{
+        index op_count < ?{
+            [op::list base 34 + index 2 * + :array_get];
+            op 4 = ?{
+                bytes 8 + -> bytes;
+            }:{
+                op 6 = ?{
+                    bytes 3 + -> bytes;
+                }:{
+                    0 0 + :drop;
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    bytes;
+};
+
+:sequence_function_bytes<list:array slot:word> -> word {
+    [base::slot :sequence_record_base];
+    [name_length::list base :array_get];
+    [code_bytes::list slot :sequence_code_bytes];
+    33 name_length + code_bytes +;
+};
+
+// Write one bounded postfix body sequence. The function record remains the
+// ordinary JBC0 one-parameter/one-word-return record; only its code tail is
+// expanded from the typed sequence descriptor.
+:write_named_sequence_function<out:bytes start:word list:array slot:word> -> word {
+    [base::slot :sequence_record_base];
+    [name_length::list base :array_get];
+    [name_start::start 4 +];
+    [parameter_start::name_start name_length +];
+    [code_start::parameter_start 29 +];
+    [op_count::list base 33 + :array_get];
+    [code_count::1 op_count 2 * +];
+    [effect_class::list base 38 + :array_get];
+    out start name_length :u32_from_word :write_u32;
+    [index::0];
+    32 #{
+        index name_length < ?{
+            [name_offset::name_start index +];
+            [source_offset::base 1 + index +];
+            out name_offset list source_offset :array_get :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    out parameter_start 1 :u32_from_word :write_u32;
+    out parameter_start 4 + 0 :bytes_set;
+    out parameter_start 5 + 1 :u32_from_word :write_u32;
+    out parameter_start 9 + 0 :bytes_set;
+    out parameter_start 10 + 1 :u32_from_word :write_u32;
+    out parameter_start 14 + 1 :u32_from_word :write_u32;
+    out parameter_start 18 + 120 :bytes_set;
+    [effect_low::effect_class 1 = ?{ 3 :u32_from_word; }:{ 0 :u32_from_word; }];
+    [effect_base::effect_class 1 = ?{ 4 :u32_from_word; }:{ 0 :u32_from_word; }];
+    [effect_shift::8 :u32_from_word];
+    [effect_high::effect_base effect_shift :u32_shl];
+    [effect_mask::effect_low effect_high :u32_add];
+    out parameter_start 19 + effect_mask :write_u32;
+    out parameter_start 23 + 0 :bytes_set;
+    out parameter_start 24 + list base 39 + :array_get :bytes_set;
+    out parameter_start 25 + code_count :u32_from_word :write_u32;
+    out code_start 2 :bytes_set;
+    out code_start 1 + 0 :u16_from_word :write_u16;
+    [cursor::code_start 3 +];
+    [op_index::0];
+    2 #{
+        op_index op_count < ?{
+            [op::list base 34 + op_index 2 * + :array_get];
+            out cursor 0 :bytes_set;
+            out cursor 1 + list base 35 + op_index 2 * + :array_get :bytes_set;
+            cursor 2 + -> cursor;
+            op 4 = ?{
+                out cursor 4 :bytes_set;
+                out cursor 1 + 1 :u32_from_word :write_u32;
+                out cursor 5 + 43 :bytes_set;
+                cursor 6 + -> cursor;
+            }:{
+                op 6 = ?{
+                    out cursor 6 :bytes_set;
+                    cursor 1 + -> cursor;
+                }:{
+                    0 0 + :drop;
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+        op_index 1 + -> op_index;
+    };
+    cursor;
+};
+
+// Translate the verified flat IR sequence back to the compact JBC0 body
+// encoding. This is intentionally a separate path from the parser-descriptor
+// writer so the typed IR verifier is on the real emission path.
+:sequence_ir_code_bytes<instructions:array> -> word {
+    [valid::instructions :verify_ir_sequence];
+    [op_count::valid ?{ instructions 1 :array_get; }:{ 0; }];
+    [bytes::valid ?{ 3; }:{ 0; }];
+    [index::0];
+    valid ?{
+        2 #{
+            index op_count < ?{
+                [base::index 8 * 3 +];
+                [opcode::instructions base :array_get];
+                opcode 3 = ?{
+                    bytes 8 + -> bytes;
+                }:{
+                    opcode 2 = ?{
+                        bytes 3 + -> bytes;
+                    }:{
+                        0 0 + :drop;
+                    };
+                };
+            }:{
+                0 0 + :drop;
+            };
+            index 1 + -> index;
+        };
+    }:{
+        0 0 + :drop;
+    };
+    bytes;
+};
+
+:sequence_ir_effect_class<instructions:array> -> word {
+    [valid::instructions :verify_ir_sequence];
+    [op_count::valid ?{ instructions 1 :array_get; }:{ 0; }];
+    [effect_class::0];
+    [index::0];
+    valid ?{
+        2 #{
+            index op_count < ?{
+                [base::index 8 * 3 +];
+                [effect::instructions base 6 + :array_get];
+                effect 3 = ?{
+                    1 -> effect_class;
+                }:{
+                    0 0 + :drop;
+                };
+            }:{
+                0 0 + :drop;
+            };
+            index 1 + -> index;
+        };
+    }:{
+        0 0 + :drop;
+    };
+    effect_class;
+};
+
+:sequence_function_bytes_ir<list:array slot:word instructions:array> -> word {
+    [base::slot :sequence_record_base];
+    [name_length::list base :array_get];
+    [code_bytes::instructions :sequence_ir_code_bytes];
+    33 name_length + code_bytes +;
+};
+
+:write_named_sequence_function_ir<out:bytes start:word list:array slot:word instructions:array> -> word {
+    [base::slot :sequence_record_base];
+    [name_length::list base :array_get];
+    [name_start::start 4 +];
+    [parameter_start::name_start name_length +];
+    [code_start::parameter_start 29 +];
+    [valid::instructions :verify_ir_sequence];
+    [op_count::valid ?{ instructions 1 :array_get; }:{ 0; }];
+    [code_count::1 op_count 2 * +];
+    [effect_class::valid ?{ instructions :sequence_ir_effect_class; }:{ 0; }];
+    out start name_length :u32_from_word :write_u32;
+    [index::0];
+    32 #{
+        index name_length < ?{
+            [name_offset::name_start index +];
+            [source_offset::base 1 + index +];
+            out name_offset list source_offset :array_get :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    out parameter_start 1 :u32_from_word :write_u32;
+    out parameter_start 4 + 0 :bytes_set;
+    out parameter_start 5 + 1 :u32_from_word :write_u32;
+    out parameter_start 9 + 0 :bytes_set;
+    out parameter_start 10 + 1 :u32_from_word :write_u32;
+    out parameter_start 14 + 1 :u32_from_word :write_u32;
+    out parameter_start 18 + 120 :bytes_set;
+    [effect_low::effect_class 1 = ?{ 3 :u32_from_word; }:{ 0 :u32_from_word; }];
+    [effect_base::effect_class 1 = ?{ 4 :u32_from_word; }:{ 0 :u32_from_word; }];
+    [effect_shift::8 :u32_from_word];
+    [effect_high::effect_base effect_shift :u32_shl];
+    [effect_mask::effect_low effect_high :u32_add];
+    out parameter_start 19 + effect_mask :write_u32;
+    out parameter_start 23 + 0 :bytes_set;
+    out parameter_start 24 + list base 39 + :array_get :bytes_set;
+    out parameter_start 25 + code_count :u32_from_word :write_u32;
+    out code_start 2 :bytes_set;
+    out code_start 1 + 0 :u16_from_word :write_u16;
+    [cursor::code_start 3 +];
+    [op_index::0];
+    2 #{
+        op_index op_count < ?{
+            [record_base::op_index 8 * 3 +];
+            [opcode::instructions record_base :array_get];
+            out cursor 0 :bytes_set;
+            out cursor 1 + instructions record_base 3 + :array_get :bytes_set;
+            cursor 2 + -> cursor;
+            opcode 3 = ?{
+                out cursor 4 :bytes_set;
+                out cursor 1 + 1 :u32_from_word :write_u32;
+                out cursor 5 + 43 :bytes_set;
+                cursor 6 + -> cursor;
+            }:{
+                opcode 2 = ?{
+                    out cursor 6 :bytes_set;
+                    cursor 1 + -> cursor;
+                }:{
+                    0 0 + :drop;
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+        op_index 1 + -> op_index;
+    };
+    cursor;
+};
+
+:emit_main_named_function_sequence_ir<list:array call:array first:array second:array third:array> -> bytes {
+    [ready::list :array_len 123 =];
+    ready ?{
+        [link::list call :link_named_function_sequence_call];
+        [count::list 1 :array_get];
+        [first_valid::count 0 > ?{ first :verify_ir_sequence; }:{ true; }];
+        [second_valid::count 1 > ?{ second :verify_ir_sequence; }:{ true; }];
+        [third_valid::count 2 > ?{ third :verify_ir_sequence; }:{ true; }];
+        [first_bytes::count 0 > ?{
+            list 0 first :sequence_function_bytes_ir;
+        }:{ 0; }];
+        [second_bytes::count 1 > ?{
+            list 1 second :sequence_function_bytes_ir;
+        }:{ 0; }];
+        [third_bytes::count 2 > ?{
+            list 2 third :sequence_function_bytes_ir;
+        }:{ 0; }];
+        [function_bytes::first_bytes second_bytes + third_bytes +];
+        [main_start::22 function_bytes +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start 6 +];
+        [total_length::checksum_start 8 +];
+        [shape::count 0 > count 3 <= :and function_bytes 213 <= :and];
+        [all_valid::link 0 :array_get 1 = first_valid :and
+            second_valid :and third_valid :and];
+        all_valid shape :and ?{
+            [out::total_length :bytes_new];
+            [slot::link 1 :array_get];
+            out 0 74 :bytes_set;
+            out 1 66 :bytes_set;
+            out 2 67 :bytes_set;
+            out 3 48 :bytes_set;
+            out 4 16 :u16_from_word :write_u16;
+            out 6 8 :bytes_set;
+            out 7 0 :bytes_set;
+            out 8 0 :u64_from_word :write_u64;
+            out 16 0 :u16_from_word :write_u16;
+            out 18 count :u32_from_word :write_u32;
+            out 22 list 0 first :write_named_sequence_function_ir :drop;
+            [second_start::22 first_bytes +];
+            count 1 > ?{
+                out second_start list 1 second :write_named_sequence_function_ir :drop;
+            }:{
+                0 0 + :drop;
+            };
+            [third_start::second_start second_bytes +];
+            count 2 > ?{
+                out third_start list 2 third :write_named_sequence_function_ir :drop;
+            }:{
+                0 0 + :drop;
+            };
+            out main_start 0 :u16_from_word :write_u16;
+            out main_start 2 + 3 :u32_from_word :write_u32;
+            out main_code_start 0 :bytes_set;
+            out main_code_start 1 + call 34 :array_get :bytes_set;
+            out main_code_start 2 + 14 :bytes_set;
+            out main_code_start 3 + slot :u16_from_word :write_u16;
+            out main_code_start 5 + 7 :bytes_set;
+            [checksum::out checksum_start :fnv1a_prefix];
+            out checksum_start checksum :write_u64;
+            out;
+        }:{
+            0 :bytes_new;
+        };
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_source_function_sequence_ir<source:bytes call_source:bytes> -> bytes {
+    [list::source :lower_named_function_sequence_source];
+    [first_raw::source 0 0 42 :lower_named_sequence_ir_source];
+    [second_raw::source 1 0 42 :lower_named_sequence_ir_source];
+    [third_raw::source 2 0 42 :lower_named_sequence_ir_source];
+    [first::first_raw :optimize_flat_sequence];
+    [second::second_raw :optimize_flat_sequence];
+    [third::third_raw :optimize_flat_sequence];
+    [call::call_source :lower_named_call_source];
+    list call first second third :emit_main_named_function_sequence_ir;
+};
+
+:emit_main_named_function_sequence<list:array call:array> -> bytes {
+    [ready::list :array_len 123 =];
+    ready ?{
+        [link::list call :link_named_function_sequence_call];
+        [count::list 1 :array_get];
+        [first_length::count 0 > ?{ list 3 :array_get; }:{ 0; }];
+        [second_length::count 1 > ?{ list 43 :array_get; }:{ 0; }];
+        [third_length::count 2 > ?{ list 83 :array_get; }:{ 0; }];
+        [first_bytes::count 0 > ?{
+            list 0 :sequence_function_bytes;
+        }:{ 0; }];
+        [second_bytes::count 1 > ?{
+            list 1 :sequence_function_bytes;
+        }:{ 0; }];
+        [third_bytes::count 2 > ?{
+            list 2 :sequence_function_bytes;
+        }:{ 0; }];
+        [function_bytes::first_bytes second_bytes + third_bytes +];
+        [main_start::22 function_bytes +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start 6 +];
+        [total_length::checksum_start 8 +];
+        // JBC0 header/main/checksum add 42 bytes. Keep the complete artifact
+        // within the u8 address space before calculating or allocating it.
+        [shape::count 0 > count 3 <= :and function_bytes 213 <= :and];
+        [valid::link 0 :array_get 1 = shape :and];
+        valid ?{
+            [out::total_length :bytes_new];
+            [slot::link 1 :array_get];
+            out 0 74 :bytes_set;
+            out 1 66 :bytes_set;
+            out 2 67 :bytes_set;
+            out 3 48 :bytes_set;
+            out 4 16 :u16_from_word :write_u16;
+            out 6 8 :bytes_set;
+            out 7 0 :bytes_set;
+            out 8 0 :u64_from_word :write_u64;
+            out 16 0 :u16_from_word :write_u16;
+            out 18 count :u32_from_word :write_u32;
+            out 22 list 0 :write_named_sequence_function :drop;
+            [second_start::22 first_bytes +];
+            count 1 > ?{
+                out second_start list 1 :write_named_sequence_function :drop;
+            }:{
+                0 0 + :drop;
+            };
+            [third_start::second_start second_bytes +];
+            count 2 > ?{
+                out third_start list 2 :write_named_sequence_function :drop;
+            }:{
+                0 0 + :drop;
+            };
+            out main_start 0 :u16_from_word :write_u16;
+            out main_start 2 + 3 :u32_from_word :write_u32;
+            out main_code_start 0 :bytes_set;
+            out main_code_start 1 + call 34 :array_get :bytes_set;
+            out main_code_start 2 + 14 :bytes_set;
+            out main_code_start 3 + slot :u16_from_word :write_u16;
+            out main_code_start 5 + 7 :bytes_set;
+            [checksum::out checksum_start :fnv1a_prefix];
+            out checksum_start checksum :write_u64;
+            out;
+        }:{
+            0 :bytes_new;
+        };
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_source_function_sequence<source:bytes call_source:bytes> -> bytes {
+    [list::source :lower_named_function_sequence_source];
+    [call::call_source :lower_named_call_source];
+    list call :emit_main_named_function_sequence;
+};
+
+:emit_main_from_three_named_function_call<first_source:bytes second_source:bytes third_source:bytes call_source:bytes> -> bytes {
+    [first::first_source :lower_named_function_source];
+    [second::second_source :lower_named_function_source];
+    [third::third_source :lower_named_function_source];
+    [call::call_source :lower_named_call_source];
+    [list::3 :named_function_list_new];
+    list 0 first first 34 :array_get :named_function_list_put -> list;
+    list 1 second second 34 :array_get :named_function_list_put -> list;
+    list 2 third third 34 :array_get :named_function_list_put -> list;
+    list call :emit_main_named_function_list;
+};
+
+
+:emit_main_from_source_function_list<source:bytes call_source:bytes> -> bytes {
+    [list::source :lower_named_function_list_source];
+    [call::call_source :lower_named_call_source];
+    list call :emit_main_named_function_list;
+};
+
+:emit_main_from_function_call<function_source:bytes call_source:bytes> -> bytes {
+    [function::function_source :lower_function_add_source];
+    [call::call_source :lower_call_arg_source];
+    [plan::function call :link_function_call];
+    plan :emit_main_function_call_plan;
+};
+
+:emit_main_two_function_call<plan:array> -> bytes {
+    [valid::plan 0 :array_get 1 =];
+    [shape::plan :array_len 5 >=];
+    [slot::plan 2 :array_get];
+    [slot_shape::slot 2 <];
+    valid shape :and slot_shape :and ?{
+        [constant0::plan 3 :array_get];
+        [constant1::plan 4 :array_get];
+        [argument::plan 1 :array_get];
+        [out::139 :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 2 :u32_from_word :write_u32;
+        out 22 3 :u32_from_word :write_u32;
+        out 26 105 :bytes_set;
+        out 27 110 :bytes_set;
+        out 28 99 :bytes_set;
+        out 29 1 :u32_from_word :write_u32;
+        out 33 0 :bytes_set;
+        out 34 1 :u32_from_word :write_u32;
+        out 38 0 :bytes_set;
+        out 39 1 :u32_from_word :write_u32;
+        out 43 1 :u32_from_word :write_u32;
+        out 47 120 :bytes_set;
+        out 48 0 :u32_from_word :write_u32;
+        out 52 0 :bytes_set;
+        out 53 0 :bytes_set;
+        out 54 3 :u32_from_word :write_u32;
+        out 58 2 :bytes_set;
+        out 59 0 :u16_from_word :write_u16;
+        out 61 0 :bytes_set;
+        out 62 constant0 :bytes_set;
+        out 63 4 :bytes_set;
+        out 64 1 :u32_from_word :write_u32;
+        out 68 43 :bytes_set;
+        out 69 6 :u32_from_word :write_u32;
+        out 73 100 :bytes_set;
+        out 74 111 :bytes_set;
+        out 75 117 :bytes_set;
+        out 76 98 :bytes_set;
+        out 77 108 :bytes_set;
+        out 78 101 :bytes_set;
+        out 79 1 :u32_from_word :write_u32;
+        out 83 0 :bytes_set;
+        out 84 1 :u32_from_word :write_u32;
+        out 88 0 :bytes_set;
+        out 89 1 :u32_from_word :write_u32;
+        out 93 1 :u32_from_word :write_u32;
+        out 97 120 :bytes_set;
+        out 98 0 :u32_from_word :write_u32;
+        out 102 0 :bytes_set;
+        out 103 0 :bytes_set;
+        out 104 3 :u32_from_word :write_u32;
+        out 108 2 :bytes_set;
+        out 109 0 :u16_from_word :write_u16;
+        out 111 0 :bytes_set;
+        out 112 constant1 :bytes_set;
+        out 113 4 :bytes_set;
+        out 114 1 :u32_from_word :write_u32;
+        out 118 43 :bytes_set;
+        out 119 0 :u16_from_word :write_u16;
+        out 121 3 :u32_from_word :write_u32;
+        out 125 0 :bytes_set;
+        out 126 argument :bytes_set;
+        out 127 14 :bytes_set;
+        out 128 slot :u16_from_word :write_u16;
+        out 130 7 :bytes_set;
+        [checksum::out 131 :fnv1a_prefix];
+        out 131 checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_two_function_call<first_source:bytes second_source:bytes call_source:bytes> -> bytes {
+    [first::first_source :lower_function_add_symbol_source];
+    [second::second_source :lower_function_add_symbol_source];
+    [call::call_source :lower_call_arg_symbol_source];
+    [table::first second :link_function_table];
+    [plan::table call :link_function_table_call];
+    plan :emit_main_two_function_call;
+};
+
+:emit_main_from_function_add<source:bytes> -> bytes {
+    source :lower_function_add_source :emit_main_ir;
+};
+
+:emit_main_sequence<instructions:array> -> bytes {
+    [valid::instructions 0 :array_get 1 =];
+    [count::instructions 1 :array_get];
+    [shape::count 2 % 0 =];
+    valid shape :and ?{
+        [items::count 2 /];
+        [length::items 3 * 36 +];
+        [out::length :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 0 :u32_from_word :write_u32;
+        out 22 0 :u16_from_word :write_u16;
+        out 24 count :u32_from_word :write_u32;
+        [cursor::2];
+        [offset::28];
+        255 #{
+            cursor count 2 + < ?{
+                [opcode::instructions cursor :array_get];
+                [value_index::cursor 1 +];
+                [value::instructions value_index :array_get];
+                out offset 0 :bytes_set;
+                [value_offset::offset 1 +];
+                out value_offset value :bytes_set;
+                [output_offset::value_offset 1 +];
+                out output_offset 7 :bytes_set;
+                output_offset 1 + -> offset;
+                cursor 2 + -> cursor;
+            }:{
+                0 0 + :drop;
+            };
+        };
+        [checksum_index::length 8 -];
+        [checksum::out checksum_index :fnv1a_prefix];
+        out checksum_index checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_add_output_sequence<instructions:array> -> bytes {
+    [valid::instructions 0 :array_get 1 =];
+    [items::instructions 1 :array_get];
+    [shape::items 20 <];
+    [has_items::items 0 >];
+    valid shape :and has_items :and ?{
+        [code_count::items 4 *];
+        [length::items 11 * 36 +];
+        [out::length :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 0 :u32_from_word :write_u32;
+        out 22 0 :u16_from_word :write_u16;
+        out 24 code_count :u32_from_word :write_u32;
+        [cursor::2];
+        [offset::28];
+        [limit::items 4 * 2 +];
+        255 #{
+            cursor limit < ?{
+                [opcode::instructions cursor :array_get];
+                opcode 3 = ?{
+                    [lhs::instructions cursor 1 + :array_get];
+                    [rhs::instructions cursor 2 + :array_get];
+                    out offset 0 :bytes_set;
+                    out offset 1 + lhs :bytes_set;
+                    out offset 2 + 0 :bytes_set;
+                    out offset 3 + rhs :bytes_set;
+                    out offset 4 + 4 :bytes_set;
+                    out offset 5 + 1 :u32_from_word :write_u32;
+                    out offset 9 + 43 :bytes_set;
+                    out offset 10 + 7 :bytes_set;
+                    offset 11 + -> offset;
+                }:{
+                    false -> valid;
+                };
+                cursor 4 + -> cursor;
+            }:{
+                0 0 + :drop;
+            };
+        };
+        valid ?{
+            [checksum_index::length 8 -];
+            [checksum::out checksum_index :fnv1a_prefix];
+            out checksum_index checksum :write_u64;
+            out;
+        }:{
+            out :bytes_free;
+            0 :bytes_new;
+        };
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_add_output_sequence<source:bytes> -> bytes {
+    [instructions::source :lower_add_output_sequence];
+    instructions :emit_main_add_output_sequence;
+};
+
+:emit_main_state_output_sequence<instructions:array> -> bytes {
+    [valid::instructions 0 :array_get 1 =];
+    [items::instructions 1 :array_get];
+    [shape::items 37 <];
+    [has_items::items 0 >];
+    valid shape :and has_items :and ?{
+        [code_count::items 4 *];
+        [length::items 6 * 36 +];
+        [out::length :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 0 :u32_from_word :write_u32;
+        out 22 0 :u16_from_word :write_u16;
+        out 24 code_count :u32_from_word :write_u32;
+        [cursor::2];
+        [offset::28];
+        [limit::items 4 * 2 +];
+        255 #{
+            cursor limit < ?{
+                [opcode::instructions cursor :array_get];
+                opcode 2 = ?{
+                    [lhs::instructions cursor 1 + :array_get];
+                    [rhs::instructions cursor 2 + :array_get];
+                    out offset 0 :bytes_set;
+                    out offset 1 + lhs :bytes_set;
+                    out offset 2 + 0 :bytes_set;
+                    out offset 3 + rhs :bytes_set;
+                    out offset 4 + 6 :bytes_set;
+                    out offset 5 + 7 :bytes_set;
+                    offset 6 + -> offset;
+                }:{
+                    false -> valid;
+                };
+                cursor 4 + -> cursor;
+            }:{
+                0 0 + :drop;
+            };
+        };
+        valid ?{
+            [checksum_index::length 8 -];
+            [checksum::out checksum_index :fnv1a_prefix];
+            out checksum_index checksum :write_u64;
+            out;
+        }:{
+            out :bytes_free;
+            0 :bytes_new;
+        };
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_state_output_sequence<source:bytes> -> bytes {
+    [instructions::source :lower_state_output_sequence];
+    instructions :emit_main_state_output_sequence;
+};
+
+:emit_main_call_sequence<instructions:array> -> bytes {
+    [valid::instructions 0 :array_get 1 =];
+    [items::instructions 1 :array_get];
+    [shape::items 29 <];
+    [has_items::items 0 >];
+    valid shape :and has_items :and ?{
+        [code_count::items 3 *];
+        [length::items 6 * 86 +];
+        [out::length :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+        out 22 6 :u32_from_word :write_u32;
+        out 26 104 :bytes_set;
+        out 27 101 :bytes_set;
+        out 28 108 :bytes_set;
+        out 29 112 :bytes_set;
+        out 30 101 :bytes_set;
+        out 31 114 :bytes_set;
+        out 32 1 :u32_from_word :write_u32;
+        out 36 0 :bytes_set;
+        out 37 1 :u32_from_word :write_u32;
+        out 41 0 :bytes_set;
+        out 42 1 :u32_from_word :write_u32;
+        out 46 1 :u32_from_word :write_u32;
+        out 50 120 :bytes_set;
+        out 51 0 :u32_from_word :write_u32;
+        out 55 0 :bytes_set;
+        out 56 0 :bytes_set;
+        out 57 3 :u32_from_word :write_u32;
+        out 61 2 :bytes_set;
+        out 62 0 :u16_from_word :write_u16;
+        out 64 0 :bytes_set;
+        out 65 1 :bytes_set;
+        out 66 4 :bytes_set;
+        out 67 1 :u32_from_word :write_u32;
+        out 71 43 :bytes_set;
+        out 72 0 :u16_from_word :write_u16;
+        out 74 code_count :u32_from_word :write_u32;
+        [cursor::2];
+        [offset::78];
+        [limit::items 4 * 2 +];
+        255 #{
+            cursor limit < ?{
+                [opcode::instructions cursor :array_get];
+                opcode 10 = ?{
+                    [argument::instructions cursor 1 + :array_get];
+                    out offset 0 :bytes_set;
+                    out offset 1 + argument :bytes_set;
+                    out offset 2 + 14 :bytes_set;
+                    out offset 3 + 0 :u16_from_word :write_u16;
+                    out offset 5 + 7 :bytes_set;
+                    offset 6 + -> offset;
+                }:{
+                    false -> valid;
+                };
+                cursor 4 + -> cursor;
+            }:{
+                0 0 + :drop;
+            };
+        };
+        valid ?{
+            [checksum_index::length 8 -];
+            [checksum::out checksum_index :fnv1a_prefix];
+            out checksum_index checksum :write_u64;
+            out;
+        }:{
+            out :bytes_free;
+            0 :bytes_new;
+        };
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_call_sequence<source:bytes> -> bytes {
+    [instructions::source :lower_call_output_sequence];
+    instructions :emit_main_call_sequence;
+};
+
+:emit_main_from_sequence<source:bytes> -> bytes {
+    [instructions::source :lower_output_sequence];
+    instructions :emit_main_sequence;
+};
+
+// Generic linear IR -> JBC0 main emission. This bounded bridge intentionally
+// accepts only closed functions: parameter loads and control-flow records are
+// rejected until the function-table emitter carries their full metadata.
+:linear_instruction_bytes<opcode:word> -> word {
+    [call::opcode 30 = opcode 31 = :or];
+    [literal::opcode 1 = opcode 6 = :or];
+    [state_variant::opcode 13 =];
+    [binary::opcode 3 = opcode 14 >= opcode 17 <= :and :or];
+    [compare::opcode 18 >= opcode 23 <= :and];
+    [boolean::opcode 24 >= opcode 26 <= :and];
+    [unary_expand::opcode 27 = opcode 28 = :or];
+    call ?{ 3; }:{
+        state_variant ?{ 2; }:{
+            literal ?{ 2; }:{
+                opcode 2 = ?{ 1; }:{
+                    binary ?{ 6; }:{
+                        compare ?{ opcode 19 = ?{ 7; }:{ 6; }; }:{
+                            boolean ?{ 1; }:{
+                                unary_expand ?{ 8; }:{ 255; };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:linear_instruction_count<opcode:word> -> word {
+    opcode 27 = opcode 28 = :or ?{ 2; }:{
+        opcode :linear_instruction_bytes 255 != ?{ 1; }:{ 0; };
+    };
+};
+
+:linear_binary_char<opcode:word> -> word {
+    opcode 3 = ?{ 43; }:{
+        opcode 14 = ?{ 45; }:{
+            opcode 15 = ?{ 42; }:{
+                opcode 16 = ?{ 47; }:{
+                    opcode 17 = ?{ 37; }:{ 0; };
+                };
+            };
+        };
+    };
+};
+
+:linear_compare_first<opcode:word> -> word {
+    opcode 18 = ?{ 61; }:{
+        opcode 19 = ?{ 33; }:{
+            opcode 20 = ?{ 60; }:{
+                opcode 21 = ?{ 60; }:{
+                    opcode 22 = ?{ 62; }:{
+                        opcode 23 = ?{ 62; }:{ 0; };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:linear_compare_second<opcode:word> -> word {
+    opcode 19 = ?{ 61; }:{
+        opcode 21 = opcode 23 = :or ?{ 61; }:{ 0; };
+    };
+};
+
+:linear_write_main_instruction<out:bytes cursor:word instructions:array base:word> -> word {
+    [opcode::instructions base :array_get];
+    opcode 1 = opcode 6 = :or ?{
+        [tag::opcode 6 = ?{ 1; }:{ 0; }];
+        out cursor tag :bytes_set;
+        out cursor 1 + instructions base 2 + :array_get :bytes_set;
+        cursor 2 +;
+    }:{
+        opcode 2 = ?{
+            out cursor 6 :bytes_set;
+            cursor 1 +;
+        }:{
+            opcode 13 = ?{
+                out cursor 77 :bytes_set;
+                out cursor 1 + instructions base 1 + :array_get :bytes_set;
+                cursor 2 +;
+            }:{
+                opcode 3 = opcode 14 >= opcode 17 <= :and :or ?{
+                    out cursor 4 :bytes_set;
+                    out cursor 1 + 1 :u32_from_word :write_u32;
+                    out cursor 5 + opcode :linear_binary_char :bytes_set;
+                    cursor 6 +;
+                }:{
+                    opcode 18 >= opcode 23 <= :and ?{
+                        out cursor 5 :bytes_set;
+                        [length::opcode 19 = ?{ 2; }:{ 1; }];
+                        out cursor 1 + length :u32_from_word :write_u32;
+                        out cursor 5 + opcode :linear_compare_first :bytes_set;
+                        length 2 = ?{
+                            out cursor 6 + opcode :linear_compare_second :bytes_set;
+                            cursor 7 +;
+                        }:{
+                            cursor 6 +;
+                        };
+                    }:{
+                        opcode 24 = ?{
+                            out cursor 11 :bytes_set;
+                            cursor 1 +;
+                        }:{
+                            opcode 25 = ?{
+                                out cursor 12 :bytes_set;
+                                cursor 1 +;
+                            }:{
+                                opcode 26 = ?{
+                                    out cursor 13 :bytes_set;
+                                    cursor 1 +;
+                                }:{
+                                    opcode 27 = ?{
+                                        out cursor 0 :bytes_set;
+                                        out cursor 1 + 1 :bytes_set;
+                                        out cursor 2 + 4 :bytes_set;
+                                        out cursor 3 + 1 :u32_from_word :write_u32;
+                                        out cursor 7 + 43 :bytes_set;
+                                        cursor 8 +;
+                                    }:{
+                                        opcode 28 = ?{
+                                            out cursor 0 :bytes_set;
+                                            out cursor 1 + 2 :bytes_set;
+                                            out cursor 2 + 4 :bytes_set;
+                                            out cursor 3 + 1 :u32_from_word :write_u32;
+                                            out cursor 7 + 42 :bytes_set;
+                                            cursor 8 +;
+                                        }:{
+                                            0;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+
+:linear_word_result<opcode:word> -> bool {
+    [literal::opcode 1 =];
+    [state::opcode 2 = opcode 13 = :or];
+    [binary::opcode 3 = opcode 14 >= opcode 17 <= :and :or];
+    [expanded::opcode 27 = opcode 28 = :or];
+    literal state :or binary :or expanded :or;
+};
+
+:linear_code_shape<instructions:array> -> array {
+    [shape::3 :array_new];
+    [valid::instructions :verify_ir_sequence];
+    [count::valid ?{ instructions 1 :array_get; }:{ 0; }];
+    [bytes::0];
+    [code_count::0];
+    [index::0];
+    31 #{
+        valid index count < :and ?{
+            [base::index 8 * 3 +];
+            [opcode::instructions base :array_get];
+            [size::opcode :linear_instruction_bytes];
+            size 255 = ?{
+                false -> valid;
+            }:{
+                bytes size + -> bytes;
+                code_count opcode :linear_instruction_count + -> code_count;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    [count_valid::count 0 >];
+    [count_last::count_valid ?{ count 1 -; }:{ 0; }];
+    [final_base::count_last 8 * 3 +];
+    [final_word::count_valid ?{
+        [final_opcode::instructions final_base :array_get];
+        final_opcode :linear_word_result;
+    }:{ false; }];
+    valid final_word :and -> valid;
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    shape 0 valid_word :array_set;
+    shape 1 bytes :array_set;
+    shape 2 code_count :array_set;
+    shape;
+};
+
+:emit_main_from_linear_ir<instructions:array> -> bytes {
+    [shape::instructions :linear_code_shape];
+    [valid::shape 0 :array_get 1 =];
+    [count::valid ?{ instructions 1 :array_get; }:{ 0; }];
+    valid ?{
+        [code_bytes::shape 1 :array_get];
+        [code_count::shape 2 :array_get 1 +];
+        [length::28 code_bytes + 1 + 8 +];
+        [out::length :bytes_new];
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 0 :u32_from_word :write_u32;
+        out 22 0 :u16_from_word :write_u16;
+        out 24 code_count :u32_from_word :write_u32;
+        [cursor::28];
+        [index::0];
+        31 #{
+            index count < ?{
+                [base::index 8 * 3 +];
+                [next::out cursor instructions base :linear_write_main_instruction];
+                next -> cursor;
+            }:{
+                0 0 + :drop;
+            };
+            index 1 + -> index;
+        };
+        out cursor 7 :bytes_set;
+        [checksum_index::length 8 -];
+        [checksum::out checksum_index :fnv1a_prefix];
+        out checksum_index checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    };
+};
+
+:emit_main_from_linear_function_source<source:bytes> -> bytes {
+    [instructions::source :lower_linear_function_source];
+    [result::instructions :emit_main_from_linear_ir];
+    instructions :array_free;
+    result;
+};
+
+
+// Generic linear function code shape. Unlike the closed-main bridge, this
+// accepts opcode 5 (Load parameter) and keeps a function's final bool value
+// legal for the IR stage; the public bridge below restricts the signature to
+// one word parameter and one word return.
+:linear_function_instruction_bytes<opcode:word> -> word {
+    opcode 5 = ?{ 3; }:{
+        opcode :linear_instruction_bytes;
+    };
+};
+
+:linear_function_instruction_count<opcode:word> -> word {
+    opcode 27 = opcode 28 = :or ?{ 2; }:{
+        opcode :linear_function_instruction_bytes 255 != ?{ 1; }:{ 0; };
+    };
+};
+
+:linear_function_code_shape<instructions:array> -> array {
+    [shape::3 :array_new];
+    [valid::instructions :verify_ir_sequence];
+    [count::valid ?{ instructions 1 :array_get; }:{ 0; }];
+    [bytes::0];
+    [code_count::0];
+    [index::0];
+    31 #{
+        valid index count < :and ?{
+            [base::index 8 * 3 +];
+            [opcode::instructions base :array_get];
+            [size::opcode :linear_function_instruction_bytes];
+            size 255 = ?{
+                false -> valid;
+            }:{
+                bytes size + -> bytes;
+                code_count opcode :linear_function_instruction_count + -> code_count;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    [valid_word::valid ?{ 1; }:{ 0; }];
+    shape 0 valid_word :array_set;
+    shape 1 bytes :array_set;
+    shape 2 code_count :array_set;
+    shape;
+};
+
+:linear_function_result_type<instructions:array header:array> -> word {
+    [valid::instructions :verify_ir_sequence];
+    [count::valid ?{ instructions 1 :array_get; }:{ 0; }];
+    [has_value::valid count 0 > :and];
+    [base::has_value ?{ count 1 - 8 * 3 +; }:{ 0; }];
+    [opcode::has_value ?{ instructions base :array_get; }:{ 255; }];
+    [load_opcode::opcode 5 =];
+    [call_opcode::opcode 30 = opcode 31 = :or];
+    [load_type::load_opcode ?{
+        [parameter_index::instructions base 2 + :array_get];
+        [parameter_bit::1 parameter_index <<];
+        [parameter_bool_mask::header 8 :array_get];
+        parameter_bool_mask parameter_bit & 0 != ?{ 2; }:{ 1; };
+    }:{ 0; }];
+    [call_type::call_opcode ?{ instructions base 3 + :array_get; }:{ 0; }];
+    [comparison::opcode 18 >= opcode 23 <= :and];
+    [boolean::opcode 24 >= opcode 26 <= :and];
+    [bool_opcode::opcode 6 = comparison :or boolean :or];
+    [result::load_opcode ?{ load_type; }:{
+        call_opcode ?{ call_type; }:{
+            bool_opcode ?{ 2; }:{ 1; };
+        };
+    }];
+    has_value ?{ result; }:{ 255; };
+};
+
+:linear_parameter_function_metadata<header:array instructions:array shape:array> -> array {
+    [metadata::5 :array_new];
+    [header_valid::header 0 :array_get 1 =];
+    [parameter_count::header 3 :array_get];
+    [parameter_bool_mask::header 8 :array_get];
+    [parameter_mask_valid::parameter_bool_mask 1 <=];
+    [return_code::header 4 :array_get];
+    [return_ir_type::return_code 1 = ?{ 1; }:{
+        return_code 2 = ?{ 2; }:{ 255; };
+    }];
+    [return_type::return_code 2 = ?{ 1; }:{ 0; }];
+    [name_length::header 2 :array_get];
+    [name_valid::name_length 0 > name_length 32 <= :and];
+    [ir_valid::shape 0 :array_get 1 =];
+    [result_type::instructions header :linear_function_result_type];
+    [result_valid::result_type return_ir_type =];
+    [size_valid::name_length 222 <= ?{
+        [code_room::222 name_length -];
+        shape 1 :array_get code_room <=;
+    }:{ false; }];
+    [function_bytes::size_valid ?{
+        33 name_length + shape 1 :array_get +;
+    }:{ 0; }];
+    [parameter_type::parameter_bool_mask 1 & 0 != ?{ 1; }:{ 0; }];
+    [valid::header_valid parameter_count 1 = :and
+        parameter_mask_valid :and
+        return_code 1 = return_code 2 = :or :and
+        name_valid :and ir_valid :and result_valid :and size_valid :and];
+    metadata 0 valid ?{ 1; }:{ 0; } :array_set;
+    metadata 1 name_length :array_set;
+    metadata 2 function_bytes :array_set;
+    metadata 3 parameter_type :array_set;
+    metadata 4 return_type :array_set;
+    metadata;
+};
+
+:linear_function_effect_class<instructions:array> -> word {
+    [valid::instructions :verify_ir_sequence];
+    [count::valid ?{ instructions 1 :array_get; }:{ 0; }];
+    [state_seen::false];
+    [trap_seen::false];
+    [index::0];
+    31 #{
+        valid index count < :and ?{
+            [base::index 8 * 3 +];
+            [effect::instructions base 6 + :array_get];
+            effect 3 = ?{
+                true -> state_seen;
+            }:{
+                effect 8 = ?{
+                    true -> trap_seen;
+                }:{
+                    0 0 + :drop;
+                };
+            };
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    state_seen trap_seen :and ?{ 3; }:{
+        state_seen ?{ 1; }:{
+            trap_seen ?{ 2; }:{ 0; };
+        };
+    };
+};
+
+:linear_write_function_instruction<out:bytes cursor:word instructions:array base:word> -> word {
+    [opcode::instructions base :array_get];
+    opcode 30 = opcode 31 = :or ?{
+        out cursor 14 :bytes_set;
+        out cursor 1 + instructions base 2 + :array_get
+            :u16_from_word :write_u16;
+        cursor 3 +;
+    }:{
+        opcode 5 = ?{
+            out cursor 2 :bytes_set;
+            out cursor 1 + instructions base 2 + :array_get
+                :u16_from_word :write_u16;
+            cursor 3 +;
+        }:{
+            out cursor instructions base :linear_write_main_instruction;
+        };
+    };
+};
+
+// Write one generic one-parameter function record. The source header supplies
+// the identifier bytes; the bounded ABI uses one word parameter named x and
+// one word return, with no locals beyond that parameter slot.
+:write_linear_function<out:bytes start:word source:bytes header:array instructions:array> -> word {
+    [name_length::header 2 :array_get];
+    [source_name_start::header 1 :array_get];
+    [parameter_bool_mask::header 8 :array_get];
+    [parameter_type::parameter_bool_mask 1 & 0 != ?{ 1; }:{ 0; }];
+    [return_type::header 4 :array_get 2 = ?{ 1; }:{ 0; }];
+    [parameter_start::start 4 + name_length +];
+    [code_start::parameter_start 29 +];
+    [shape::instructions :linear_function_code_shape];
+    [code_count::shape 2 :array_get];
+    [effect_class::instructions :linear_function_effect_class];
+    [state_effect::effect_class 1 = effect_class 3 = :or];
+    [trap_effect::effect_class 2 = effect_class 3 = :or];
+    [effect_low::state_effect ?{ 3 :u32_from_word; }:{ 0 :u32_from_word; }];
+    [effect_base::state_effect trap_effect :or
+        ?{ 4 :u32_from_word; }:{ 0 :u32_from_word; }];
+    [effect_shift::8 :u32_from_word];
+    [effect_high::effect_base effect_shift :u32_shl];
+    [effect_mask::effect_low effect_high :u32_add];
+
+    out start name_length :u32_from_word :write_u32;
+    [name_index::0];
+    32 #{
+        name_index name_length < ?{
+            [name_offset::start 4 + name_index +];
+            out name_offset source source_name_start name_index + :bytes_get
+                :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        name_index 1 + -> name_index;
+    };
+
+    out parameter_start 1 :u32_from_word :write_u32;
+    out parameter_start 4 + parameter_type :bytes_set;
+    out parameter_start 5 + 1 :u32_from_word :write_u32;
+    out parameter_start 9 + return_type :bytes_set;
+    out parameter_start 10 + 1 :u32_from_word :write_u32;
+    out parameter_start 14 + 1 :u32_from_word :write_u32;
+    out parameter_start 18 + 120 :bytes_set;
+    out parameter_start 19 + effect_mask :write_u32;
+    out parameter_start 23 + 0 :bytes_set;
+    out parameter_start 24 + header 9 :array_get :bytes_set;
+    out parameter_start 25 + code_count :u32_from_word :write_u32;
+
+    [cursor::code_start];
+    [index::0];
+    [count::instructions 1 :array_get];
+    31 #{
+        index count < ?{
+            [base::index 8 * 3 +];
+            [next::out cursor instructions base :linear_write_function_instruction];
+            next -> cursor;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    shape :array_free;
+    cursor;
+};
+
+
+// Emit a dynamic JBC0 function from an already-built typed IR candidate.
+// The source is used only for the checked function header/name metadata; the
+// body is taken from `instructions`, so candidate construction is not hidden
+// behind a second source parse. The fixed bridge calls slot 0 with one word
+// argument and emits its word result.
+:emit_main_from_dynamic_ir_candidate<source:bytes instructions:array argument:word> -> bytes {
+    [header::source :parse_function_header];
+    [shape::instructions :linear_function_code_shape];
+    [metadata::header instructions shape :linear_parameter_function_metadata];
+    [header_valid::header 0 :array_get 1 =];
+    [dynamic_valid::header 9 :array_get 1 =];
+    [argument_valid::argument 255 <=];
+    [valid::header_valid dynamic_valid :and
+        metadata 0 :array_get 1 = :and
+        shape 0 :array_get 1 = :and
+        argument_valid :and];
+    [function_bytes::valid ?{ metadata 2 :array_get; }:{ 0; }];
+    [main_start::22 function_bytes +];
+    [main_code_start::main_start 6 +];
+    [return_code_bytes::metadata 4 :array_get 1 = ?{ 20; }:{ 6; }];
+    [checksum_start::main_code_start return_code_bytes +];
+    [total_length::checksum_start 8 +];
+    [out::valid ?{ total_length :bytes_new; }:{ 0 :bytes_new; }];
+    valid ?{
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+        out 22 source header instructions :write_linear_function :drop;
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start metadata 3 :array_get metadata 4 :array_get
+            argument 0 :linear_write_parameter_main :drop;
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+    }:{
+        0 0 + :drop;
+    };
+    shape :array_free;
+    metadata :array_free;
+    header :array_free;
+    out;
+};
+
+// The two-parameter sibling uses the same verified linear IR, but writes both
+// primitive parameter types and both local-name strings required by the JBC0
+// FunctionCode record. Local names are metadata only here; parameter loads use
+// their source-resolved numeric slots.
+:write_linear_two_parameter_function<out:bytes start:word source:bytes header:array instructions:array> -> word {
+    [name_length::header 2 :array_get];
+    [source_name_start::header 1 :array_get];
+    [parameter_bool_mask::header 8 :array_get];
+    [first_type::parameter_bool_mask 1 & 0 != ?{ 1; }:{ 0; }];
+    [second_type::parameter_bool_mask 2 & 0 != ?{ 1; }:{ 0; }];
+    [return_type::header 4 :array_get 2 = ?{ 1; }:{ 0; }];
+    [parameter_start::start 4 + name_length +];
+    [code_start::parameter_start 35 +];
+    [shape::instructions :linear_function_code_shape];
+    [code_count::shape 2 :array_get];
+    [effect_class::instructions :linear_function_effect_class];
+    [state_effect::effect_class 1 = effect_class 3 = :or];
+    [trap_effect::effect_class 2 = effect_class 3 = :or];
+    [effect_low::state_effect ?{ 3 :u32_from_word; }:{ 0 :u32_from_word; }];
+    [effect_base::state_effect trap_effect :or
+        ?{ 4 :u32_from_word; }:{ 0 :u32_from_word; }];
+    [effect_shift::8 :u32_from_word];
+    [effect_high::effect_base effect_shift :u32_shl];
+    [effect_mask::effect_low effect_high :u32_add];
+
+    out start name_length :u32_from_word :write_u32;
+    [name_index::0];
+    32 #{
+        name_index name_length < ?{
+            [name_offset::start 4 + name_index +];
+            out name_offset source source_name_start name_index + :bytes_get
+                :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        name_index 1 + -> name_index;
+    };
+
+    out parameter_start 2 :u32_from_word :write_u32;
+    out parameter_start 4 + first_type :bytes_set;
+    out parameter_start 5 + second_type :bytes_set;
+    out parameter_start 6 + 1 :u32_from_word :write_u32;
+    out parameter_start 10 + return_type :bytes_set;
+    out parameter_start 11 + 2 :u32_from_word :write_u32;
+    out parameter_start 15 + 1 :u32_from_word :write_u32;
+    out parameter_start 19 + 97 :bytes_set;
+    out parameter_start 20 + 1 :u32_from_word :write_u32;
+    out parameter_start 24 + 98 :bytes_set;
+    out parameter_start 25 + effect_mask :write_u32;
+    out parameter_start 29 + 0 :bytes_set;
+    out parameter_start 30 + header 9 :array_get :bytes_set;
+    out parameter_start 31 + code_count :u32_from_word :write_u32;
+
+    [cursor::code_start];
+    [index::0];
+    [count::instructions 1 :array_get];
+    31 #{
+        index count < ?{
+            [base::index 8 * 3 +];
+            [next::out cursor instructions base :linear_write_function_instruction];
+            next -> cursor;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    shape :array_free;
+    cursor;
+};
+
+// Write the literal argument, call, and typed result boundary for the
+// parameterized bridge.
+:linear_write_parameter_main<out:bytes start:word parameter_type:word return_type:word argument:word slot:word> -> word {
+    [argument_tag::parameter_type 1 = ?{ 1; }:{ 0; }];
+    out start argument_tag :bytes_set;
+    out start 1 + argument :bytes_set;
+    out start 2 + 14 :bytes_set;
+    out start 3 + slot :u16_from_word :write_u16;
+    [bool_result::return_type 1 =];
+    bool_result ?{
+        out start 5 + 16 :bytes_set;
+        out start 6 + 2 :u32_from_word :write_u32;
+        out start 10 + 0 :bytes_set;
+        out start 11 + 1 :bytes_set;
+        out start 12 + 7 :bytes_set;
+        out start 13 + 2 :u32_from_word :write_u32;
+        out start 17 + 0 :bytes_set;
+        out start 18 + 0 :bytes_set;
+        out start 19 + 7 :bytes_set;
+        start 20 +;
+    }:{
+        out start 5 + 7 :bytes_set;
+        start 6 +;
+    };
+};
+
+
+// Write two literal arguments, one Call, and the typed output boundary. The
+// bool branch is the same boundary as the one-parameter bridge, shifted past
+// the second two-byte literal push.
+:linear_write_two_parameter_main<out:bytes start:word first_type:word second_type:word return_type:word first:word second:word slot:word> -> word {
+    [first_tag::first_type 1 = ?{ 1; }:{ 0; }];
+    [second_tag::second_type 1 = ?{ 1; }:{ 0; }];
+    out start first_tag :bytes_set;
+    out start 1 + first :bytes_set;
+    out start 2 + second_tag :bytes_set;
+    out start 3 + second :bytes_set;
+    out start 4 + 14 :bytes_set;
+    out start 5 + slot :u16_from_word :write_u16;
+    [bool_result::return_type 1 =];
+    bool_result ?{
+        out start 7 + 16 :bytes_set;
+        out start 8 + 2 :u32_from_word :write_u32;
+        out start 12 + 0 :bytes_set;
+        out start 13 + 1 :bytes_set;
+        out start 14 + 7 :bytes_set;
+        out start 15 + 2 :u32_from_word :write_u32;
+        out start 19 + 0 :bytes_set;
+        out start 20 + 0 :bytes_set;
+        out start 21 + 7 :bytes_set;
+        start 22 +;
+    }:{
+        out start 7 + 7 :bytes_set;
+        start 8 +;
+    };
+};
+
+// Write the recursive JBC0 Branch payload used by the bounded typed-control
+// function bridge. Each arm is exactly one literal instruction, so the helper
+// can publish the complete write_code shape without an untyped fallback.
+:linear_control_write_branch<out:bytes start:word then_type:word then_value:word else_type:word else_value:word> -> word {
+    out start 16 :bytes_set;
+    out start 1 + 1 :u32_from_word :write_u32;
+    out start 5 + then_type :bytes_set;
+    out start 6 + then_value :bytes_set;
+    out start 7 + 1 :u32_from_word :write_u32;
+    out start 11 + else_type :bytes_set;
+    out start 12 + else_value :bytes_set;
+    start 13 +;
+};
+
+// Write one exact typed-control function. The descriptor is produced by the
+// typed IR lowering in ir.jud and has already recorded the function name,
+// parameter/result tags, condition shape, and literal arms.
+:linear_control_write_function<out:bytes start:word source:bytes header:array plan:array> -> word {
+    [name_length::header 2 :array_get];
+    [source_name_start::header 1 :array_get];
+    [parameter_start::start 4 + name_length +];
+    [code_start::parameter_start 29 +];
+    [code_count::plan 11 :array_get];
+    [condition_kind::plan 4 :array_get];
+    [condition_value::plan 5 :array_get];
+    [then_type::plan 6 :array_get];
+    [then_tag::then_type 2 = ?{ 1; }:{ 0; }];
+    [then_value::plan 7 :array_get];
+    [else_type::plan 8 :array_get];
+    [else_tag::else_type 2 = ?{ 1; }:{ 0; }];
+    [else_value::plan 9 :array_get];
+
+    out start name_length :u32_from_word :write_u32;
+    [name_index::0];
+    32 #{
+        name_index name_length < ?{
+            [name_offset::start 4 + name_index +];
+            out name_offset source source_name_start name_index + :bytes_get
+                :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        name_index 1 + -> name_index;
+    };
+
+    out parameter_start 1 :u32_from_word :write_u32;
+    out parameter_start 4 + plan 2 :array_get :bytes_set;
+    out parameter_start 5 + 1 :u32_from_word :write_u32;
+    out parameter_start 9 + plan 3 :array_get :bytes_set;
+    out parameter_start 10 + 1 :u32_from_word :write_u32;
+    out parameter_start 14 + 1 :u32_from_word :write_u32;
+    out parameter_start 18 + 120 :bytes_set;
+    out parameter_start 19 + 0 :u32_from_word :write_u32;
+    out parameter_start 23 + 0 :bytes_set;
+    out parameter_start 24 + header 9 :array_get :bytes_set;
+    out parameter_start 25 + code_count :u32_from_word :write_u32;
+
+    [cursor::code_start];
+    [code_end::condition_kind 1 = ?{
+        out cursor 2 :bytes_set;
+        out cursor 1 + 0 :u16_from_word :write_u16;
+        [branch_start::cursor 3 +];
+        out branch_start then_tag then_value else_tag else_value
+            :linear_control_write_branch;
+    }:{
+        out cursor 2 :bytes_set;
+        out cursor 1 + 0 :u16_from_word :write_u16;
+        out cursor 3 + 0 :bytes_set;
+        out cursor 4 + condition_value :bytes_set;
+        out cursor 5 + 5 :bytes_set;
+        out cursor 6 + 1 :u32_from_word :write_u32;
+        out cursor 10 + 61 :bytes_set;
+        [branch_start::cursor 11 +];
+        out branch_start then_tag then_value else_tag else_value
+            :linear_control_write_branch;
+    }];
+    code_end;
+};
+
+// Emit one typed function whose body is the bounded branch form accepted by
+// lower_linear_control_function_source. The function itself preserves the
+// bool/word result; the main bridge uses the existing typed output boundary.
+:emit_main_from_linear_control_function_source<source:bytes argument:word> -> bytes {
+    [plan::source :lower_linear_control_function_source];
+    [header::source :parse_function_header];
+    [plan_valid::plan 0 :array_get 1 =];
+    [name_length::plan 1 :array_get];
+    [name_valid::name_length 0 > name_length 32 <= :and];
+    [parameter_type::plan 2 :array_get];
+    [return_type::plan 3 :array_get];
+    [argument_valid::parameter_type 1 = ?{ argument 1 <=; }:{ true; }];
+    [function_bytes::33 name_length + plan 10 :array_get +];
+    [main_code_bytes::return_type 1 = ?{ 20; }:{ 6; }];
+    [total_size_valid::function_bytes 255 <=];
+    [valid::plan_valid name_valid :and argument_valid :and
+        total_size_valid :and];
+    [output::valid ?{
+        [main_start::22 function_bytes +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start main_code_bytes +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+        out 22 source header plan :linear_control_write_function :drop;
+
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start parameter_type return_type argument 0
+            :linear_write_parameter_main :drop;
+
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+    plan :array_free;
+    header :array_free;
+    output;
+};
+
+// Write the exact typed repeat function accepted by the IR descriptor. The
+// function body is Load(0), followed by Repeat(count, [PushWord(delta),
+// Binary("+")]); the recursive JBC0 code shape is written explicitly.
+:linear_repeat_write_function<out:bytes start:word source:bytes header:array plan:array> -> word {
+    [name_length::header 2 :array_get];
+    [source_name_start::header 1 :array_get];
+    [parameter_start::start 4 + name_length +];
+    [code_start::parameter_start 29 +];
+    [count::plan 4 :array_get];
+    [body_value::plan 5 :array_get];
+    [code_count::plan 7 :array_get];
+
+    out start name_length :u32_from_word :write_u32;
+    [name_index::0];
+    32 #{
+        name_index name_length < ?{
+            [name_offset::start 4 + name_index +];
+            out name_offset source source_name_start name_index + :bytes_get
+                :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        name_index 1 + -> name_index;
+    };
+
+    out parameter_start 1 :u32_from_word :write_u32;
+    out parameter_start 4 + 0 :bytes_set;
+    out parameter_start 5 + 1 :u32_from_word :write_u32;
+    out parameter_start 9 + 0 :bytes_set;
+    out parameter_start 10 + 1 :u32_from_word :write_u32;
+    out parameter_start 14 + 1 :u32_from_word :write_u32;
+    out parameter_start 18 + 120 :bytes_set;
+    out parameter_start 19 + 0 :u32_from_word :write_u32;
+    out parameter_start 23 + 0 :bytes_set;
+    out parameter_start 24 + header 9 :array_get :bytes_set;
+    out parameter_start 25 + code_count :u32_from_word :write_u32;
+
+    out code_start 2 :bytes_set;
+    out code_start 1 + 0 :u16_from_word :write_u16;
+    [repeat_start::code_start 3 +];
+    out repeat_start 17 :bytes_set;
+    out repeat_start 1 + count :u32_from_word :write_u32;
+    out repeat_start 5 + 2 :u32_from_word :write_u32;
+    out repeat_start 9 + 0 :bytes_set;
+    out repeat_start 10 + body_value :bytes_set;
+    out repeat_start 11 + 4 :bytes_set;
+    out repeat_start 12 + 1 :u32_from_word :write_u32;
+    out repeat_start 16 + 43 :bytes_set;
+    code_start 20 +;
+};
+
+// Emit one typed repeat function and call it with a literal word argument.
+// Invalid stack-preserving shapes return an empty artifact rather than
+// silently falling back to a different body.
+:emit_main_from_linear_repeat_function_source<source:bytes argument:word> -> bytes {
+    [plan::source :lower_linear_repeat_function_source];
+    [header::source :parse_function_header];
+    [plan_valid::plan 0 :array_get 1 =];
+    [name_length::plan 1 :array_get];
+    [name_valid::name_length 0 > name_length 32 <= :and];
+    [function_bytes::33 name_length + plan 6 :array_get +];
+    [total_size_valid::function_bytes 255 <=];
+    [valid::plan_valid name_valid :and total_size_valid :and];
+    [output::valid ?{
+        [main_start::22 function_bytes +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start 6 +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+        out 22 source header plan :linear_repeat_write_function :drop;
+
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start 0 0 argument 0
+            :linear_write_parameter_main :drop;
+
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+    plan :array_free;
+    header :array_free;
+    output;
+};
+
+
+// Write the exact typed snapshot function accepted by the IR descriptor.
+// The body contains one or two Snapshot nodes around Load(0), PushWord(rhs),
+// and one State/StateOp.
+:linear_snapshot_write_function<out:bytes start:word source:bytes header:array plan:array> -> word {
+    [name_length::header 2 :array_get];
+    [source_name_start::header 1 :array_get];
+    [parameter_start::start 4 + name_length +];
+    [code_start::parameter_start 29 +];
+    [variant::plan 4 :array_get];
+    [rhs::plan 5 :array_get];
+    [code_bytes::plan 6 :array_get];
+    [code_count::plan 7 :array_get];
+    [effect_base::plan 8 :array_get :u32_from_word];
+    [opens_snapshot::plan 9 :array_get];
+    [nested::plan 10 :array_get];
+
+    out start name_length :u32_from_word :write_u32;
+    [name_index::0];
+    32 #{
+        name_index name_length < ?{
+            [name_offset::start 4 + name_index +];
+            out name_offset source source_name_start name_index + :bytes_get
+                :bytes_set;
+        }:{
+            0 0 + :drop;
+        };
+        name_index 1 + -> name_index;
+    };
+
+    out parameter_start 1 :u32_from_word :write_u32;
+    out parameter_start 4 + 0 :bytes_set;
+    out parameter_start 5 + 1 :u32_from_word :write_u32;
+    out parameter_start 9 + 0 :bytes_set;
+    out parameter_start 10 + 1 :u32_from_word :write_u32;
+    out parameter_start 14 + 1 :u32_from_word :write_u32;
+    out parameter_start 18 + 120 :bytes_set;
+    [effect_low::3 :u32_from_word];
+    [effect_shift::8 :u32_from_word];
+    [effect_high::effect_base effect_shift :u32_shl];
+    [effect_mask::effect_low effect_high :u32_add];
+    out parameter_start 19 + effect_mask :write_u32;
+    out parameter_start 23 + opens_snapshot :bytes_set;
+    out parameter_start 24 + header 9 :array_get :bytes_set;
+    out parameter_start 25 + code_count :u32_from_word :write_u32;
+
+    nested 0 != ?{
+        out code_start 15 :bytes_set;
+        out code_start 1 + 1 :u32_from_word :write_u32;
+        out code_start 5 + 15 :bytes_set;
+        out code_start 6 + 3 :u32_from_word :write_u32;
+        out code_start 10 + 2 :bytes_set;
+        out code_start 11 + 0 :u16_from_word :write_u16;
+        out code_start 13 + 0 :bytes_set;
+        out code_start 14 + rhs :bytes_set;
+        variant 0 = ?{
+            out code_start 15 + 6 :bytes_set;
+            code_start 16 +;
+        }:{
+            out code_start 15 + 77 :bytes_set;
+            out code_start 16 + variant :bytes_set;
+            code_start 17 +;
+        };
+    }:{
+        out code_start 15 :bytes_set;
+        out code_start 1 + 3 :u32_from_word :write_u32;
+        out code_start 5 + 2 :bytes_set;
+        out code_start 6 + 0 :u16_from_word :write_u16;
+        out code_start 8 + 0 :bytes_set;
+        out code_start 9 + rhs :bytes_set;
+        variant 0 = ?{
+            out code_start 10 + 6 :bytes_set;
+            code_start 11 +;
+        }:{
+            out code_start 10 + 77 :bytes_set;
+            out code_start 11 + variant :bytes_set;
+            code_start 12 +;
+        };
+    };
+};
+
+// Emit a complete JBC0 artifact with one typed snapshot function and a literal
+// main argument. The function metadata includes the snapshot effect boundary
+// and the main calls the published function through the normal typed bridge.
+:emit_main_from_linear_snapshot_function_source<source:bytes argument:word> -> bytes {
+    [plan::source :lower_linear_snapshot_function_source];
+    [header::source :parse_function_header];
+    [plan_valid::plan 0 :array_get 1 =];
+    [name_length::plan 1 :array_get];
+    [name_valid::name_length 0 > name_length 32 <= :and];
+    [function_bytes::33 name_length + plan 6 :array_get +];
+    [total_size_valid::function_bytes 255 <=];
+    [valid::plan_valid name_valid :and total_size_valid :and];
+    [output::valid ?{
+        [main_start::22 function_bytes +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start 6 +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+        out 22 source header plan :linear_snapshot_write_function :drop;
+
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start 0 0 argument 0
+            :linear_write_parameter_main :drop;
+
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+    plan :array_free;
+    header :array_free;
+    output;
+};
+
+// Unified bounded compiler entry point for one-parameter typed functions.
+// Candidates are attempted from the most structured forms to the generic flat
+// form. Each rejected artifact is freed before the next candidate is tried.
+:emit_main_from_typed_parameter_function_source<source:bytes argument:word> -> bytes {
+    [snapshot_attempt::source argument
+        :emit_main_from_linear_snapshot_function_source];
+    [snapshot_ready::snapshot_attempt :bytes_len 0 >];
+    snapshot_ready ?{
+        snapshot_attempt;
+    }:{
+        snapshot_attempt :bytes_free;
+        [control_attempt::source argument
+            :emit_main_from_linear_control_function_source];
+        [control_ready::control_attempt :bytes_len 0 >];
+        control_ready ?{
+            control_attempt;
+        }:{
+            control_attempt :bytes_free;
+            [repeat_attempt::source argument
+                :emit_main_from_linear_repeat_function_source];
+            [repeat_ready::repeat_attempt :bytes_len 0 >];
+            repeat_ready ?{
+                repeat_attempt;
+            }:{
+                repeat_attempt :bytes_free;
+                source argument
+                    :emit_main_from_linear_parameter_function_source;
+            };
+        };
+    };
+};
+
+// Emit a complete JBC0 artifact with one generic parameterized function and a
+// literal main argument. The bounded ABI accepts one word or bool parameter
+// and one word or bool return. Bool results are converted to word output by a
+// typed branch because the public Output instruction consumes words only.
+:emit_main_from_linear_parameter_function_source<source:bytes argument:word> -> bytes {
+    [header::source :parse_function_header];
+    [instructions::source :lower_linear_function_source];
+    [shape::instructions :linear_function_code_shape];
+    [header_valid::header 0 :array_get 1 =];
+    [parameter_count::header 3 :array_get];
+    [parameter_bool_mask::header 8 :array_get];
+    [parameter_mask_valid::parameter_bool_mask 1 <=];
+    [parameter_type::parameter_bool_mask 1 & 0 != ?{ 1; }:{ 0; }];
+    [return_code::header 4 :array_get];
+    [return_ir_type::return_code 1 = ?{ 1; }:{
+        return_code 2 = ?{ 2; }:{ 255; };
+    }];
+    [return_type::return_code 2 = ?{ 1; }:{ 0; }];
+    [signature_valid::parameter_count 1 =
+        parameter_mask_valid :and
+        return_code 1 = return_code 2 = :or :and];
+    [name_valid::header 2 :array_get 0 >
+        header 2 :array_get 32 <= :and];
+    [ir_valid::shape 0 :array_get 1 =];
+    [result_type::instructions header :linear_function_result_type];
+    [result_valid::result_type return_ir_type =];
+    [argument_valid::parameter_type 1 = ?{ argument 1 <=; }:{ true; }];
+    [valid::header_valid signature_valid :and name_valid :and ir_valid :and
+        result_valid :and argument_valid :and];
+    [output::valid ?{
+        [name_length::header 2 :array_get];
+        [code_bytes::shape 1 :array_get];
+        [function_bytes::33 name_length + code_bytes +];
+        [main_start::22 function_bytes +];
+        [main_code_start::main_start 6 +];
+        [return_code_bytes::return_type 1 = ?{ 20; }:{ 6; }];
+        [checksum_start::main_code_start return_code_bytes +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+        out 22 source header instructions :write_linear_function :drop;
+
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start parameter_type return_type argument 0
+            :linear_write_parameter_main :drop;
+
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+    shape :array_free;
+    instructions :array_free;
+    header :array_free;
+    output;
+};
+
+
+// Emit one generic two-parameter function record and call it with two literal
+// arguments. This is the first self-host bridge that exercises the parser and
+// IR parameter count beyond the historical one-parameter ABI.
+:emit_main_from_linear_two_parameter_function_source<source:bytes first:word second:word> -> bytes {
+    [header::source :parse_function_header];
+    [instructions::source :lower_linear_function_source];
+    [shape::instructions :linear_function_code_shape];
+    [header_valid::header 0 :array_get 1 =];
+    [parameter_count::header 3 :array_get];
+    [parameter_bool_mask::header 8 :array_get];
+    [parameter_mask_valid::parameter_bool_mask 3 <=];
+    [first_type::parameter_bool_mask 1 & 0 != ?{ 1; }:{ 0; }];
+    [second_type::parameter_bool_mask 2 & 0 != ?{ 1; }:{ 0; }];
+    [return_code::header 4 :array_get];
+    [return_ir_type::return_code 1 = ?{ 1; }:{
+        return_code 2 = ?{ 2; }:{ 255; };
+    }];
+    [return_type::return_code 2 = ?{ 1; }:{ 0; }];
+    [signature_valid::parameter_count 2 =
+        parameter_mask_valid :and
+        return_code 1 = return_code 2 = :or :and];
+    [name_valid::header 2 :array_get 0 >
+        header 2 :array_get 32 <= :and];
+    [ir_valid::shape 0 :array_get 1 =];
+    [result_type::instructions header :linear_function_result_type];
+    [result_valid::result_type return_ir_type =];
+    [first_argument_valid::first_type 1 = ?{ first 1 <=; }:{ true; }];
+    [second_argument_valid::second_type 1 = ?{ second 1 <=; }:{ true; }];
+    [valid::header_valid signature_valid :and name_valid :and ir_valid :and
+        result_valid :and first_argument_valid :and second_argument_valid :and];
+    [output::valid ?{
+        [name_length::header 2 :array_get];
+        [code_bytes::shape 1 :array_get];
+        [function_bytes::39 name_length + code_bytes +];
+        [main_start::22 function_bytes +];
+        [main_code_start::main_start 6 +];
+        [return_code_bytes::return_type 1 = ?{ 22; }:{ 8; }];
+        [checksum_start::main_code_start return_code_bytes +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 1 :u32_from_word :write_u32;
+        out 22 source header instructions :write_linear_two_parameter_function :drop;
+
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 4 :u32_from_word :write_u32;
+        out main_code_start first_type second_type return_type first second 0
+            :linear_write_two_parameter_main :drop;
+
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+    shape :array_free;
+    instructions :array_free;
+    header :array_free;
+    output;
+};
+
+// Scan one source file, validate each bounded function contract, reconstruct
+// three standalone units, and feed them to the existing typed JBC0 table writer.
+// This is the first source-file-to-multi-function bridge; the fixed three-slot
+// bound remains explicit until the general module/linker table is self-hosted.
+:emit_main_from_source_span_three_linear_parameter_functions<source:bytes slot:word argument:word> -> bytes {
+    [spans::source :parse_function_spans];
+    [contracts::source :parse_function_span_definitions];
+    [ready::spans 0 :array_get 1 =
+        contracts 0 :array_get 1 = :and
+        contracts 1 :array_get 3 = :and];
+    [first::ready ?{
+        source spans 2 :array_get spans 3 :array_get
+            :function_source_from_span;
+    }:{
+        0 :bytes_new;
+    }];
+    [second::ready ?{
+        source spans 4 :array_get spans 5 :array_get
+            :function_source_from_span;
+    }:{
+        0 :bytes_new;
+    }];
+    [third::ready ?{
+        source spans 6 :array_get spans 7 :array_get
+            :function_source_from_span;
+    }:{
+        0 :bytes_new;
+    }];
+    [output::ready ?{
+        first second third slot argument
+            :emit_main_from_three_linear_parameter_function_sources;
+    }:{
+        0 :bytes_new;
+    }];
+    first :bytes_free;
+    second :bytes_free;
+    third :bytes_free;
+    contracts :array_free;
+    spans :array_free;
+    output;
+};
+
+// Emit two independently lowered one-parameter function records and call
+// one selected slot. This keeps the JBC0 layout identical to the three-slot
+// bridge while removing the need for a synthetic padding function.
+:emit_main_from_two_linear_parameter_function_sources<first:bytes second:bytes slot:word argument:word> -> bytes {
+    [first_header::first :parse_function_header];
+    [first_instructions::first :lower_linear_function_source];
+    [first_shape::first_instructions :linear_function_code_shape];
+    [first_metadata::first_header first_instructions first_shape
+        :linear_parameter_function_metadata];
+    [second_header::second :parse_function_header];
+    [second_instructions::second :lower_linear_function_source];
+    [second_shape::second_instructions :linear_function_code_shape];
+    [second_metadata::second_header second_instructions second_shape
+        :linear_parameter_function_metadata];
+
+    [first_valid::first_metadata 0 :array_get 1 =];
+    [second_valid::second_metadata 0 :array_get 1 =];
+    [slot_valid::slot 2 <];
+    [function_total::first_metadata 2 :array_get
+        second_metadata 2 :array_get +];
+    [function_total_safe::first_metadata 2 :array_get 255 <=
+        second_metadata 2 :array_get
+        255 first_metadata 2 :array_get - <= :and];
+    [main_parameter_type::slot 0 = ?{ first_metadata 3 :array_get; }:{
+        second_metadata 3 :array_get;
+    }];
+    [main_return_type::slot 0 = ?{ first_metadata 4 :array_get; }:{
+        second_metadata 4 :array_get;
+    }];
+    [argument_valid::main_parameter_type 1 = ?{ argument 1 <=; }:{ true; }];
+    [main_code_bytes::main_return_type 1 = ?{ 20; }:{ 6; }];
+    [overhead::36 main_code_bytes +];
+    [total_size_safe::function_total_safe
+        function_total 255 overhead - <= :and];
+    [valid::first_valid second_valid :and slot_valid :and
+        function_total_safe :and argument_valid :and total_size_safe :and];
+    [output::valid ?{
+        [first_bytes::first_metadata 2 :array_get];
+        [second_bytes::second_metadata 2 :array_get];
+        [second_start::22 first_bytes +];
+        [main_start::22 function_total +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start main_code_bytes +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 2 :u32_from_word :write_u32;
+        out 22 first first_header first_instructions :write_linear_function :drop;
+        out second_start second second_header second_instructions
+            :write_linear_function :drop;
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start main_parameter_type main_return_type argument slot
+            :linear_write_parameter_main :drop;
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+
+    first_shape :array_free;
+    second_shape :array_free;
+    first_instructions :array_free;
+    second_instructions :array_free;
+    first_header :array_free;
+    second_header :array_free;
+    first_metadata :array_free;
+    second_metadata :array_free;
+    output;
+};
+
+// Emit three independently lowered generic function records and call the
+// selected slot. The slot is explicit in this bounded bridge so name linking
+// cannot silently choose a different typed function.
+:emit_main_from_three_linear_parameter_function_sources<first:bytes second:bytes third:bytes slot:word argument:word> -> bytes {
+    [first_header::first :parse_function_header];
+    [first_instructions::first :lower_linear_function_source];
+    [first_shape::first_instructions :linear_function_code_shape];
+    [first_metadata::first_header first_instructions first_shape
+        :linear_parameter_function_metadata];
+
+    [second_header::second :parse_function_header];
+    [second_instructions::second :lower_linear_function_source];
+    [second_shape::second_instructions :linear_function_code_shape];
+    [second_metadata::second_header second_instructions second_shape
+        :linear_parameter_function_metadata];
+
+    [third_header::third :parse_function_header];
+    [third_instructions::third :lower_linear_function_source];
+    [third_shape::third_instructions :linear_function_code_shape];
+    [third_metadata::third_header third_instructions third_shape
+        :linear_parameter_function_metadata];
+
+    [first_valid::first_metadata 0 :array_get 1 =];
+    [second_valid::second_metadata 0 :array_get 1 =];
+    [third_valid::third_metadata 0 :array_get 1 =];
+    [slot_valid::slot 3 <];
+    [function_sum12::first_metadata 2 :array_get
+        second_metadata 2 :array_get +];
+    [sum12_safe::first_metadata 2 :array_get 255 <=
+        second_metadata 2 :array_get
+        255 first_metadata 2 :array_get - <= :and];
+    [sum12_safe_value::sum12_safe ?{ function_sum12; }:{ 0; }];
+    [function_total::sum12_safe_value third_metadata 2 :array_get +];
+    [function_total_safe::sum12_safe third_metadata 2 :array_get
+        255 sum12_safe_value - <= :and];
+    [main_parameter_type::slot 0 = ?{ first_metadata 3 :array_get; }:{
+        slot 1 = ?{ second_metadata 3 :array_get; }:{
+            third_metadata 3 :array_get;
+        };
+    }];
+    [main_return_type::slot 0 = ?{ first_metadata 4 :array_get; }:{
+        slot 1 = ?{ second_metadata 4 :array_get; }:{
+            third_metadata 4 :array_get;
+        };
+    }];
+    [argument_valid::main_parameter_type 1 = ?{ argument 1 <=; }:{ true; }];
+    [main_code_bytes::main_return_type 1 = ?{ 20; }:{ 6; }];
+    [overhead::36 main_code_bytes +];
+    [total_size_safe::function_total_safe
+        function_total 255 overhead - <= :and];
+    [valid::first_valid second_valid :and third_valid :and slot_valid :and
+        sum12_safe :and function_total_safe :and argument_valid :and
+        total_size_safe :and];
+    [output::valid ?{
+        [first_bytes::first_metadata 2 :array_get];
+        [second_bytes::second_metadata 2 :array_get];
+        [third_bytes::third_metadata 2 :array_get];
+        [second_start::22 first_bytes +];
+        [third_start::second_start second_bytes +];
+        [function_total_bytes::first_bytes second_bytes + third_bytes +];
+        [main_start::22 function_total_bytes +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start main_code_bytes +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 3 :u32_from_word :write_u32;
+        out 22 first first_header first_instructions :write_linear_function :drop;
+        out second_start second second_header second_instructions
+            :write_linear_function :drop;
+        out third_start third third_header third_instructions
+            :write_linear_function :drop;
+
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start main_parameter_type main_return_type argument slot
+            :linear_write_parameter_main :drop;
+
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+
+    first_shape :array_free;
+    second_shape :array_free;
+    third_shape :array_free;
+    first_instructions :array_free;
+    second_instructions :array_free;
+    third_instructions :array_free;
+    first_header :array_free;
+    second_header :array_free;
+    third_header :array_free;
+    first_metadata :array_free;
+    second_metadata :array_free;
+    third_metadata :array_free;
+    output;
+};
+
+// Source-file entry point for one to three typed parameter functions. Contract
+// validation is performed before any unit is lowered; the selected arity then
+// uses a real 1-, 2-, or 3-function JBC0 layout and never pads the artifact with
+// a synthetic function.
+:emit_main_from_source_span_parameter_functions<source:bytes slot:word argument:word> -> bytes {
+    [spans::source :parse_function_spans];
+    [contracts::source :parse_function_span_definitions];
+    [count::spans 1 :array_get];
+    [span_valid::spans 0 :array_get 1 =];
+    [contract_valid::contracts 0 :array_get 1 =];
+    [count_valid::count 0 > count 3 <= :and];
+    [ready::span_valid contract_valid :and count_valid :and];
+    [first::ready ?{
+        source spans 2 :array_get spans 3 :array_get
+            :function_source_from_span;
+    }:{
+        0 :bytes_new;
+    }];
+    [second::ready count 2 >= :and ?{
+        source spans 4 :array_get spans 5 :array_get
+            :function_source_from_span;
+    }:{
+        0 :bytes_new;
+    }];
+    [third::ready count 3 = :and ?{
+        source spans 6 :array_get spans 7 :array_get
+            :function_source_from_span;
+    }:{
+        0 :bytes_new;
+    }];
+    [output::ready ?{
+        count 1 = ?{
+            slot 0 = ?{
+                first argument :emit_main_from_linear_parameter_function_source;
+            }:{
+                0 :bytes_new;
+            };
+        }:{
+            count 2 = ?{
+                first second slot argument
+                    :emit_main_from_two_linear_parameter_function_sources;
+            }:{
+                first second third slot argument
+                    :emit_main_from_three_linear_parameter_function_sources;
+            };
+        };
+    }:{
+        0 :bytes_new;
+    }];
+    first :bytes_free;
+    second :bytes_free;
+    third :bytes_free;
+    contracts :array_free;
+    spans :array_free;
+    output;
+};
+
+
+// Resolve a call spelling against the exact source spans before dispatching to
+// the bounded typed-function emitter. Exactly one declaration must match; an
+// unknown or duplicate name is rejected instead of silently choosing a slot.
+:select_source_span_slot<source:bytes spans:array call:bytes> -> array {
+    [result::2 :array_new];
+    [spans_size::spans :array_len];
+    [spans_valid::spans_size 8 >= spans 0 :array_get 1 = :and
+        spans 1 :array_get 0 > :and spans 1 :array_get 3 <= :and];
+    [count::spans_valid ?{ spans 1 :array_get; }:{ 0; }];
+    [match_count::0];
+    [selected::0];
+    [slot::0];
+    3 #{
+        slot count < ?{
+            [base::slot 2 * 2 +];
+            source spans base :array_get spans base 1 + :array_get call
+                :source_span_name_matches ?{
+                match_count 1 + -> match_count;
+                slot -> selected;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        slot 1 + -> slot;
+    };
+    [accepted::spans_valid match_count 1 = :and];
+    result 0 accepted ?{ 1; }:{ 0; } :array_set;
+    result 1 selected :array_set;
+    result;
+};
+
+// Source-file entry point with name-aware linking. The call name selects the
+// record slot, while the existing arity dispatcher still validates contracts
+// and emits the real one-/two-/three-function JBC0 layout.
+:emit_main_from_source_span_named_parameter_functions<source:bytes call:bytes argument:word> -> bytes {
+    [spans::source :parse_function_spans];
+    [selection::source spans call :select_source_span_slot];
+    [selection_valid::selection 0 :array_get 1 =];
+    [output::selection_valid ?{
+        source selection 1 :array_get argument
+            :emit_main_from_source_span_parameter_functions;
+    }:{
+        0 :bytes_new;
+    }];
+    selection :array_free;
+    spans :array_free;
+    output;
+};
+
+
+// Lower one wide source span to the compact metadata used by the bounded
+// linear function writer. All temporary source/IR arrays are owned here; the
+// caller receives only the five-word metadata descriptor.
+:source_span_linear_metadata<source:bytes spans:array slot:word> -> array {
+    [base::slot 2 * 2 +];
+    [unit::source spans base :array_get spans base 1 + :array_get
+        :function_source_from_span];
+    [header::unit :parse_function_header];
+    [instructions::unit :lower_linear_function_source];
+    [shape::instructions :linear_function_code_shape];
+    [metadata::header instructions shape :linear_parameter_function_metadata];
+    shape :array_free;
+    instructions :array_free;
+    header :array_free;
+    unit :bytes_free;
+    metadata;
+};
+
+// Wide counterpart of the legacy three-slot selector. The result is
+// [valid, selected_slot], and exactly one source declaration must match.
+:select_source_span_wide_slot<source:bytes spans:array call:bytes> -> array {
+    [result::2 :array_new];
+    [spans_size::spans :array_len];
+    [spans_valid::spans_size 18 >= spans 0 :array_get 1 = :and
+        spans 1 :array_get 0 > :and spans 1 :array_get 8 <= :and];
+    [count::spans_valid ?{ spans 1 :array_get; }:{ 0; }];
+    [match_count::0];
+    [selected::0];
+    [slot::0];
+    8 #{
+        slot count < ?{
+            [base::slot 2 * 2 +];
+            source spans base :array_get spans base 1 + :array_get call
+                :source_span_name_matches ?{
+                match_count 1 + -> match_count;
+                slot -> selected;
+            }:{
+                0 0 + :drop;
+            };
+        }:{
+            0 0 + :drop;
+        };
+        slot 1 + -> slot;
+    };
+    [accepted::spans_valid match_count 1 = :and];
+    result 0 accepted ?{ 1; }:{ 0; } :array_set;
+    result 1 selected :array_set;
+    result;
+};
+
+// Emit a real JBC0 function table for one to eight typed one-parameter linear
+// declarations. Function records are measured and then written by a second
+// pass, so no synthetic slots or guessed offsets are used. The whole artifact
+// remains bounded by the byte-oriented self-host writer's 255-byte limit.
+:emit_main_from_source_span_wide_parameter_functions_with_spans<source:bytes spans:array slot:word argument:word> -> bytes {
+    [spans_size::spans :array_len];
+    [spans_valid::spans_size 18 >= spans 0 :array_get 1 = :and
+        spans 1 :array_get 0 > :and spans 1 :array_get 8 <= :and];
+    [count::spans_valid ?{ spans 1 :array_get; }:{ 0; }];
+    [slot_valid::spans_valid slot count < :and];
+    [all_valid::spans_valid slot_valid :and];
+    [function_total::0];
+    [main_parameter_type::0];
+    [main_return_type::0];
+    [index::0];
+    8 #{
+        index count < ?{
+            [metadata::source spans index :source_span_linear_metadata];
+            metadata 0 :array_get 1 = ?{
+                0 0 + :drop;
+            }:{
+                false -> all_valid;
+            };
+            [function_bytes::metadata 2 :array_get];
+            [sum_safe::function_total 255 <=
+                function_bytes 255 function_total - <= :and];
+            sum_safe ?{
+                function_total function_bytes + -> function_total;
+            }:{
+                false -> all_valid;
+            };
+            index slot = ?{
+                metadata 3 :array_get -> main_parameter_type;
+                metadata 4 :array_get -> main_return_type;
+            }:{
+                0 0 + :drop;
+            };
+            metadata :array_free;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    [argument_valid::main_parameter_type 1 = ?{ argument 1 <=; }:{ true; }];
+    [main_code_bytes::main_return_type 1 = ?{ 20; }:{ 6; }];
+    [overhead::36 main_code_bytes +];
+    [total_size_safe::function_total 255 overhead - <=];
+    [count_range_valid::count 0 > count 8 <= :and];
+    [valid::all_valid count_range_valid :and argument_valid :and
+        total_size_safe :and];
+    [output::valid ?{
+        [main_start::22 function_total +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start main_code_bytes +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 count :u32_from_word :write_u32;
+
+        [cursor::22];
+        [write_index::0];
+        8 #{
+            write_index count < ?{
+                [base::write_index 2 * 2 +];
+                [unit::source spans base :array_get spans base 1 + :array_get
+                    :function_source_from_span];
+                [header::unit :parse_function_header];
+                [instructions::unit :lower_linear_function_source];
+                [next::out cursor unit header instructions :write_linear_function];
+                next -> cursor;
+                instructions :array_free;
+                header :array_free;
+                unit :bytes_free;
+            }:{
+                0 0 + :drop;
+            };
+            write_index 1 + -> write_index;
+        };
+
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 3 :u32_from_word :write_u32;
+        out main_code_start main_parameter_type main_return_type argument slot
+            :linear_write_parameter_main :drop;
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+    output;
+};
+
+// Public wide source-file entry points. Name linking happens before the
+// second-pass writer and therefore cannot fall back to an arbitrary numeric
+// slot when the call is unknown or ambiguous.
+:emit_main_from_source_span_wide_parameter_functions<source:bytes slot:word argument:word> -> bytes {
+    [spans::source :parse_function_spans_wide];
+    [output::source spans slot argument
+        :emit_main_from_source_span_wide_parameter_functions_with_spans];
+    spans :array_free;
+    output;
+};
+
+:emit_main_from_source_span_wide_named_parameter_functions<source:bytes call:bytes argument:word> -> bytes {
+    [spans::source :parse_function_spans_wide];
+    [selection::source spans call :select_source_span_wide_slot];
+    [selection_valid::selection 0 :array_get 1 =];
+    [output::selection_valid ?{
+        source spans selection 1 :array_get argument
+            :emit_main_from_source_span_wide_parameter_functions_with_spans;
+    }:{
+        0 :bytes_new;
+    }];
+    selection :array_free;
+    spans :array_free;
+    output;
+};
+
+// The wide source-span bridge above is intentionally one-parameter. This
+// metadata slice keeps the two-parameter ABI explicit instead of pretending
+// that a second source parameter can be written into the one-parameter record.
+:source_span_two_parameter_metadata<source:bytes spans:array slot:word> -> array {
+    [metadata::6 :array_new];
+    [base::slot 2 * 2 +];
+    [unit::source spans base :array_get spans base 1 + :array_get
+        :function_source_from_span];
+    [header::unit :parse_function_header];
+    [instructions::unit :lower_linear_function_source];
+    [shape::instructions :linear_function_code_shape];
+    [header_valid::header 0 :array_get 1 =];
+    [parameter_count::header 3 :array_get];
+    [parameter_bool_mask::header 8 :array_get];
+    [parameter_mask_valid::parameter_bool_mask 3 <=];
+    [return_code::header 4 :array_get];
+    [return_ir_type::return_code 1 = ?{ 1; }:{
+        return_code 2 = ?{ 2; }:{ 255; };
+    }];
+    [return_type::return_code 2 = ?{ 1; }:{ 0; }];
+    [name_length::header 2 :array_get];
+    [name_valid::name_length 0 > name_length 32 <= :and];
+    [ir_valid::shape 0 :array_get 1 =];
+    [result_type::instructions header :linear_function_result_type];
+    [result_valid::result_type return_ir_type =];
+    [size_valid::name_length 216 <= ?{
+        [code_room::216 name_length -];
+        shape 1 :array_get code_room <=;
+    }:{ false; }];
+    [function_bytes::size_valid ?{
+        39 name_length + shape 1 :array_get +;
+    }:{ 0; }];
+    [first_type::parameter_bool_mask 1 & 0 != ?{ 1; }:{ 0; }];
+    [second_type::parameter_bool_mask 2 & 0 != ?{ 1; }:{ 0; }];
+    [valid::header_valid parameter_count 2 = :and
+        parameter_mask_valid :and
+        return_code 1 = return_code 2 = :or :and
+        name_valid :and ir_valid :and result_valid :and size_valid :and];
+    metadata 0 valid ?{ 1; }:{ 0; } :array_set;
+    metadata 1 name_length :array_set;
+    metadata 2 function_bytes :array_set;
+    metadata 3 first_type :array_set;
+    metadata 4 second_type :array_set;
+    metadata 5 return_type :array_set;
+    shape :array_free;
+    instructions :array_free;
+    header :array_free;
+    unit :bytes_free;
+    metadata;
+};
+
+// Emit a real JBC0 table for one to eight two-parameter linear declarations.
+// The main call uses two literal arguments and preserves the declared result
+// boundary; every function record is measured before the write pass.
+:emit_main_from_source_span_wide_two_parameter_functions_with_spans<source:bytes spans:array slot:word first:word second:word> -> bytes {
+    [spans_size::spans :array_len];
+    [spans_valid::spans_size 18 >= spans 0 :array_get 1 = :and
+        spans 1 :array_get 0 > :and spans 1 :array_get 8 <= :and];
+    [count::spans_valid ?{ spans 1 :array_get; }:{ 0; }];
+    [slot_valid::spans_valid slot count < :and];
+    [all_valid::spans_valid slot_valid :and];
+    [function_total::0];
+    [first_type::0];
+    [second_type::0];
+    [main_return_type::0];
+    [index::0];
+    8 #{
+        index count < ?{
+            [metadata::source spans index :source_span_two_parameter_metadata];
+            metadata 0 :array_get 1 = ?{
+                0 0 + :drop;
+            }:{
+                false -> all_valid;
+            };
+            [function_bytes::metadata 2 :array_get];
+            [sum_safe::function_total 255 <=
+                function_bytes 255 function_total - <= :and];
+            sum_safe ?{
+                function_total function_bytes + -> function_total;
+            }:{
+                false -> all_valid;
+            };
+            index slot = ?{
+                metadata 3 :array_get -> first_type;
+                metadata 4 :array_get -> second_type;
+                metadata 5 :array_get -> main_return_type;
+            }:{
+                0 0 + :drop;
+            };
+            metadata :array_free;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    [first_argument_valid::first_type 1 = ?{ first 1 <=; }:{ true; }];
+    [second_argument_valid::second_type 1 = ?{ second 1 <=; }:{ true; }];
+    [main_code_bytes::main_return_type 1 = ?{ 22; }:{ 8; }];
+    [overhead::36 main_code_bytes +];
+    [total_size_safe::function_total 255 overhead - <=];
+    [count_range_valid::count 0 > count 8 <= :and];
+    [valid::all_valid count_range_valid :and first_argument_valid :and
+        second_argument_valid :and total_size_safe :and];
+    [output::valid ?{
+        [main_start::22 function_total +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start main_code_bytes +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 count :u32_from_word :write_u32;
+
+        [cursor::22];
+        [write_index::0];
+        8 #{
+            write_index count < ?{
+                [base::write_index 2 * 2 +];
+                [unit::source spans base :array_get spans base 1 + :array_get
+                    :function_source_from_span];
+                [header::unit :parse_function_header];
+                [instructions::unit :lower_linear_function_source];
+                [next::out cursor unit header instructions
+                    :write_linear_two_parameter_function];
+                next -> cursor;
+                instructions :array_free;
+                header :array_free;
+                unit :bytes_free;
+            }:{
+                0 0 + :drop;
+            };
+            write_index 1 + -> write_index;
+        };
+
+        out main_start 0 :u16_from_word :write_u16;
+        out main_start 2 + 4 :u32_from_word :write_u32;
+        out main_code_start first_type second_type main_return_type first second slot
+            :linear_write_two_parameter_main :drop;
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+    output;
+};
+
+:emit_main_from_source_span_wide_named_two_parameter_functions<source:bytes call:bytes first:word second:word> -> bytes {
+    [spans::source :parse_function_spans_wide];
+    [selection::source spans call :select_source_span_wide_slot];
+    [selection_valid::selection 0 :array_get 1 =];
+    [output::selection_valid ?{
+        source spans selection 1 :array_get first second
+            :emit_main_from_source_span_wide_two_parameter_functions_with_spans;
+    }:{
+        0 :bytes_new;
+    }];
+    selection :array_free;
+    spans :array_free;
+    output;
+};
+
+// Unified bounded metadata for one- and two-parameter source declarations.
+// The descriptor is [valid, name_length, function_bytes, parameter_count,
+// first_type, second_type, return_type].
+:source_span_parameter_metadata_with_table<source:bytes spans:array slot:word table:array> -> array {
+    [metadata::7 :array_new];
+    [base::slot 2 * 2 +];
+    [unit::source spans base :array_get spans base 1 + :array_get
+        :function_source_from_span];
+    [header::unit :parse_function_header];
+    [instructions::unit table :lower_linear_function_source_with_table];
+    [shape::instructions :linear_function_code_shape];
+    [header_valid::header 0 :array_get 1 =];
+    [parameter_count::header 3 :array_get];
+    [parameter_count_valid::parameter_count 1 = parameter_count 2 = :or];
+    [parameter_bool_mask::header 8 :array_get];
+    [parameter_mask_valid::parameter_count 1 = ?{
+        parameter_bool_mask 1 <=;
+    }:{
+        parameter_bool_mask 3 <=;
+    }];
+    [return_code::header 4 :array_get];
+    [return_ir_type::return_code 1 = ?{ 1; }:{
+        return_code 2 = ?{ 2; }:{ 255; };
+    }];
+    [return_type::return_code 2 = ?{ 1; }:{ 0; }];
+    [name_length::header 2 :array_get];
+    [name_valid::name_length 0 > name_length 32 <= :and];
+    [ir_valid::shape 0 :array_get 1 =];
+    [result_type::instructions header :linear_function_result_type];
+    [result_valid::result_type return_ir_type =];
+    [record_overhead::parameter_count 1 = ?{ 33; }:{ 39; }];
+    [size_valid::parameter_count_valid name_length 0 > :and
+        name_length 255 record_overhead - <= :and ?{
+        [code_room::255 record_overhead - name_length -];
+        shape 1 :array_get code_room <=;
+    }:{ false; }];
+    [function_bytes::size_valid ?{
+        record_overhead name_length + shape 1 :array_get +;
+    }:{ 0; }];
+    [first_type::parameter_bool_mask 1 & 0 != ?{ 1; }:{ 0; }];
+    [second_type::parameter_count 2 = ?{
+        parameter_bool_mask 2 & 0 != ?{ 1; }:{ 0; };
+    }:{ 0; }];
+    [valid::header_valid parameter_count_valid :and
+        parameter_mask_valid :and
+        return_code 1 = return_code 2 = :or :and
+        name_valid :and ir_valid :and result_valid :and size_valid :and];
+    metadata 0 valid ?{ 1; }:{ 0; } :array_set;
+    metadata 1 name_length :array_set;
+    metadata 2 function_bytes :array_set;
+    metadata 3 parameter_count :array_set;
+    metadata 4 first_type :array_set;
+    metadata 5 second_type :array_set;
+    metadata 6 return_type :array_set;
+    shape :array_free;
+    instructions :array_free;
+    header :array_free;
+    unit :bytes_free;
+    metadata;
+};
+
+:source_span_parameter_metadata<source:bytes spans:array slot:word> -> array {
+    [table::0 :array_new];
+    [metadata::source spans slot table :source_span_parameter_metadata_with_table];
+    table :array_free;
+    metadata;
+};
+
+// Build the bounded direct-call table used while lowering every function body.
+// The table is intentionally capped at three records because the compact JBC0
+// bridge stores all source-span metadata in one-byte offsets.
+:source_span_call_table<source:bytes spans:array> -> array {
+    [spans_size::spans :array_len];
+    [spans_valid::spans_size 18 >= spans 0 :array_get 1 = :and
+        spans 1 :array_get 0 > :and spans 1 :array_get 8 <= :and];
+    [count::spans_valid ?{ spans 1 :array_get; }:{ 0; }];
+    [table_count::count 3 <= ?{ count; }:{ 3; }];
+    [table::table_count 0 > ?{ table_count :call_table_new; }:{ 0 :array_new; }];
+    [table_size::table :array_len];
+    [table_shape::table_size 2 >= ?{
+        table 0 :array_get 1 = table 1 :array_get table_count = :and;
+    }:{ false; }];
+    [all_valid::spans_valid count 0 > :and table_shape :and];
+    [index::0];
+    3 #{
+        index table_count < ?{
+            [base::index 2 * 2 +];
+            [unit::source spans base :array_get spans base 1 + :array_get
+                :function_source_from_span];
+            [header::unit :parse_function_header];
+            [header_valid::header 0 :array_get 1 =];
+            [parameter_count::header 3 :array_get];
+            [parameter_count_valid::parameter_count 1 = parameter_count 2 = :or];
+            [parameter_bool_mask::header 8 :array_get];
+            [parameter_mask_valid::parameter_count 1 = ?{
+                parameter_bool_mask 1 <=;
+            }:{
+                parameter_bool_mask 3 <=;
+            }];
+            [argument_mask::parameter_count 1 = ?{
+                parameter_bool_mask 1 & 0 = ?{ 1; }:{ 2; };
+            }:{
+                parameter_count 2 = ?{
+                    [first_mask::parameter_bool_mask 1 & 0 = ?{ 1; }:{ 2; }];
+                    [second_mask::parameter_bool_mask 2 & 0 = ?{ 4; }:{ 8; }];
+                    first_mask second_mask +;
+                }:{ 0; };
+            }];
+            [return_code::header 4 :array_get];
+            [return_type::return_code 1 = ?{ 1; }:{
+                return_code 2 = ?{ 2; }:{ 255; };
+            }];
+            [name_length::header 2 :array_get];
+            [name_valid::name_length 0 > name_length 32 <= :and];
+            [signature_valid::parameter_count argument_mask return_type
+                :call_table_signature_valid];
+            [definition_valid::header_valid parameter_count_valid :and
+                parameter_mask_valid :and name_valid :and signature_valid :and];
+            definition_valid ?{
+                [name::unit :symbol_payload_after_colon];
+                table index name parameter_count argument_mask return_type 0
+                    :call_table_put_signature -> table;
+                [record_base::index 37 * 2 +];
+                [record_valid::table record_base :array_get 0 >
+                    table record_base name :call_table_record_name_matches :and];
+                record_valid ?{
+                    0 0 + :drop;
+                }:{
+                    false -> all_valid;
+                };
+                name :array_free;
+            }:{
+                false -> all_valid;
+            };
+            header :array_free;
+            unit :bytes_free;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    // Parse the bounded definitions repeatedly so a state/may-trap effect can
+    // flow through a direct-call chain even when the callee appears later.
+    3 #{
+        all_valid ?{
+            [effect_index::0];
+            3 #{
+                effect_index table_count < ?{
+                    [effect_base::effect_index 2 * 2 +];
+                    [effect_unit::source spans effect_base :array_get
+                        spans effect_base 1 + :array_get
+                        :function_source_from_span];
+                    [definition::effect_unit table
+                        :parse_function_definition_with_table];
+                    [definition_valid::definition 0 :array_get 1 =];
+                    definition_valid ?{
+                        [summary_effect::definition 10 :array_get];
+                        table effect_index summary_effect
+                            :call_table_set_effect -> table;
+                    }:{
+                        false -> all_valid;
+                    };
+                    definition :array_free;
+                    effect_unit :bytes_free;
+                }:{
+                    0 0 + :drop;
+                };
+                effect_index 1 + -> effect_index;
+            };
+        }:{
+            0 0 + :drop;
+        };
+    };
+    all_valid ?{
+        0 0 + :drop;
+    }:{
+        table_size 2 >= ?{
+            table 0 0 :array_set;
+        }:{
+            0 0 + :drop;
+        };
+    };
+    table;
+};
+
+// Emit a mixed one-/two-parameter table. The selected function's signature
+// controls both argument validation and the main instruction shape; no
+// one-parameter record is used as a silent fallback for a two-parameter body.
+:emit_main_from_source_span_wide_functions_with_spans<source:bytes spans:array slot:word first:word second:word> -> bytes {
+    [spans_size::spans :array_len];
+    [spans_valid::spans_size 18 >= spans 0 :array_get 1 = :and
+        spans 1 :array_get 0 > :and spans 1 :array_get 8 <= :and];
+    [count::spans_valid ?{ spans 1 :array_get; }:{ 0; }];
+    [call_table::source spans :source_span_call_table];
+    [call_table_valid::call_table 0 :array_get 1 =];
+    [slot_valid::spans_valid slot count < :and];
+    [all_valid::spans_valid slot_valid :and call_table_valid :and];
+    [function_total::0];
+    [selected_parameter_count::0];
+    [selected_first_type::0];
+    [selected_second_type::0];
+    [selected_return_type::0];
+    [index::0];
+    8 #{
+        index count < ?{
+            [metadata::source spans index call_table :source_span_parameter_metadata_with_table];
+            metadata 0 :array_get 1 = ?{
+                0 0 + :drop;
+            }:{
+                false -> all_valid;
+            };
+            [function_bytes::metadata 2 :array_get];
+            [sum_safe::function_total 255 <=
+                function_bytes 255 function_total - <= :and];
+            sum_safe ?{
+                function_total function_bytes + -> function_total;
+            }:{
+                false -> all_valid;
+            };
+            index slot = ?{
+                metadata 3 :array_get -> selected_parameter_count;
+                metadata 4 :array_get -> selected_first_type;
+                metadata 5 :array_get -> selected_second_type;
+                metadata 6 :array_get -> selected_return_type;
+            }:{
+                0 0 + :drop;
+            };
+            metadata :array_free;
+        }:{
+            0 0 + :drop;
+        };
+        index 1 + -> index;
+    };
+    [first_argument_valid::selected_first_type 1 = ?{ first 1 <=; }:{ true; }];
+    [second_argument_valid::selected_parameter_count 2 = ?{
+        selected_second_type 1 = ?{ second 1 <=; }:{ true; };
+    }:{ true; }];
+    [main_code_bytes::selected_parameter_count 1 = ?{
+        selected_return_type 1 = ?{ 20; }:{ 6; };
+    }:{
+        selected_return_type 1 = ?{ 22; }:{ 8; };
+    }];
+    [overhead::36 main_code_bytes +];
+    [total_size_safe::function_total 255 overhead - <=];
+    [count_range_valid::count 0 > count 8 <= :and];
+    [selected_arity_valid::selected_parameter_count 1 =
+        selected_parameter_count 2 = :or];
+    [valid::all_valid count_range_valid :and selected_arity_valid :and
+        first_argument_valid :and second_argument_valid :and
+        total_size_safe :and];
+    [output::valid ?{
+        [main_start::22 function_total +];
+        [main_code_start::main_start 6 +];
+        [checksum_start::main_code_start main_code_bytes +];
+        [total_length::checksum_start 8 +];
+        [out::total_length :bytes_new];
+
+        out 0 74 :bytes_set;
+        out 1 66 :bytes_set;
+        out 2 67 :bytes_set;
+        out 3 48 :bytes_set;
+        out 4 16 :u16_from_word :write_u16;
+        out 6 8 :bytes_set;
+        out 7 0 :bytes_set;
+        out 8 0 :u64_from_word :write_u64;
+        out 16 0 :u16_from_word :write_u16;
+        out 18 count :u32_from_word :write_u32;
+
+        [cursor::22];
+        [write_index::0];
+        8 #{
+            write_index count < ?{
+                [base::write_index 2 * 2 +];
+                [unit::source spans base :array_get spans base 1 + :array_get
+                    :function_source_from_span];
+                [header::unit :parse_function_header];
+                [instructions::unit call_table :lower_linear_function_source_with_table];
+                [parameter_count::header 3 :array_get];
+                [next::parameter_count 1 = ?{
+                    out cursor unit header instructions
+                        :write_linear_function;
+                }:{
+                    out cursor unit header instructions
+                        :write_linear_two_parameter_function;
+                }];
+                next -> cursor;
+                instructions :array_free;
+                header :array_free;
+                unit :bytes_free;
+            }:{
+                0 0 + :drop;
+            };
+            write_index 1 + -> write_index;
+        };
+
+        out main_start 0 :u16_from_word :write_u16;
+        selected_parameter_count 1 = ?{
+            out main_start 2 + 3 :u32_from_word :write_u32;
+            out main_code_start selected_first_type selected_return_type first slot
+                :linear_write_parameter_main :drop;
+        }:{
+            out main_start 2 + 4 :u32_from_word :write_u32;
+            out main_code_start selected_first_type selected_second_type
+                selected_return_type first second slot
+                :linear_write_two_parameter_main :drop;
+        };
+        [checksum::out checksum_start :fnv1a_prefix];
+        out checksum_start checksum :write_u64;
+        out;
+    }:{
+        0 :bytes_new;
+    }];
+    call_table :array_free;
+    output;
+};
+
+:emit_main_from_source_span_wide_named_functions<source:bytes call:bytes first:word second:word> -> bytes {
+    [spans::source :parse_function_spans_wide];
+    [selection::source spans call :select_source_span_wide_slot];
+    [selection_valid::selection 0 :array_get 1 =];
+    [output::selection_valid ?{
+        source spans selection 1 :array_get first second
+            :emit_main_from_source_span_wide_functions_with_spans;
+    }:{
+        0 :bytes_new;
+    }];
+    selection :array_free;
+    spans :array_free;
+    output;
+};

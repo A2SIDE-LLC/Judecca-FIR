@@ -1,0 +1,1183 @@
+{
+  "schema": 1,
+  "plan_revision": "2.0",
+  "language_release": "0.3.0-dev",
+  "status_policy": {
+    "NOT_RUN": "시험 증거가 아직 연결되지 않음",
+    "PASS": "실제 실행 증거와 검토가 연결됨",
+    "FAIL": "필수 조건 미충족"
+  },
+  "gates": [
+    {
+      "id": "G0-01",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g0.json"
+      ]
+    },
+    {
+      "id": "G0-02",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g0.json"
+      ]
+    },
+    {
+      "id": "G0-03",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g0.json"
+      ]
+    },
+    {
+      "id": "G0-04",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g0.json"
+      ]
+    },
+    {
+      "id": "G1-01",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-02",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-03",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-04",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-05",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-06",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-07",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-08",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-09",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-10",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-11",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-12",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-13",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-14",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-15",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "G1-16",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1_16.json"
+      ]
+    },
+    {
+      "id": "G1-17",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-18",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-19",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-20",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-21",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-22",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-23",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g1.json"
+      ]
+    },
+    {
+      "id": "G1-24",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "G2-01",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g2.json"
+      ]
+    },
+    {
+      "id": "G2-02",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g2.json"
+      ]
+    },
+    {
+      "id": "G2-03",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g2.json"
+      ]
+    },
+    {
+      "id": "G2-04",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g2.json"
+      ]
+    },
+    {
+      "id": "G2-05",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g2.json"
+      ]
+    },
+    {
+      "id": "G2-06",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g2.json"
+      ]
+    },
+    {
+      "id": "G2-07",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g2.json"
+      ]
+    },
+    {
+      "id": "G2-08",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g2.json"
+      ]
+    },
+    {
+      "id": "G3-01",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G3-02",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G3-03",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G3-04",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G3-05",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G3-06",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G3-07",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G3-08",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G3-09",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G3-10",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g3.json"
+      ]
+    },
+    {
+      "id": "G4-01",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g4.json"
+      ]
+    },
+    {
+      "id": "G4-02",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g4.json"
+      ]
+    },
+    {
+      "id": "G4-03",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g4.json"
+      ]
+    },
+    {
+      "id": "G4-04",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g4.json"
+      ]
+    },
+    {
+      "id": "G4-05",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g4.json"
+      ]
+    },
+    {
+      "id": "G4-06",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g4.json"
+      ]
+    },
+    {
+      "id": "G4-07",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g4.json"
+      ]
+    },
+    {
+      "id": "G4-08",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g4.json"
+      ]
+    },
+    {
+      "id": "G5-01",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g5.json"
+      ]
+    },
+    {
+      "id": "G5-02",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g5.json"
+      ]
+    },
+    {
+      "id": "G5-03",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g5.json"
+      ]
+    },
+    {
+      "id": "G5-04",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g5.json"
+      ]
+    },
+    {
+      "id": "G5-05",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g5.json"
+      ]
+    },
+    {
+      "id": "G5-06",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g5.json"
+      ]
+    },
+    {
+      "id": "G5-07",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g5.json"
+      ]
+    },
+    {
+      "id": "G5-08",
+      "status": "NOT_RUN",
+      "evidence": [
+        "ci/evidence/performance_baseline.json",
+        "ci/evidence/performance_b12_dynamic.json",
+        "ci/evidence/performance_b13_cold.json",
+        "ci/evidence/performance_b14_churn.json",
+        "ci/evidence/performance_b15_recording.json",
+        "ci/evidence/performance_b16_cache.json",
+        "ci/evidence/performance_b18_integration.json",
+        "ci/evidence/performance_final_reference.json",
+        "ci/evidence/perf_gates_summary.json"
+      ],
+      "reason": "isa_compatibility 호스트 증적 대기"
+    },
+    {
+      "id": "G6-01",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g6.json"
+      ]
+    },
+    {
+      "id": "G6-02",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "G6-03",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g6.json"
+      ]
+    },
+    {
+      "id": "G6-04",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g6.json"
+      ]
+    },
+    {
+      "id": "G6-05",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g6.json"
+      ]
+    },
+    {
+      "id": "G6-06",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g6.json"
+      ]
+    },
+    {
+      "id": "G7-01",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g7.json"
+      ]
+    },
+    {
+      "id": "G7-02",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g7.json",
+        "ci/evidence/g7_fixed_point.json"
+      ]
+    },
+    {
+      "id": "G7-03",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g7.json",
+        "ci/evidence/g7_corpus.json"
+      ]
+    },
+    {
+      "id": "G7-04",
+      "status": "NOT_RUN",
+      "evidence": [
+        "ci/evidence/g7_perf.json",
+        "ci/evidence/perf_gates_summary.json"
+      ],
+      "reason": "isa_compatibility 호스트 증적 대기"
+    },
+    {
+      "id": "G7-05",
+      "status": "PASS",
+      "evidence": [
+        "ci/evidence/g7.json"
+      ]
+    },
+    {
+      "id": "G8-01",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "G8-02",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "G8-03",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "G8-04",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "G8-05",
+      "status": "NOT_RUN",
+      "evidence": []
+    },
+    {
+      "id": "G8-06",
+      "status": "NOT_RUN",
+      "evidence": []
+    }
+  ],
+  "development_checks": [
+    {
+      "id": "SMOKE-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- test",
+      "observed": "16 core cases"
+    },
+    {
+      "id": "SMOKE-STATE-OPS-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/state_ops.jud",
+      "observed": "output 3, 21, 143, 142, 158; final state 156, epoch 4"
+    },
+    {
+      "id": "M1-CONFORMANCE",
+      "status": "PASS",
+      "command": "cargo test --test m1_conformance",
+      "observed": "4 tests; 1,600 VM/oracle generated executions; 100 bytecode mutations; 100 trace mutations; session lock conflict"
+    },
+    {
+      "id": "M1-INDIRECT-SNAPSHOT-EFFECT",
+      "status": "PASS",
+      "command": "cargo test rejects_unsupported_and_invalid_programs",
+      "observed": "multi-hop snapshot opener effects were propagated; indirect nesting was rejected with E2101 while an outside call retained one commit"
+    },
+    {
+      "id": "M1-BYTECODE-EFFECT-METADATA",
+      "status": "PASS",
+      "command": "cargo test bytecode_validator_rejects_underreported_effects_and_snapshot_flags",
+      "observed": "loader recomputed opcode effect lower bounds, rejected underreported IO and mismatched snapshot metadata with E5001, and preserved valid artifacts"
+    },
+    {
+      "id": "M1-SSA-PHI-TYPE",
+      "status": "PASS",
+      "command": "cargo test ssa_",
+      "observed": "SSA preserved valid branch results with typed value phi and path-specific context join tokens, restored the outer stack after local initialization, and rejected known-op type mismatches with E8001"
+    },
+    {
+      "id": "M2-MEMORY-CORE",
+      "status": "PASS",
+      "command": "cargo test memory::tests",
+      "observed": "6 tests; typed bounds, stale handle rejection, region mismatch, generation retirement, element budget, snapshot round-trip and malformed snapshot rejection"
+    },
+    {
+      "id": "M2-MEMORY-SURFACE",
+      "status": "PASS",
+      "command": "cargo test bytes_",
+      "observed": "2 tests; VM/oracle differential, bytecode round-trip, bounds error, snapshot write effect rejection"
+    },
+    {
+      "id": "M2-UTF8-SURFACE",
+      "status": "PASS",
+      "command": "cargo test utf8_",
+      "observed": "2 tests; valid UTF-8 scalar/byte length and bytes copy differential, invalid sequence and type rejection"
+    },
+    {
+      "id": "M2-ARRAY-SURFACE",
+      "status": "PASS",
+      "command": "cargo test typed_array_",
+      "observed": "2 tests; typed array VM/oracle differential, bytecode round-trip, snapshot read, write/type mismatch rejection"
+    },
+    {
+      "id": "M2-FIXED-WIDTH",
+      "status": "PASS",
+      "command": "cargo test fixed_width_",
+      "observed": "4 tests; u16/u32/u64 little-endian bytes round-trip, word bridge, wrapping arithmetic/comparison, exact-width and typed narrowing errors, VM/oracle differential, bytecode round-trip"
+    },
+    {
+      "id": "M2-WIDE-ARRAY",
+      "status": "PASS",
+      "command": "cargo test typed_arrays_",
+      "observed": "1 test; array_u16/u32/u64 element-width storage, VM/oracle differential, bytecode round-trip, cross-width/type rejection"
+    },
+    {
+      "id": "M2-FIXED-ARITHMETIC",
+      "status": "PASS",
+      "command": "cargo test fixed_width_arithmetic",
+      "observed": "2 tests; u16/u32/u64 wrapping arithmetic, bit/shift, unsigned comparison, zero-div/shift traps, mixed-width rejection, VM/oracle and bytecode round-trip"
+    },
+    {
+      "id": "M2-RECURSION",
+      "status": "PASS",
+      "command": "cargo test recursion_",
+      "observed": "3 tests; direct/mutual recursion differential, 256-frame boundary differential, explicit return requirement, and E6001 overflow handling"
+    },
+    {
+      "id": "M2-EXECUTION-FRAME-STACK",
+      "status": "PASS",
+      "command": "cargo test recursion_",
+      "observed": "VM and independent oracle function calls, branch bodies, repeat bodies, local initializers, and snapshot continuations run through heap-owned frames/control records; 256-frame boundary and overflow behavior pass"
+    },
+    {
+      "id": "M2-RESULT",
+      "status": "PASS",
+      "command": "cargo test result_",
+      "observed": "2 tests; tagged ok/err flow, function return typing, unwrap/unwrap_or/error behavior, VM/oracle differential and bytecode round-trip"
+    },
+    {
+      "id": "M2-RECORD",
+      "status": "PASS",
+      "command": "cargo test record_",
+      "observed": "4 tests; anonymous fixed two-word product and named word-field schemas, immutable field updates, VM/oracle differential, bytecode round-trip, schema mismatch, and type/return errors"
+    },
+    {
+      "id": "M3-STATE-OPS",
+      "status": "PASS",
+      "command": "cargo test state_operations_",
+      "observed": "1 test; ~1/~2/~3 formulas, all 256 states across representative operands, snapshot single-capture behavior, VM/oracle differential, and bytecode round-trip"
+    },
+    {
+      "id": "M3-DYNAMIC-SLOT",
+      "status": "PASS",
+      "command": "cargo test dynamic_",
+      "observed": "13 filtered unit tests plus 1 integration test; [dynamic] parser/formatter and bytecode round-trip, source and typed candidate build/validation, checked branch/state operations, effect-bound preservation, revision conflict, live activation, fixed pin, logical memory boundary, JDTRACE 1/2/3 serialization, and dynamic replay"
+    },
+    {
+      "id": "M3-DYNAMIC-MEMORY-TRACE",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_memory_matches_vm_and_trace_v3",
+      "observed": "VM/native dynamic source candidate carried persistent logical bytes memory across 3 calls; values, state, epoch, memory, JDTRACE 3 round-trip, and semantic replay matched"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-MEMORY-TRAP",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_memory_trap_preserves_vm_observation",
+      "observed": "native memory trap fell back to the same active VM version, preserving E3101 and the allocation-before-trap memory snapshot; JDTRACE 3 replay matched"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-MAIN",
+      "status": "PASS",
+      "command": "cargo test native_main_uses_activated_dynamic_version_and_memory",
+      "observed": "native top-level main froze the activated dynamic slot image and matched VM output, context, and one logical memory allocation"
+    },
+    {
+      "id": "M5-NATIVE-STATIC-DYNAMIC-CALLEE",
+      "status": "PASS",
+      "command": "cargo test native_static_entry_uses_activated_dynamic_callee",
+      "observed": "static native entry inlined the current activated dynamic callee, changed behavior after revision 2, and separated both cache digests without reverting to the older body"
+    },
+    {
+      "id": "M3-DYNAMIC-SCALAR",
+      "status": "PASS",
+      "command": "cargo test typed_dynamic_scalar_builder_source_and_trace_preserve_width",
+      "observed": "typed DynamicBuilder emitted u16 fixed-width conversion/add operations, source candidate validation and activation preserved the slot contract, u16 wrap matched the VM, and JDTRACE 2 replay preserved scalar type, u64 values, and nonzero initial revision"
+    },
+    {
+      "id": "M3-DYNAMIC-REWRITE-STREAM",
+      "status": "PASS",
+      "command": "cargo test --test m3_dynamic",
+      "observed": "16 builder-generated canonical dynamic fragments with distinct operations, branches, repeats, and state variants were activated in sequence; 16,000 VM/native live calls matched and the resulting activation/call trace replayed successfully"
+    },
+    {
+      "id": "M4-X86-ENCODER",
+      "status": "PASS",
+      "command": "cargo test codegen_x86_64",
+      "observed": "17 tests; System V integer argument order/return, REX.W R8-R15 encoding, arithmetic/immediate/stack/setcc/RBP-relative load-store/division/shift/8-bit rotate opcodes, internal call and forward/backward rel32 label fixups, pure/context word lowering with u8 masking, RBP local frame and parameter assignment, MAY_TRAP status lowering, R10/R11 context ABI and ~0–~3 single-commit lowering, comparisons and structured branch stack convergence, balanced machine-stack spill for deep expressions, static pure/context tail/non-tail call inline with separate callee frame slots, bounded repeat unroll, effect rejection, and invalid ABI rejection"
+    },
+    {
+      "id": "M4-ELF-OBJECT",
+      "status": "PASS",
+      "command": "cargo test object_x86_64",
+      "observed": "5 tests; ELF64 ET_REL header/section/text layout, global function symbol/string tables, external R_X86_64_PLT32 relocation with undefined symbol, freestanding system-ld link/run, and encoder/symbol-name error propagation"
+    },
+    {
+      "id": "M4-CLI-OBJECT",
+      "status": "PASS",
+      "command": "cargo run --quiet -- build examples/native_add_one.jud --target x86_64-linux --emit object --function add_one -o /tmp/judecca-native-add-one.o",
+      "observed": "source compile, pure word lowering, ELF object emission, function selection, and readelf ET_REL inspection"
+    },
+    {
+      "id": "M4-CLI-EXE",
+      "status": "PASS",
+      "command": "cargo run --quiet -- build examples/native_add_one.jud --target x86_64-linux --emit exe --function add_one --argument 41 -o /tmp/judecca-native-add-one",
+      "observed": "freestanding _start wrapper linked with system ld; running the produced executable exits with code 42"
+    },
+    {
+      "id": "M4-CLI-BRANCH-EXE",
+      "status": "PASS",
+      "command": "cargo run --quiet -- build examples/native_choose.jud --target x86_64-linux --emit exe --function choose --argument 5 -o /tmp/judecca-native-choose",
+      "observed": "comparison/setcc and structured branch linked into freestanding executable; argument 5 exits 1 and argument 0 exits 2"
+    },
+    {
+      "id": "M4-CLI-MULTIARG-EXE",
+      "status": "PASS",
+      "command": "cargo run --quiet -- build examples/native_mix.jud --target x86_64-linux --emit exe --function mix --argument 4 --argument 5 -o /tmp/judecca-native-mix",
+      "observed": "two System V word arguments loaded in order; produced freestanding executable exits 27"
+    },
+    {
+      "id": "M4-CLI-STATIC-CALL",
+      "status": "PASS",
+      "command": "cargo run --quiet -- build examples/native_forward.jud --target x86_64-linux --emit exe --function forward --argument 41 -o /tmp/judecca-native-forward",
+      "observed": "program-level lowering inlines a static pure tail-call; produced freestanding executable exits 42"
+    },
+    {
+      "id": "M4-CLI-NONTAIL-CALL",
+      "status": "PASS",
+      "command": "cargo run --quiet -- build examples/native_call.jud --target x86_64-linux --emit exe --function after --argument 41 -o /tmp/judecca-native-call",
+      "observed": "program-level lowering inlines a static pure non-tail call followed by caller arithmetic; produced freestanding executable exits 43"
+    },
+    {
+      "id": "M4-CLI-REPEAT",
+      "status": "PASS",
+      "command": "cargo run --quiet -- build examples/native_repeat.jud --target x86_64-linux --emit exe --function acc --argument 40 -o /tmp/judecca-native-repeat",
+      "observed": "constant stack-preserving repeat unrolled into native code for small counts; larger fixed counts use the native RBP counter loop and remain VM/native semantic targets"
+    },
+    {
+      "id": "M4-CLI-LOCALS",
+      "status": "PASS",
+      "command": "cargo run --quiet -- build examples/native_locals.jud --target x86_64-linux --emit exe --function locals --argument 40 -o /tmp/judecca-native-locals",
+      "observed": "RBP-based word local frame lowers declaration, load, and assignment to native code; produced freestanding executable exits 81"
+    },
+    {
+      "id": "M4-CLI-CHECKED-ARITH",
+      "status": "PASS",
+      "command": "python3 ci/native_checked_smoke.py",
+      "observed": "native /, %, <<, and >> normal results matched VM arithmetic for half=9, remainder=10, shift_left=3, and shift_right=12; div-zero and shift>=8 paths exited through the explicit MAY_TRAP status path"
+    },
+    {
+      "id": "M4-CLI-STATE",
+      "status": "PASS",
+      "command": "python3 ci/native_state_smoke.py",
+      "observed": "context native functions initialized R10 state from --initial-state 7 and matched independent ~0–~3 calculations after two commits: exits 36, 66, 0, and 36; a six-argument context function exited 10"
+    },
+    {
+      "id": "M4-CLI-SNAPSHOT",
+      "status": "PASS",
+      "command": "python3 ci/native_snapshot_smoke.py",
+      "observed": "native snapshot capture reused one R10 state across ~0–~3 body operations and committed R10/R11 once; shared0/shared1/shared2/shared3 exited 22, 142, 74, and 5, after-snapshot state use exited 58, capture-only exited 28, and the snapshot div-zero trap exited 1"
+    },
+    {
+      "id": "M4-CLI-NATIVE-MEMORY",
+      "status": "PASS",
+      "command": "python3 ci/native_memory_smoke.py",
+      "observed": "in-process Linux x86-64 W^X engine executed bytes alloc/set/get/free as 42 and word-array alloc/set/get/free as 17; out-of-bounds and generation-stale handles returned E3101; runtime absolute calls remained rejected by the freestanding ELF path"
+    },
+    {
+      "id": "M4-CLI-NATIVE-UTF8",
+      "status": "PASS",
+      "command": "python3 ci/native_utf8_smoke.py",
+      "observed": "native UTF-8 valid check, scalar length, byte length, bytes copy/free matched VM output in off and metered cache paths; invalid conversion remains E3001"
+    },
+    {
+      "id": "M4-CLI-NATIVE-FIXED-WIDTH",
+      "status": "PASS",
+      "command": "python3 ci/native_fixed_width_smoke.py",
+      "observed": "native u16/u32/u64 fixed-width bytes round trips matched VM output in off and metered cache paths; exact-length violation preserved E3001 in VM and native"
+    },
+    {
+      "id": "M4-CLI-NATIVE-FIXED-ARITH",
+      "status": "PASS",
+      "command": "python3 ci/native_fixed_arithmetic_smoke.py",
+      "observed": "native and VM matched u16/u32/u64 arithmetic, wraparound, unsigned comparison, shift/division semantics, and metered native cache; division-by-zero remained E3001."
+    },
+    {
+      "id": "M4-CLI-NATIVE-TYPED-ARRAY",
+      "status": "PASS",
+      "command": "python3 ci/native_wide_array_smoke.py",
+      "observed": "native u16/u32/u64 array alloc/len/get/set/free and explicit uN_to_word output matched VM output and reclaimed all logical memory; native metered main also matched"
+    },
+    {
+      "id": "M4-CLI-NATIVE-OUTPUT",
+      "status": "PASS",
+      "command": "python3 ci/native_output_smoke.py",
+      "observed": "in-process Linux x86-64 W^X engine preserved logical output order 4,5 and returned 5; the freestanding ELF path rejected the absolute output runtime call with E9001"
+    },
+    {
+      "id": "M4-CLI-NATIVE-MAIN",
+      "status": "PASS",
+      "command": "python3 ci/native_main_smoke.py",
+      "observed": "top-level main without --function matched VM, native off, and native --jit auto output 16 from initial state 7; main arguments were rejected explicitly"
+    },
+    {
+      "id": "M4-CLI-NATIVE-BOOL",
+      "status": "PASS",
+      "command": "python3 ci/native_bool_smoke.py",
+      "observed": "native scalar word/bool function ABI preserved bool inversion and branch results in direct, cache, poll, top-level VM/native, events trace/replay, and freestanding object/exe paths; non-boolean input was rejected with E1001/E2002"
+    },
+    {
+      "id": "M4-CLI-NATIVE-FIXED-SCALAR",
+      "status": "PASS",
+      "command": "python3 ci/native_fixed_scalar_smoke.py",
+      "observed": "native u16/u32/u64 scalar function ABI preserved full-width arguments/results across direct, unmetered cache, fuel, poll, and freestanding paths; bool result and range rejection were checked; typed scalar uses JTRACE 6 u64 arguments/return and artifact replay; JSTATE 3 also preserved last_function/last_value_type/last_value for the u64 result; JSTATE 1/2 remained readable"
+    },
+    {
+      "id": "M5-OPT-CONSTANT-FOLD",
+      "status": "PASS",
+      "command": "cargo test optimizer",
+      "observed": "safe fixed-width constant folding reduces pure arithmetic/comparison sequences, recursively handles snapshot/branch/repeat bodies, preserves divide-by-zero and shift traps, and emits a stable optimization report"
+    },
+    {
+      "id": "M5-OPT-SNAPSHOT-CANCEL",
+      "status": "PASS",
+      "command": "cargo test cancels_exact_snapshot_state_correction_and_keeps_commit",
+      "observed": "all 256 initial u8 states matched VM output, state, epoch and error while the exact correction shrank to one word add; a non-equivalent 1+0 correction was not rewritten"
+    },
+    {
+      "id": "M5-NATIVE-CACHE",
+      "status": "PASS",
+      "command": "cargo test native_engine",
+      "observed": "prepared immutable artifact reused a process-local W^X entry on warm hit without re-preparation, canonical serialized bytecode distinguished an in-place dynamic body change, clear_dynamic reclaimed retired RX entries, and a one-byte quota bypassed insertion without exceeding the code budget"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-SCALAR-FALLBACK",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_scalar_falls_back_to_current_vm_version",
+      "observed": "u16 IO dynamic native lowering was rejected without cache insertion, then the current VM version returned value 10 and output 10 with no state or epoch change"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-SCALAR-CONTEXT",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_scalar_preserves_state_and_snapshot_commit",
+      "observed": "u16 dynamic raw-state and snapshot candidates both returned 18 from input 10 at state 7 and preserved the single context commit to state 36, epoch 1 in the native cache path"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-SCALAR",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_scalar_cache_preserves_fixed_width_and_revision",
+      "observed": "u64 dynamic live and pinned fixed calls preserved the full-width wrap result across revision activation; the process-local dynamic scalar cache recorded a warm hit and did not fall back to an older version"
+    },
+    {
+      "id": "M5-CLI-NATIVE-DYNAMIC-SCALAR",
+      "status": "PASS",
+      "command": "python3 ci/native_dynamic_fixed_scalar_smoke.py",
+      "observed": "CLI native --jit auto executed u16/u32/u64 [dynamic] scalar candidates with full-width wrapping, raw state and ~3 selection, and bool comparison; IO candidates fell back to the same VM version, fuel and poll succeeded, --jit off rejected the candidate with E9001, and native events replayed through the artifact VM path"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-CANDIDATE",
+      "status": "PASS",
+      "command": "python3 ci/native_dynamic_smoke.py",
+      "observed": "explicit --jit auto executed [dynamic] word/scalar call-free arithmetic as 5, branch candidates as 13 and 2, and a state candidate as 12; IO candidates used same-version VM fallback, and default/off native path rejected the same dynamic function with E9001"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-FALLBACK",
+      "status": "PASS",
+      "command": "python3 ci/native_dynamic_smoke.py",
+      "observed": "word dynamic IO candidates were rejected by native lowering and executed the same active VM version instead; output order 4,4 and poll fallback both matched, while --jit off remained an explicit E9001 rejection"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-ACTIVATION",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_runtime_activates_and_falls_back_to_active_vm_version",
+      "observed": "validated source patch advanced the dynamic slot revision, native compiled the new arithmetic candidate, and an unsupported old IO version fell back to that active VM version rather than an older meaning"
+    },
+    {
+      "id": "M5-NATIVE-EVENTS",
+      "status": "PASS",
+      "command": "python3 ci/native_events_smoke.py",
+      "observed": "native top-level main and explicit word-function events traces replayed through the VM with matching output/state/epoch/memory and function return; native full instruction recording remains explicitly rejected."
+    },
+    {
+      "id": "M5-NATIVE-FUEL",
+      "status": "PASS",
+      "command": "cargo test native_engine && python3 ci/native_fuel_smoke.py",
+      "observed": "R13 metering matched VM success/exhaustion at the direct and process-local cache paths; unmetered and metered entries use separate cache profiles, native --jit auto returned 43 and exhausted at E6001, and synthetic main fuel excluded its private return"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-FUEL",
+      "status": "PASS",
+      "command": "python3 ci/native_dynamic_smoke.py",
+      "observed": "[dynamic] word-only candidate used the metered native cache with result 5 at fuel 3 and E6001 at fuel 2, while branch/state behavior and explicit --jit off rejection remained unchanged"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-TRACE",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_runtime_live_trace_replays_native_results",
+      "observed": "NativeDynamicRuntime native live and pinned FixedCodeHandle calls were recorded as the existing DynamicTrace LiveCall/FixedCall events; the trace replayed through the independent VM semantic replay path with matching activation, results, state, and epoch."
+    },
+    {
+      "id": "M5-NATIVE-POLL",
+      "status": "PASS",
+      "command": "python3 ci/native_poll_smoke.py",
+      "observed": "deterministic poll budget matched VM and native direct/cache paths for static, dynamic, and synthetic main executions; exhaustion returned E6001, and poll traces were rejected rather than assigned fuel semantics"
+    },
+    {
+      "id": "M5-NATIVE-DIFFERENTIAL",
+      "status": "PASS",
+      "command": "cargo test native_word_subset_differential",
+      "observed": "reference VM and native matched pure arithmetic over 30 input/state pairs, ~3 state result and context transition, bytes alloc/set/get/free memory snapshot, and E3001 divide-by-zero behavior"
+    },
+    {
+      "id": "M2-MODULE",
+      "status": "PASS",
+      "command": "cargo test modules_",
+      "observed": "3 tests; relative import graph, named record schema ID remap and interface digest invalidation, nested function resolution, formatter round-trip, cycle/duplicate/top-level-body rejection"
+    },
+    {
+      "id": "M2-INCREMENTAL",
+      "status": "PASS",
+      "command": "cargo test incremental_cache",
+      "observed": "1 test; JINC cache miss/hit, validated artifact reuse, unchanged-root scope, dependency invalidation, ABI/effect digest reporting, corrupt-cache rejection"
+    },
+    {
+      "id": "M1-BYTECODE-VALIDATOR",
+      "status": "PASS",
+      "command": "cargo test bytecode_validator_rejects_unknown_effects_and_opcodes",
+      "observed": "1 test; unknown effect bits and binary opcode rejected before execution"
+    },
+    {
+      "id": "SMOKE-BYTES-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/bytes.jud",
+      "observed": "output 65, 66, 4"
+    },
+    {
+      "id": "SMOKE-UTF8-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/utf8.jud",
+      "observed": "output 1, 1, 3, 3"
+    },
+    {
+      "id": "SMOKE-ARRAY-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/array.jud",
+      "observed": "output 19, 23, 4"
+    },
+    {
+      "id": "SMOKE-FIXED-WIDTH-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/fixed_width.jud",
+      "observed": "output 52, 18, 120, 86, 52, 18, 136, 119, 102, 85, 68, 51, 34, 17"
+    },
+    {
+      "id": "SMOKE-ARRAY-WIDE-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/array_wide.jud",
+      "observed": "17-byte output; lengths 2/2/2 and u16/u32/u64 little-endian element payloads"
+    },
+    {
+      "id": "SMOKE-FIXED-ARITHMETIC-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/fixed_arithmetic.jud",
+      "observed": "output 3, 1, 6, 1, 1, 3, 2, 3, 8, 2, 0, 1, 203, 12"
+    },
+    {
+      "id": "SMOKE-RECURSION-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/recursion.jud",
+      "observed": "output 5"
+    },
+    {
+      "id": "SMOKE-RESULT-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/result.jud",
+      "observed": "output 9, 1, 7, 100"
+    },
+    {
+      "id": "SMOKE-RECORD-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/record.jud",
+      "observed": "output 3, 4, 4, 3"
+    },
+    {
+      "id": "SMOKE-RECORD-SCHEMA-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/record_schema.jud",
+      "observed": "output 3, 4, 4, 3, 7"
+    },
+    {
+      "id": "SMOKE-STATE-OPS-EXAMPLE",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/state_ops.jud",
+      "observed": "output 3, 21, 143, 142, 158"
+    },
+    {
+      "id": "SMOKE-MODULE-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- run examples/modules/main.jud",
+      "observed": "relative import math.jud resolved; output 6"
+    },
+    {
+      "id": "SMOKE-INCREMENTAL-CLI",
+      "status": "PASS",
+      "command": "cargo run --quiet -- build examples/modules/main.jud --emit bytecode -o /tmp/judecca-m2-module.jbc --incremental-cache /tmp/judecca-m2-module.jinc (twice)",
+      "observed": "first cache_hit=false invalidated=2; second cache_hit=true unchanged=2; bytecode digest 745eb6632dda6f2d"
+    },
+    {
+      "id": "M2-SESSION-MEMORY",
+      "status": "PASS",
+      "command": "cargo test session_and_trace_preserve_logical_memory_graph",
+      "observed": "1 test; JSTATE 3 and trace initial/final memory graph round-trip"
+    },
+    {
+      "id": "SMOKE-SESSION-BYTES",
+      "status": "PASS",
+      "command": "build session_bytes.jud; session init; run twice; session show",
+      "observed": "output 77 twice; revision=2; memory_objects=2; memory_elements=6"
+    },
+    {
+      "id": "SMOKE-RAW",
+      "status": "PASS",
+      "command": "cargo run -- run examples/raw.jud --initial-state 7",
+      "observed": "output 49"
+    },
+    {
+      "id": "SMOKE-SNAPSHOT",
+      "status": "PASS",
+      "command": "cargo run -- run examples/stable_sum.jud --initial-state 7",
+      "observed": "output 42"
+    },
+    {
+      "id": "SMOKE-SESSION",
+      "status": "PASS",
+      "observed": "three runs 49, 78, 223; state 138; epoch 3; revision 3"
+    },
+    {
+      "id": "SMOKE-REPLAY",
+      "status": "PASS",
+      "observed": "full artifact replay output 49; state 36; epoch 1"
+    },
+    {
+      "id": "SMOKE-NATIVE-BOUNDARY",
+      "status": "PASS",
+      "observed": "native target rejected with E1001; no silent fallback"
+    },
+    {
+      "id": "M5-CLI-DYNAMIC-MEMORY-TRACE",
+      "status": "PASS",
+      "command": "python3 ci/dynamic_memory_smoke.py",
+      "observed": "CLI VM/native patch activated a call-free source candidate that persisted one logical bytes object per call; both JDTRACE 3 artifacts replayed with matching value, state, epoch, and memory"
+    },
+    {
+      "id": "M5-CLI-DYNAMIC-SESSION",
+      "status": "PASS",
+      "command": "python3 ci/dynamic_session_smoke.py",
+      "observed": "CLI VM/native patch persisted JSTATE 4 canonical dynamic slot version, logical memory, and scalar result; a separate resumed run restored revision 1 and value 1, and the JDTRACE 3 patch record replayed"
+    },
+    {
+      "id": "M5-CLI-STATIC-DYNAMIC-CALLEE",
+      "status": "PASS",
+      "command": "python3 ci/native_static_dynamic_callee_smoke.py",
+      "observed": "CLI VM/native static outer entry returned 11 before activation and 12 after restoring dynamic step revision 1; native auto and direct/off both used the frozen current callee image"
+    },
+    {
+      "id": "M5-CLI-DYNAMIC-PATCH-TRACE",
+      "status": "PASS",
+      "command": "python3 ci/dynamic_patch_smoke.py",
+      "observed": "CLI VM/native patch activated a source candidate in scalar slot step, recorded activation and scalar live call as JDTRACE 2, and both artifacts replayed through the semantic VM path with revision 1, value 12, state 7, and epoch 0"
+    },
+    {
+      "id": "M1-SSA-REPEAT-COUNT",
+      "status": "PASS",
+      "command": "cargo test ssa_repeat_unrolls_bounded_counts_and_omits_zero_count_effects",
+      "observed": "bounded three-iteration state repeat preserved repeat_count metadata and emitted three context token advances; zero-count body remained type-checked but contributed no effects, no state opcode, and no runtime state/epoch change"
+    },
+    {
+      "id": "M1-SSA-LOOP-CARRIED",
+      "status": "PASS",
+      "command": "cargo test ssa_repeat_unrolls_bounded_counts_and_omits_zero_count_effects",
+      "observed": "1,025-count repeat emitted loop-carried value phi, header/back-edge context tokens, one body state opcode, and repeat.end; verifier accepted the back-edge and preserved the source count"
+    },
+    {
+      "id": "M4-NATIVE-LARGE-REPEAT",
+      "status": "PASS",
+      "command": "cargo test codegen_x86_64::tests::lowers_bounded_and_large_repeats_with_stack_preservation",
+      "observed": "native pure and context functions with a 1,025-count repeat executed through W^X code and matched the VM in value, state, and epoch; Machine IR used labels, frame counter LoadStack/StoreStack, and rel32 branches"
+    },
+    {
+      "id": "M3-DYNAMIC-STATIC-CALL",
+      "status": "PASS",
+      "command": "cargo test typed_dynamic_builder_calls_allowed_static_scalar_helper",
+      "observed": "DynamicBuilder emitted a call to an exposed non-dynamic pure scalar helper; VM activation and result 12 matched the typed candidate contract"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-STATIC-CALL",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_candidate_inlines_allowed_static_scalar_helper",
+      "observed": "native dynamic cache inlined the permitted static scalar helper, returned 12, retained a native cache entry, and the activation/live-call trace replayed through the VM; unsupported IO candidates remain on same-version VM fallback"
+    },
+    {
+      "id": "M3-DYNAMIC-STATIC-CALL-NEGATIVE",
+      "status": "PASS",
+      "command": "cargo test typed_dynamic_builder_rejects_dynamic_io_and_memory_helpers",
+      "observed": "DynamicBuilder rejected dynamic-slot, IO, and logical-memory helper targets with E7001 before candidate construction"
+    },
+    {
+      "id": "M3-DYNAMIC-SOURCE-STATIC-CALL",
+      "status": "PASS",
+      "command": "cargo test --quiet dynamic_source_candidate",
+      "observed": "source candidates called an exposed non-dynamic pure scalar helper through the same candidate verifier, including a two-argument helper; allowed calls activated with result 12 and dynamic-slot/IO/memory helpers were rejected with E7001"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-STATIC-CALL-REPLAY",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_candidate_inlines_allowed_static_scalar_helper",
+      "observed": "A typed candidate containing a static helper Call serialized in the dynamic activation trace and replayed with matching events, state, and epoch"
+    },
+    {
+      "id": "M5-NATIVE-DYNAMIC-STATIC-HELPER-FALLBACK",
+      "status": "PASS",
+      "command": "cargo test native_dynamic_static_helper_failure_falls_back_to_same_version",
+      "observed": "An accepted typed candidate calling an effect-free but unsupported record helper kept revision 1, returned the new candidate result through VM fallback, left no native cache entry, and replayed matching events"
+    },
+    {
+      "id": "M5-BENCH-CLI",
+      "status": "PASS",
+      "command": "python3 ci/bench_smoke.py",
+      "observed": "JSON manifest benchmark command executed VM and native workloads with warm-up, reusable native cache hit/miss/entry evidence, cache environment identity fields, raw iteration samples, median/p95 timing, compile/artifact fields, profiles, and deterministic output/state observations"
+    },
+    {
+      "id": "M1-VERIFY-JSON",
+      "status": "PASS",
+      "command": "python3 ci/verify_json_smoke.py",
+      "observed": "verify --json reported VERIFIED with explicit structural scope and NOT_CHECKED semantic contract; malformed stack input returned COUNTEREXAMPLE/E2001 with nonzero exit"
+    },
+    {
+      "id": "M5-LAYOUT-SEED",
+      "status": "PASS",
+      "command": "python3 ci/layout_seed_smoke.py",
+      "observed": "Same layout seed produced byte-identical bytecode, a different seed changed the function layout artifact, and the x86-64 freestanding native function retained exit code 43; build output recorded layout_seed and digest"
+    },
+    {
+      "id": "M5-OPT-PROFILE",
+      "status": "PASS",
+      "command": "python3 ci/profile_smoke.py",
+      "observed": "Debug optimization preserved the validated instruction structure, release folded the constant expression, both native profiles retained exit code 43, and the benchmark report recorded debug and release profiles"
+    },
+    {
+      "id": "M5-NATIVE-CACHE-ENV",
+      "status": "PASS",
+      "command": "cargo test native_engine::platform::cache_key_tests",
+      "observed": "Native cache identity carries language, bytecode, native IR, word-width, optimization/metering/poll, runtime ABI, backend build, and detected CPU-feature fields; a nonzero backend and host feature identity are required"
+    }
+  ]
+}

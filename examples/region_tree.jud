@@ -1,0 +1,59 @@
+%u8;
+// B08: Region-allocated binary tree (15 nodes) iterative preorder traversal.
+[val::16 :array_new];
+[left::16 :array_new];
+[right::16 :array_new];
+[stk::16 :array_new];
+
+// Build 15-node complete binary tree (indices 1..15, 0 = null).
+[idx::1];
+15 #{
+    val idx idx 13 * 7 + :array_set;
+    idx 7 <= ?{
+        left idx idx 2 * :array_set;
+        right idx idx 2 * 1 + :array_set;
+    }:{
+        left idx 0 :array_set;
+        right idx 0 :array_set;
+    };
+    idx 1 + -> idx;
+};
+
+// Iterative DFS preorder traversal using region-allocated stack.
+stk 0 1 :array_set;
+[sp::1];
+[visited::0];
+[sum::0];
+[acc::0];
+
+15 #{
+    sp 1 - -> sp;
+    [node::stk sp :array_get];
+    [v::val node :array_get];
+    visited 1 + -> visited;
+    sum v + -> sum;
+    acc 3 * v + -> acc;
+
+    [r::right node :array_get];
+    r 0 > ?{
+        stk sp r :array_set;
+        sp 1 + -> sp;
+    }:{
+    };
+    [l::left node :array_get];
+    l 0 > ?{
+        stk sp l :array_set;
+        sp 1 + -> sp;
+    }:{
+    };
+};
+
+visited !;
+sum !;
+acc !;
+sp !;
+
+stk :array_free;
+right :array_free;
+left :array_free;
+val :array_free;

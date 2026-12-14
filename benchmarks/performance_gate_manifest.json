@@ -1,0 +1,466 @@
+{
+  "schema": 1,
+  "plan_revision": "2.0",
+  "language_release": "0.3.0-dev",
+  "status": "PREPARED",
+  "purpose": "P01-P16 measurement contract and evidence inventory; not final performance-gate evidence",
+  "protocol": {
+    "status": "PREPARED",
+    "warmup_iterations": 5,
+    "measurement_iterations": 30,
+    "cross_order_repetitions": 30,
+    "minimum_kernel_wall_ms": 100,
+    "required_tracks": [
+      "release-poll",
+      "release-fuel",
+      "record-events",
+      "record-full"
+    ],
+    "required_profiles": [
+      "debug",
+      "release"
+    ],
+    "required_observations": [
+      "value",
+      "logical_output",
+      "state",
+      "epoch",
+      "memory",
+      "error"
+    ],
+    "required_metrics": [
+      "cpu_time_ns",
+      "wall_time_ns",
+      "peak_rss_bytes",
+      "code_bytes",
+      "trace_bytes",
+      "allocation_count",
+      "compile_count",
+      "fallback_count",
+      "guard_miss_count"
+    ],
+    "same_policy_rust_baseline": true,
+    "raw_samples_retained": true
+  },
+  "hardware_manifest": {
+    "status": "NOT_RUN",
+    "required_hosts": [
+      "performance_reference",
+      "isa_compatibility"
+    ],
+    "observed_host_for_preparation": "this_run_only",
+    "required_fields": [
+      "cpu_model",
+      "cpu_features",
+      "microcode",
+      "ram_bytes",
+      "os",
+      "kernel",
+      "filesystem",
+      "power_policy",
+      "rustc",
+      "cargo",
+      "linker",
+      "storage_device"
+    ],
+    "reason": "The current preparation run observes one host; the locked two-machine manifest is still missing."
+  },
+  "rust_baseline": {
+    "status": "NOT_RUN",
+    "required_profiles": [
+      "release-poll",
+      "release-fuel"
+    ],
+    "same_algorithm_and_safety_policy": true,
+    "reason": "A separate Rust implementation and raw timing corpus have not been executed yet."
+  },
+  "workloads": [
+    {
+      "id": "B01",
+      "name": "integer accumulation and bit calculation",
+      "status": "PREPARED",
+      "fixture": "examples/raw.jud"
+    },
+    {
+      "id": "B02",
+      "name": "branch distribution",
+      "status": "PREPARED",
+      "fixture": "examples/native_choose.jud"
+    },
+    {
+      "id": "B03",
+      "name": "static function call",
+      "status": "PREPARED",
+      "fixture": "examples/native_forward.jud"
+    },
+    {
+      "id": "B04",
+      "name": "array traversal",
+      "status": "PREPARED",
+      "fixture": "examples/array.jud"
+    },
+    {
+      "id": "B05",
+      "name": "sorting",
+      "status": "PREPARED",
+      "fixture": "examples/sort.jud"
+    },
+    {
+      "id": "B06",
+      "name": "bytes search",
+      "status": "PREPARED",
+      "fixture": "examples/bytes.jud"
+    },
+    {
+      "id": "B07",
+      "name": "text parser",
+      "status": "PREPARED",
+      "fixture": "examples/utf8.jud"
+    },
+    {
+      "id": "B08",
+      "name": "region tree traversal",
+      "status": "PREPARED",
+      "fixture": "examples/region_tree.jud"
+    },
+    {
+      "id": "B09",
+      "name": "raw state operations",
+      "status": "PREPARED",
+      "fixture": "examples/state_ops.jud"
+    },
+    {
+      "id": "B10",
+      "name": "snapshot correction and function composition",
+      "status": "PREPARED",
+      "fixture": "examples/stable_sum.jud"
+    },
+    {
+      "id": "B11",
+      "name": "session state machine",
+      "status": "PREPARED",
+      "fixture": "examples/session_bytes.jud"
+    },
+    {
+      "id": "B12",
+      "name": "warm live dynamic call",
+      "status": "PREPARED",
+      "fixture": "examples/native_dynamic.jud",
+      "reason": "One million native warm dynamic calls have real current-host raw evidence; final P04 still requires the same-policy Rust dispatcher, zero-counter proof, and second host.",
+      "evidence": [
+        "ci/evidence/performance_b12_dynamic.json",
+        "ci/evidence/performance_b12_dynamic_raw.json"
+      ]
+    },
+    {
+      "id": "B13",
+      "name": "cold candidate validation and compilation",
+      "status": "PREPARED",
+      "fixture": null,
+      "reason": "Current host measures candidate actual nodes 17/65/97 with 30 cold samples; final P05 remains pending same-policy Rust and two-host evidence.",
+      "evidence": [
+        "ci/evidence/performance_b13_cold.json"
+      ]
+    },
+    {
+      "id": "B14",
+      "name": "patch churn",
+      "status": "PREPARED",
+      "fixture": null,
+      "reason": "Current host executes 1/10/100/1000 unique dynamic activations with revision and cache-miss checks; final P15 remains pending Rust, second-host, and end-to-end policy comparison.",
+      "evidence": [
+        "ci/evidence/performance_b14_churn.json"
+      ]
+    },
+    {
+      "id": "B15",
+      "name": "events and full recording",
+      "status": "PREPARED",
+      "fixture": null,
+      "reason": "Current host measures VM off/events/full and native off/events with trace bytes; final P10 needs Rust, second host, disk flush, and unsupported-native-full handling.",
+      "evidence": [
+        "ci/evidence/performance_b15_recording.json"
+      ]
+    },
+    {
+      "id": "B16",
+      "name": "cache and guard pressure",
+      "status": "PREPARED",
+      "fixture": null,
+      "reason": "Current host measures 256 state variants, three cache profiles, 16 unique dynamic artifacts, quota bypass, dynamic clear, and 256 replacement/reclamation cycles; final P09 remains pending Rust/second-host/RSS and guard-counter evidence.",
+      "evidence": [
+        "ci/evidence/performance_b16_cache.json"
+      ]
+    },
+    {
+      "id": "B17",
+      "name": "compiler self-build",
+      "status": "NOT_RUN",
+      "fixture": null,
+      "reason": "Self-hosting compiler sources are not present."
+    },
+    {
+      "id": "B18",
+      "name": "J01-J06 integration",
+      "status": "PREPARED",
+      "fixture": null,
+      "reason": "Current host executes J01-J06 through optimized VM/native, state and snapshot assertions, 16 generated rewrite versions x 1,000 inputs, and semantic trace replay; final P15/P16 remain pending Rust/second-host/full artifact corpus.",
+      "evidence": [
+        "ci/evidence/performance_b18_integration.json"
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "id": "P01",
+      "name": "static native",
+      "workloads": [
+        "B01",
+        "B02",
+        "B03",
+        "B04",
+        "B05",
+        "B06",
+        "B07",
+        "B08"
+      ],
+      "ratio_geomean_max": 2.0,
+      "ratio_individual_max": 5.0,
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P02",
+      "name": "state native",
+      "workloads": [
+        "B09",
+        "B10",
+        "B11"
+      ],
+      "ratio_geomean_max": 3.0,
+      "ratio_individual_max": 8.0,
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P03",
+      "name": "default fuel overhead",
+      "workloads": [
+        "B01",
+        "B02",
+        "B03",
+        "B04",
+        "B05",
+        "B06",
+        "B07",
+        "B08",
+        "B09",
+        "B10",
+        "B11",
+        "B12"
+      ],
+      "ratio_geomean_max": 1.75,
+      "ratio_individual_max": 4.0,
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P04",
+      "name": "warm dynamic",
+      "workloads": [
+        "B12"
+      ],
+      "ratio_max": 3.0,
+      "required_zero_counters": [
+        "revalidation",
+        "recompile",
+        "ir_hashing",
+        "heap_allocation"
+      ],
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence.",
+      "prepared_evidence": [
+        "ci/evidence/performance_b12_dynamic.json",
+        "ci/evidence/performance_b12_dynamic_raw.json"
+      ]
+    },
+    {
+      "id": "P05",
+      "name": "cold native compile",
+      "workloads": [
+        "B13"
+      ],
+      "compile_p95_ms_max": 50,
+      "solver_excluded": true,
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence.",
+      "prepared_evidence": [
+        "ci/evidence/performance_b13_cold.json"
+      ]
+    },
+    {
+      "id": "P06",
+      "name": "compile budget",
+      "workloads": [
+        "B13"
+      ],
+      "requires": [
+        "work_cap",
+        "size_cap",
+        "cancel_and_fallback",
+        "no_unbounded_retry"
+      ],
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P07",
+      "name": "IR structural optimization",
+      "workloads": [
+        "B10"
+      ],
+      "requires": [
+        "snapshot_state_read_removed",
+        "commit_retained",
+        "epoch_overflow_check_retained",
+        "scalar_snapshot_heap_allocations_zero"
+      ],
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P08",
+      "name": "mostly static program",
+      "workloads": [
+        "B01",
+        "B02",
+        "B03",
+        "B04",
+        "B05",
+        "B06",
+        "B07",
+        "B08"
+      ],
+      "requires_zero_warm_calls": [
+        "patch_validator",
+        "jit",
+        "cache_dispatch"
+      ],
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P09",
+      "name": "cache and reclamation",
+      "workloads": [
+        "B16"
+      ],
+      "requires": [
+        "per_version_specialization_cap_8",
+        "global_code_byte_cap",
+        "no_live_entry_after_clear"
+      ],
+      "status": "NOT_RUN",
+      "reason": "Prepared current-host cache/lifetime evidence exists; final gate requires the locked two-machine corpus, same-policy comparison, RSS/allocator accounting, and complete guard/specialization scope.",
+      "prepared_evidence": [
+        "ci/evidence/performance_b16_cache.json"
+      ]
+    },
+    {
+      "id": "P10",
+      "name": "recording cost",
+      "workloads": [
+        "B15"
+      ],
+      "full_vm_ratio_geomean_max": 4.0,
+      "native_events_ratio_max": 2.0,
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence.",
+      "prepared_evidence": [
+        "ci/evidence/performance_b15_recording.json"
+      ]
+    },
+    {
+      "id": "P11",
+      "name": "build scaling",
+      "workloads": [
+        "B17"
+      ],
+      "max_time_growth": 20.0,
+      "max_peak_memory_growth": 20.0,
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P12",
+      "name": "warm incremental build",
+      "workloads": [
+        "B17"
+      ],
+      "changed_private_body_ratio_max": 0.5,
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P13",
+      "name": "memory lifetime",
+      "workloads": [
+        "B08",
+        "B14"
+      ],
+      "requires": [
+        "logical_object_reclaim",
+        "ir_reclaim",
+        "native_entry_reclaim",
+        "rss_cause_breakdown"
+      ],
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P14",
+      "name": "durable save cost",
+      "workloads": [
+        "B11"
+      ],
+      "ratio_max": 3.0,
+      "fsync_reported_separately": true,
+      "status": "NOT_RUN",
+      "reason": "Final gate requires the full corpus, two-machine manifest, same-policy Rust baseline, and retained raw evidence."
+    },
+    {
+      "id": "P15",
+      "name": "integration and churn",
+      "workloads": [
+        "B14",
+        "B18"
+      ],
+      "jit_auto_total_ratio_max": 2.0,
+      "status": "NOT_RUN",
+      "reason": "Prepared B14/B18 current-host evidence exists; final gate requires same-policy Rust, second host, and full JIT-off/auto end-to-end timing.",
+      "prepared_evidence": [
+        "ci/evidence/performance_b14_churn.json",
+        "ci/evidence/performance_b18_integration.json"
+      ]
+    },
+    {
+      "id": "P16",
+      "name": "meaning and performance together",
+      "workloads": [
+        "B01",
+        "B18"
+      ],
+      "requires": [
+        "same_artifact_conformance",
+        "no_safety_check_removal",
+        "no_dynamic_disable",
+        "fallback_visible"
+      ],
+      "status": "NOT_RUN",
+      "reason": "Prepared B18 same-artifact conformance evidence exists; final gate requires the complete P01-P15 corpus and resource accounting.",
+      "prepared_evidence": [
+        "ci/evidence/performance_b18_integration.json"
+      ]
+    }
+  ]
+}
