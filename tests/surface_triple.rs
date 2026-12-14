@@ -9,7 +9,7 @@ use judecca::{
 const CALC_JDS: &str = r#"
 word u8;
 
-// 1. 유클리드 최대공약수 (재귀)
+// 1. Euclidean GCD (recursive)
 fn gcd(a: word, b: word) -> word {
     if b > 0 {
         gcd(b, a % b)
@@ -18,7 +18,7 @@ fn gcd(a: word, b: word) -> word {
     }
 }
 
-// 2. 모듈러 거듭제곱 (재귀)
+// 2. Modular exponentiation (recursive)
 fn pow_mod(base: word, exp: word, m: word) -> word {
     if exp == 0 {
         1 % m
@@ -27,7 +27,7 @@ fn pow_mod(base: word, exp: word, m: word) -> word {
     }
 }
 
-// 3. 모듈러 팩토리얼 (재귀)
+// 3. Modular factorial (recursive)
 fn fact_mod(n: word, m: word) -> word {
     if n <= 1 {
         1 % m
@@ -36,7 +36,7 @@ fn fact_mod(n: word, m: word) -> word {
     }
 }
 
-// 4. 모듈러 피보나치 (재귀)
+// 4. Modular Fibonacci (recursive)
 fn fib_mod(n: word, m: word) -> word {
     if n <= 1 {
         n % m
@@ -45,7 +45,7 @@ fn fib_mod(n: word, m: word) -> word {
     }
 }
 
-// 5. 연산자 디스패처
+// 5. Operator dispatcher
 fn eval_op(op: word, a: word, b: word) -> word {
     if op == 0 { a + b }
     else if op == 1 { a - b }
@@ -57,14 +57,14 @@ fn eval_op(op: word, a: word, b: word) -> word {
     else { pow_mod(a, b, 251) }
 }
 
-// 6. 복합 수식 평가기
+// 6. Compound expression evaluator
 fn rpn_eval(x: word, y: word, z: word) -> word {
     let t1 = eval_op(0, eval_op(6, x, y), fib_mod(z, 251));
     let t2 = eval_op(5, t1, fact_mod(5, 251));
     eval_op(0, t2, eval_op(7, x % 17, 5))
 }
 
-// 7. 테스트 스위트
+// 7. Test suite
 fn calc_suite(seed: word) -> word {
     let c1 = eval_op(0, 42, 19); print(c1);
     let c2 = eval_op(2, 13, 17); print(c2);
@@ -98,7 +98,7 @@ fn triple_syntax_heaven_purgatory_inferno_stealth_equivalence() {
     let j9_stealth =
         transpile_surface(CALC_JDS, None, TranspileTarget::J9Stealth).expect("jds -> j9-stealth");
     assert_eq!(detect_surface_kind(&j9_stealth, None), SurfaceKind::J9Stealth);
-    assert!(j9_stealth.contains("프로젝트 설정 파일"));
+    assert!(j9_stealth.contains("Project configuration file"));
 
     // All 4 representations compile to identical bytecode & output!
     let expected = vec![61u8, 221, 28, 12, 231, 88, 79];

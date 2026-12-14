@@ -1,5 +1,5 @@
 %u8;
-// 고정 폭 산술은 명시적 builtin으로 선택하며, 결과는 각 폭에서 wrapping한다.
+// Fixed-width arithmetic is selected via explicit builtins and wraps at each width.
 [one16::1 :u16_from_word];
 [two16::2 :u16_from_word];
 [three16::3 :u16_from_word];

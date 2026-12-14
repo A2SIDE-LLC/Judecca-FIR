@@ -1,6 +1,6 @@
 %u8;
 
-// bytes handle은 실행 중 region에 사는 논리 객체다.
+// A bytes handle is a logical object living in a region during execution.
 [buf::4 :bytes_new];
 buf 0 65 :bytes_set;
 buf 1 66 :bytes_set;

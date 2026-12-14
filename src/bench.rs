@@ -52,7 +52,7 @@ impl<'a> JsonParser<'a> {
         let value = self.value()?;
         self.whitespace();
         if self.position != self.bytes.len() {
-            return Err(manifest_error("manifest 뒤에 JSON 값이 더 있습니다"));
+            return Err(manifest_error("trailing JSON tokens after manifest"));
         }
         Ok(value)
     }
@@ -63,7 +63,7 @@ impl<'a> JsonParser<'a> {
             .bytes
             .get(self.position)
             .copied()
-            .ok_or_else(|| manifest_error("manifest 값이 없습니다"))?;
+            .ok_or_else(|| manifest_error("empty manifest value"))?;
         match byte {
             b'n' => {
                 self.literal(b"null")?;
@@ -81,7 +81,7 @@ impl<'a> JsonParser<'a> {
             b'[' => self.array(),
             b'{' => self.object(),
             b'0'..=b'9' => Ok(JsonValue::Number(self.number()?)),
-            _ => Err(manifest_error("지원하지 않는 JSON 값입니다")),
+            _ => Err(manifest_error("unsupported JSON value")),
         }
     }
 
@@ -99,9 +99,9 @@ impl<'a> JsonParser<'a> {
         let end = self
             .position
             .checked_add(literal.len())
-            .ok_or_else(|| manifest_error("manifest 위치가 overflow했습니다"))?;
+            .ok_or_else(|| manifest_error("manifest offset overflow"))?;
         if self.bytes.get(self.position..end) != Some(literal) {
-            return Err(manifest_error("JSON literal이 올바르지 않습니다"));
+            return Err(manifest_error("invalid JSON literal"));
         }
         self.position = end;
         Ok(())
@@ -109,7 +109,7 @@ impl<'a> JsonParser<'a> {
 
     fn string(&mut self) -> Result<String, JudeccaError> {
         if self.bytes.get(self.position) != Some(&b'"') {
-            return Err(manifest_error("JSON 문자열이 필요합니다"));
+            return Err(manifest_error("expected JSON string"));
         }
         self.position += 1;
         let mut result = Vec::new();
@@ -118,19 +118,19 @@ impl<'a> JsonParser<'a> {
                 .bytes
                 .get(self.position)
                 .copied()
-                .ok_or_else(|| manifest_error("닫히지 않은 JSON 문자열입니다"))?;
+                .ok_or_else(|| manifest_error("unterminated JSON string"))?;
             self.position += 1;
             match byte {
                 b'"' => {
                     return String::from_utf8(result)
-                        .map_err(|_| manifest_error("manifest 문자열 UTF-8이 올바르지 않습니다"));
+                        .map_err(|_| manifest_error("invalid UTF-8 in manifest string"));
                 }
                 b'\\' => {
                     let escaped = self
                         .bytes
                         .get(self.position)
                         .copied()
-                        .ok_or_else(|| manifest_error("JSON escape가 끝나지 않았습니다"))?;
+                        .ok_or_else(|| manifest_error("unterminated JSON escape sequence"))?;
                     self.position += 1;
                     match escaped {
                         b'"' => result.push(b'"'),
@@ -144,17 +144,17 @@ impl<'a> JsonParser<'a> {
                         b'u' => {
                             let code = self.hex_u16()?;
                             let character = char::from_u32(u32::from(code)).ok_or_else(|| {
-                                manifest_error("JSON unicode escape가 올바르지 않습니다")
+                                manifest_error("invalid JSON unicode escape")
                             })?;
                             let mut encoded = [0u8; 4];
                             result
                                 .extend_from_slice(character.encode_utf8(&mut encoded).as_bytes());
                         }
-                        _ => return Err(manifest_error("지원하지 않는 JSON escape입니다")),
+                        _ => return Err(manifest_error("unsupported JSON escape sequence")),
                     }
                 }
                 byte if byte < 0x20 => {
-                    return Err(manifest_error("JSON 문자열에 제어 문자가 있습니다"));
+                    return Err(manifest_error("control character in JSON string"));
                 }
                 byte => result.push(byte),
             }
@@ -165,11 +165,11 @@ impl<'a> JsonParser<'a> {
         let end = self
             .position
             .checked_add(4)
-            .ok_or_else(|| manifest_error("manifest 위치가 overflow했습니다"))?;
+            .ok_or_else(|| manifest_error("manifest offset overflow"))?;
         let bytes = self
             .bytes
             .get(self.position..end)
-            .ok_or_else(|| manifest_error("JSON unicode escape 길이가 짧습니다"))?;
+            .ok_or_else(|| manifest_error("truncated JSON unicode escape"))?;
         self.position = end;
         let mut value = 0u16;
         for byte in bytes {
@@ -177,7 +177,7 @@ impl<'a> JsonParser<'a> {
             value = value
                 .checked_mul(16)
                 .and_then(|value| value.checked_add(digit))
-                .ok_or_else(|| manifest_error("JSON unicode escape가 overflow했습니다"))?;
+                .ok_or_else(|| manifest_error("JSON unicode escape overflow"))?;
         }
         Ok(value)
     }
@@ -194,11 +194,11 @@ impl<'a> JsonParser<'a> {
         let text = std::str::from_utf8(
             self.bytes
                 .get(start..self.position)
-                .ok_or_else(|| manifest_error("JSON number 범위가 올바르지 않습니다"))?,
+                .ok_or_else(|| manifest_error("invalid JSON number range"))?,
         )
-        .map_err(|_| manifest_error("JSON number이 UTF-8이 아닙니다"))?;
+        .map_err(|_| manifest_error("JSON number is not valid UTF-8"))?;
         text.parse::<u128>()
-            .map_err(|_| manifest_error("JSON number이 너무 큽니다"))
+            .map_err(|_| manifest_error("JSON number is too large"))
     }
 
     fn array(&mut self) -> Result<JsonValue, JudeccaError> {
@@ -218,7 +218,7 @@ impl<'a> JsonParser<'a> {
                     self.position += 1;
                     return Ok(JsonValue::Array(values));
                 }
-                _ => return Err(manifest_error("JSON array 구분자가 필요합니다")),
+                _ => return Err(manifest_error("expected separator in JSON array")),
             }
         }
     }
@@ -235,12 +235,12 @@ impl<'a> JsonParser<'a> {
             let key = self.string()?;
             self.whitespace();
             if self.bytes.get(self.position) != Some(&b':') {
-                return Err(manifest_error("JSON object에 ':'가 필요합니다"));
+                return Err(manifest_error("expected ':' in JSON object"));
             }
             self.position += 1;
             let value = self.value()?;
             if values.insert(key, value).is_some() {
-                return Err(manifest_error("manifest object에 중복 key가 있습니다"));
+                return Err(manifest_error("duplicate key in manifest object"));
             }
             self.whitespace();
             match self.bytes.get(self.position).copied() {
@@ -249,7 +249,7 @@ impl<'a> JsonParser<'a> {
                     self.position += 1;
                     return Ok(JsonValue::Object(values));
                 }
-                _ => return Err(manifest_error("JSON object 구분자가 필요합니다")),
+                _ => return Err(manifest_error("expected separator in JSON object")),
             }
         }
     }
@@ -260,7 +260,7 @@ fn hex_digit(byte: u8) -> Result<u16, JudeccaError> {
         b'0'..=b'9' => Ok(u16::from(byte - b'0')),
         b'a'..=b'f' => Ok(u16::from(byte - b'a' + 10)),
         b'A'..=b'F' => Ok(u16::from(byte - b'A' + 10)),
-        _ => Err(manifest_error("JSON unicode escape에 16진수가 아닙니다")),
+        _ => Err(manifest_error("non-hex digit in JSON unicode escape")),
     }
 }
 
@@ -274,7 +274,7 @@ fn object<'a>(
 ) -> Result<&'a BTreeMap<String, JsonValue>, JudeccaError> {
     match value {
         JsonValue::Object(value) => Ok(value),
-        _ => Err(manifest_error(format!("{name}은 JSON object여야 합니다"))),
+        _ => Err(manifest_error(format!("{name} must be a JSON object"))),
     }
 }
 
@@ -284,7 +284,7 @@ fn required<'a>(
 ) -> Result<&'a JsonValue, JudeccaError> {
     value
         .get(key)
-        .ok_or_else(|| manifest_error(format!("manifest에 {key}가 필요합니다")))
+        .ok_or_else(|| manifest_error(format!("manifest requires {key}")))
 }
 
 fn optional_string(
@@ -294,14 +294,14 @@ fn optional_string(
     match value.get(key) {
         None | Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::String(value)) => Ok(Some(value.clone())),
-        _ => Err(manifest_error(format!("{key}는 문자열이어야 합니다"))),
+        _ => Err(manifest_error(format!("{key} must be a string"))),
     }
 }
 
 fn required_string(value: &BTreeMap<String, JsonValue>, key: &str) -> Result<String, JudeccaError> {
     match required(value, key)? {
         JsonValue::String(value) => Ok(value.clone()),
-        _ => Err(manifest_error(format!("{key}는 문자열이어야 합니다"))),
+        _ => Err(manifest_error(format!("{key} must be a string"))),
     }
 }
 
@@ -313,16 +313,16 @@ fn optional_u64(
     match value.get(key) {
         None | Some(JsonValue::Null) => Ok(default),
         Some(JsonValue::Number(value)) => u64::try_from(*value)
-            .map_err(|_| manifest_error(format!("{key}가 u64 범위를 넘었습니다"))),
-        _ => Err(manifest_error(format!("{key}는 양의 정수여야 합니다"))),
+            .map_err(|_| manifest_error(format!("{key} exceeds u64 range"))),
+        _ => Err(manifest_error(format!("{key} must be a non-negative integer"))),
     }
 }
 
 fn required_u64(value: &BTreeMap<String, JsonValue>, key: &str) -> Result<u64, JudeccaError> {
     match required(value, key)? {
         JsonValue::Number(value) => u64::try_from(*value)
-            .map_err(|_| manifest_error(format!("{key}가 u64 범위를 넘었습니다"))),
-        _ => Err(manifest_error(format!("{key}는 양의 정수여야 합니다"))),
+            .map_err(|_| manifest_error(format!("{key} exceeds u64 range"))),
+        _ => Err(manifest_error(format!("{key} must be a non-negative integer"))),
     }
 }
 
@@ -334,11 +334,11 @@ fn array_u64(value: &BTreeMap<String, JsonValue>, key: &str) -> Result<Vec<u64>,
             .enumerate()
             .map(|(index, value)| match value {
                 JsonValue::Number(value) => u64::try_from(*value)
-                    .map_err(|_| manifest_error(format!("{key}[{index}]가 u64 범위를 넘었습니다"))),
-                _ => Err(manifest_error(format!("{key}[{index}]는 정수여야 합니다"))),
+                    .map_err(|_| manifest_error(format!("{key}[{index}] exceeds u64 range"))),
+                _ => Err(manifest_error(format!("{key}[{index}] must be an integer"))),
             })
             .collect(),
-        _ => Err(manifest_error(format!("{key}는 정수 배열이어야 합니다"))),
+        _ => Err(manifest_error(format!("{key} must be an array of integers"))),
     }
 }
 
@@ -365,24 +365,24 @@ struct BenchSpec {
 
 fn parse_manifest(path: &Path) -> Result<Vec<BenchSpec>, JudeccaError> {
     let bytes = fs::read(path).map_err(|error| {
-        JudeccaError::new("E4002", format!("manifest 읽기 실패: {error}"), None)
+        JudeccaError::new("E4002", format!("failed to read manifest: {error}"), None)
     })?;
     let text =
-        String::from_utf8(bytes).map_err(|_| manifest_error("manifest가 UTF-8이 아닙니다"))?;
+        String::from_utf8(bytes).map_err(|_| manifest_error("manifest is not valid UTF-8"))?;
     let root = JsonParser::new(&text).parse()?;
     let root = object(&root, "manifest")?;
     if required_u64(root, "schema")? != 1 {
-        return Err(manifest_error("지원하는 bench manifest schema는 1입니다"));
+        return Err(manifest_error("only bench manifest schema version 1 is supported"));
     }
     let default_warmup = optional_u64(root, "warmup", 2)?;
     let default_iterations = optional_u64(root, "iterations", 10)?;
     validate_counts(default_warmup, default_iterations)?;
     let entries = match required(root, "benchmarks")? {
         JsonValue::Array(entries) => entries,
-        _ => return Err(manifest_error("benchmarks는 JSON array여야 합니다")),
+        _ => return Err(manifest_error("benchmarks must be a JSON array")),
     };
     if entries.is_empty() || entries.len() > 256 {
-        return Err(manifest_error("benchmarks 수는 1..256이어야 합니다"));
+        return Err(manifest_error("benchmarks count must be within 1..256"));
     }
     let manifest_dir = path
         .parent()
@@ -394,7 +394,7 @@ fn parse_manifest(path: &Path) -> Result<Vec<BenchSpec>, JudeccaError> {
         let id = required_string(entry, "id")?;
         if id.is_empty() {
             return Err(manifest_error(format!(
-                "benchmarks[{index}].id가 비어 있습니다"
+                "benchmarks[{index}].id must not be empty"
             )));
         }
         let source_label = required_string(entry, "source")?;
@@ -407,7 +407,7 @@ fn parse_manifest(path: &Path) -> Result<Vec<BenchSpec>, JudeccaError> {
         if !source.is_file() {
             return Err(JudeccaError::new(
                 "E4002",
-                format!("bench source를 찾을 수 없습니다: {}", source.display()),
+                format!("bench source not found: {}", source.display()),
                 None,
             ));
         }
@@ -416,18 +416,18 @@ fn parse_manifest(path: &Path) -> Result<Vec<BenchSpec>, JudeccaError> {
             "native" => Engine::Native,
             other => {
                 return Err(manifest_error(format!(
-                    "지원하지 않는 bench engine {other}"
+                    "unsupported bench engine: {other}"
                 )))
             }
         };
         let function = optional_string(entry, "function")?;
         let arguments = array_u64(entry, "arguments")?;
         if arguments.len() > 6 {
-            return Err(manifest_error("bench native 함수 인수는 최대 6개입니다"));
+            return Err(manifest_error("bench native function supports at most 6 arguments"));
         }
         let initial_state = optional_u64(entry, "initial_state", 0)?;
         if initial_state > u64::from(Word::MAX) {
-            return Err(manifest_error("bench initial_state는 0..255입니다"));
+            return Err(manifest_error("bench initial_state must be in 0..255"));
         }
         let fuel = optional_u64(entry, "fuel", DEFAULT_FUEL)?;
         let profile = match optional_string(entry, "profile")?
@@ -447,11 +447,11 @@ fn parse_manifest(path: &Path) -> Result<Vec<BenchSpec>, JudeccaError> {
         let iterations = optional_u64(entry, "iterations", default_iterations)?;
         validate_counts(warmup, iterations)?;
         if engine == Engine::Vm && function.is_some() {
-            return Err(manifest_error("VM bench는 현재 source main만 지원합니다"));
+            return Err(manifest_error("VM bench currently supports only source main"));
         }
         if engine == Engine::Vm && !arguments.is_empty() {
             return Err(manifest_error(
-                "VM main bench에는 arguments를 줄 수 없습니다",
+                "VM main bench does not accept arguments",
             ));
         }
         specs.push(BenchSpec {
@@ -474,7 +474,7 @@ fn parse_manifest(path: &Path) -> Result<Vec<BenchSpec>, JudeccaError> {
 fn validate_counts(warmup: u64, iterations: u64) -> Result<(), JudeccaError> {
     if warmup > 1_000_000 || iterations == 0 || iterations > 1_000_000 {
         return Err(manifest_error(
-            "bench warmup은 0..1000000, iterations는 1..1000000이어야 합니다",
+            "bench warmup must be in 0..1000000 and iterations in 1..1000000",
         ));
     }
     Ok(())
@@ -761,7 +761,7 @@ fn run_one(
             if let Some(error) = run.error {
                 return Err(JudeccaError::new(
                     "E8001",
-                    format!("bench {} VM 실행 실패: {}", spec.id, error),
+                    format!("bench {} VM execution failed: {}", spec.id, error),
                     None,
                 ));
             }
@@ -783,13 +783,13 @@ fn run_one(
                     .find(|function| function.name == *function_name)
                     .ok_or_else(|| {
                         manifest_error(format!(
-                            "bench {} 함수가 없습니다: {function_name}",
+                            "bench {} function not found: {function_name}",
                             spec.id
                         ))
                     })?;
                 if spec.arguments.len() != function.params.len() {
                     return Err(manifest_error(format!(
-                        "bench {} 인수 개수가 맞지 않습니다: expected={} actual={}",
+                        "bench {} argument count mismatch: expected={} actual={}",
                         spec.id,
                         function.params.len(),
                         spec.arguments.len()
@@ -804,14 +804,14 @@ fn run_one(
                         ValueType::U64 => u64::MAX,
                         _ => {
                             return Err(manifest_error(format!(
-                                "bench {} native scalar 함수가 아닌 타입을 사용합니다",
+                                "bench {} uses a non-native-scalar function type",
                                 spec.id
                             )))
                         }
                     };
                     if argument > maximum {
                         return Err(manifest_error(format!(
-                            "bench {} 인수가 타입 범위를 넘었습니다: max={maximum}",
+                            "bench {} argument exceeds type range: max={maximum}",
                             spec.id
                         )));
                     }
@@ -871,7 +871,7 @@ fn run_one(
             } else {
                 if !spec.arguments.is_empty() {
                     return Err(manifest_error(format!(
-                        "bench {} main에는 arguments를 줄 수 없습니다",
+                        "bench {} main does not accept arguments",
                         spec.id
                     )));
                 }
@@ -1119,7 +1119,7 @@ fn write_report(path: &Path, manifest: &Path, results: &[BenchResult]) -> Result
             .map_err(|error| JudeccaError::new("E4002", error.to_string(), None))?;
     }
     fs::write(path, report).map_err(|error| {
-        JudeccaError::new("E4002", format!("bench report 쓰기 실패: {error}"), None)
+        JudeccaError::new("E4002", format!("failed to write bench report: {error}"), None)
     })
 }
 

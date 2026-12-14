@@ -335,28 +335,28 @@ impl MachineFunction {
         if self.name.is_empty() {
             return Err(JudeccaError::new(
                 "E9001",
-                "native 함수 이름이 비어 있습니다",
+                "native function name is empty",
                 None,
             ));
         }
         if self.params.len() > SYSV_INTEGER_ARGUMENT_REGS.len() {
             return Err(JudeccaError::new(
                 "E9001",
-                "System V ABI 정수 인수 수를 초과했습니다",
+                "exceeded System V ABI integer argument count",
                 None,
             ));
         }
         if self.params != SYSV_INTEGER_ARGUMENT_REGS[..self.params.len()] {
             return Err(JudeccaError::new(
                 "E9001",
-                "Machine IR 인수 레지스터가 System V ABI 순서와 다릅니다",
+                "Machine IR argument registers do not match System V ABI order",
                 None,
             ));
         }
         if self.return_reg != Reg::Rax {
             return Err(JudeccaError::new(
                 "E9001",
-                "word 반환값은 RAX로 내려야 합니다",
+                "word return value must be lowered into RAX",
                 None,
             ));
         }
@@ -417,7 +417,7 @@ pub(crate) fn encode_for_object(
     {
         return Err(JudeccaError::new(
             "E9001",
-            "native runtime absolute call은 in-process JIT에서만 사용할 수 있습니다",
+            "native runtime absolute call is only available in in-process JIT",
             None,
         ));
     }
@@ -681,7 +681,7 @@ fn encode_body(
             MachineInstr::CallLocalFn { index } => {
                 return Err(JudeccaError::new(
                     "E9001",
-                    format!("해결되지 않은 AOT 내부 함수 호출 index {index}"),
+                    format!("unresolved AOT internal function call index {index}"),
                     None,
                 ));
             }
@@ -689,7 +689,7 @@ fn encode_body(
                 if labels.insert(label, bytes.len()).is_some() {
                     return Err(JudeccaError::new(
                         "E9001",
-                        format!("중복된 native label {}", label),
+                        format!("duplicate native label {}", label),
                         None,
                     ));
                 }
@@ -729,14 +729,14 @@ fn encode_body(
                 if symbol as usize >= external_symbol_count {
                     return Err(JudeccaError::new(
                         "E9001",
-                        format!("정의되지 않은 external symbol index {}", symbol),
+                        format!("undefined external symbol index {}", symbol),
                         None,
                     ));
                 }
                 if !allow_external_relocations {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "external call은 ELF object writer를 통해서만 인코딩할 수 있습니다",
+                        "external calls can only be encoded via the ELF object writer",
                         None,
                     ));
                 }
@@ -758,7 +758,7 @@ fn encode_body(
         let target_offset = labels.get(&fixup.target).copied().ok_or_else(|| {
             JudeccaError::new(
                 "E9001",
-                format!("정의되지 않은 native label {}", fixup.target),
+                format!("undefined native label {}", fixup.target),
                 None,
             )
         })?;
@@ -767,7 +767,7 @@ fn encode_body(
             JudeccaError::new(
                 "E9001",
                 format!(
-                    "native rel32 label {} 거리가 범위를 초과했습니다",
+                    "native rel32 label {} displacement out of range",
                     fixup.target
                 ),
                 None,
@@ -819,7 +819,7 @@ fn native_scratch_registers(
     if scratch_registers.len() < 2 {
         return Err(JudeccaError::new(
             "E9001",
-            "native lowering에 두 개의 caller-saved scratch register가 필요합니다",
+            "native lowering requires two caller-saved scratch registers",
             None,
         ));
     }
@@ -844,7 +844,7 @@ fn native_context_scratch_registers(
     if registers.len() < 2 {
         return Err(JudeccaError::new(
             "E9001",
-            "native context lowering에 상태 계산용 scratch register가 부족합니다",
+            "insufficient scratch registers for state calculation in native context lowering",
             None,
         ));
     }
@@ -859,7 +859,7 @@ fn native_local_offset(frame_slot: usize) -> Result<i32, JudeccaError> {
         .ok_or_else(|| {
             JudeccaError::new(
                 "E9001",
-                "native local frame offset가 범위를 초과했습니다",
+                "native local frame offset out of range",
                 None,
             )
         })?;
@@ -870,7 +870,7 @@ fn native_fresh_label(next_label: &mut u32) -> Result<u32, JudeccaError> {
     let label = *next_label;
     *next_label = next_label
         .checked_add(1)
-        .ok_or_else(|| JudeccaError::new("E9001", "native label 수가 너무 많습니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E9001", "too many native labels", None))?;
     Ok(label)
 }
 
@@ -1051,7 +1051,7 @@ fn native_emit_state_variant_body(
         _ => {
             return Err(JudeccaError::new(
                 "E9001",
-                format!("native state variant {}가 유효하지 않습니다", variant),
+                format!("invalid native state variant {}", variant),
                 None,
             ));
         }
@@ -1165,7 +1165,7 @@ fn native_emit_runtime_call_maybe_aot(
     if let Some(aot_ctx) = aot {
         let sym_name = match instruction_or_last_error {
             Some(instr) => native_runtime_symbol_name(instr).ok_or_else(|| {
-                JudeccaError::new("E9001", "AOT runtime symbol 이름을 찾을 수 없습니다", None)
+                JudeccaError::new("E9001", "AOT runtime symbol name not found", None)
             })?,
             None => "judecca_native_last_error",
         };
@@ -1586,9 +1586,9 @@ fn lower_word_code(
                     JudeccaError::new(
                         "E9001",
                         if polled {
-                            "native poll 계측에 resource trap label이 없습니다"
+                            "missing resource trap label for native poll instrumentation"
                         } else {
-                            "native fuel 계측에 resource trap label이 없습니다"
+                            "missing resource trap label for native fuel instrumentation"
                         },
                         None,
                     )
@@ -1643,7 +1643,7 @@ fn lower_word_code(
                 if slot >= local_count {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native local slot이 함수 metadata 범위를 벗어났습니다",
+                        "native local slot out of function metadata bounds",
                         None,
                     ));
                 }
@@ -1667,7 +1667,7 @@ fn lower_word_code(
                 if slot >= local_count {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native local store slot이 함수 metadata 범위를 벗어났습니다",
+                        "native local store slot out of function metadata bounds",
                         None,
                     ));
                 }
@@ -1782,7 +1782,7 @@ fn lower_word_code(
                     _ => {
                         return Err(JudeccaError::new(
                             "E9001",
-                            format!("native fixed arithmetic가 지원하지 않는 폭 {}", width),
+                            format!("unsupported width {} for native fixed arithmetic", width),
                             None,
                         ))
                     }
@@ -1828,14 +1828,14 @@ fn lower_word_code(
                         let trap_label = trap_label.ok_or_else(|| {
                             JudeccaError::new(
                                 "E9001",
-                                "native fixed arithmetic에 trap label이 없습니다",
+                                "missing trap label for native fixed arithmetic",
                                 None,
                             )
                         })?;
                         if value_register != Reg::Rax || rhs_register == Reg::Rdx {
                             return Err(JudeccaError::new(
                                 "E9001",
-                                "native fixed division에 RAX/RDX scratch 계약이 필요합니다",
+                                "native fixed division requires RAX/RDX scratch contract",
                                 None,
                             ));
                         }
@@ -1865,7 +1865,7 @@ fn lower_word_code(
                         let trap_label = trap_label.ok_or_else(|| {
                             JudeccaError::new(
                                 "E9001",
-                                "native fixed shift에 trap label이 없습니다",
+                                "missing trap label for native fixed shift",
                                 None,
                             )
                         })?;
@@ -1894,7 +1894,7 @@ fn lower_word_code(
                     _ => {
                         return Err(JudeccaError::new(
                             "E9001",
-                            format!("현재 native fixed lowering이 지원하지 않는 연산 {}", op),
+                            format!("unsupported operation {} in native fixed lowering", op),
                             None,
                         ))
                     }
@@ -1923,7 +1923,7 @@ fn lower_word_code(
                     _ => {
                         return Err(JudeccaError::new(
                             "E9001",
-                            format!("native fixed comparison이 지원하지 않는 폭 {}", width),
+                            format!("unsupported width {} for native fixed comparison", width),
                             None,
                         ))
                     }
@@ -1931,7 +1931,7 @@ fn lower_word_code(
                 let condition = comparison_condition(op).ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        format!("native fixed lowering이 지원하지 않는 비교 {}", op),
+                        format!("unsupported comparison {} in native fixed lowering", op),
                         None,
                     )
                 })?;
@@ -2001,14 +2001,14 @@ fn lower_word_code(
                         let trap_label = trap_label.ok_or_else(|| {
                             JudeccaError::new(
                                 "E9001",
-                                "native checked arithmetic에 trap label이 없습니다",
+                                "missing trap label for native checked arithmetic",
                                 None,
                             )
                         })?;
                         if value_register != Reg::Rax || rhs_register == Reg::Rdx {
                             return Err(JudeccaError::new(
                                 "E9001",
-                                "native division에 RAX/RDX scratch 계약이 필요합니다",
+                                "native division requires RAX/RDX scratch contract",
                                 None,
                             ));
                         }
@@ -2038,7 +2038,7 @@ fn lower_word_code(
                         let trap_label = trap_label.ok_or_else(|| {
                             JudeccaError::new(
                                 "E9001",
-                                "native checked arithmetic에 trap label이 없습니다",
+                                "missing trap label for native checked arithmetic",
                                 None,
                             )
                         })?;
@@ -2068,7 +2068,7 @@ fn lower_word_code(
                         return Err(JudeccaError::new(
                             "E9001",
                             format!(
-                                "현재 native word lowering이 지원하지 않는 연산 {}",
+                                "unsupported operation {} in native word lowering",
                                 operator
                             ),
                             None,
@@ -2093,7 +2093,7 @@ fn lower_word_code(
                 let condition = comparison_condition(operator).ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        format!("native lowering이 지원하지 않는 비교 {}", operator),
+                        format!("unsupported comparison {} in native lowering", operator),
                         None,
                     )
                 })?;
@@ -2136,7 +2136,7 @@ fn lower_word_code(
                 let trap_label = trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native wide scalar conversion에 trap label이 없습니다",
+                        "missing trap label for native wide scalar conversion",
                         None,
                     )
                 })?;
@@ -2163,7 +2163,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native UTF-8 operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native UTF-8 operation",
                         None,
                     ));
                 }
@@ -2177,19 +2177,19 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native UTF-8 operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native UTF-8 operation",
                         None,
                     )
                 })?;
                 let resource_trap_label = resource_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native UTF-8 operation에 resource trap label이 없습니다",
+                        "missing resource trap label for native UTF-8 operation",
                         None,
                     )
                 })?;
                 let address = native_runtime_address(instruction).ok_or_else(|| {
-                    JudeccaError::new("E9001", "native UTF-8 runtime symbol이 없습니다", None)
+                    JudeccaError::new("E9001", "missing native UTF-8 runtime symbol", None)
                 })?;
                 body.push(MachineInstr::PopReg(Reg::Rsi));
                 native_emit_runtime_call_maybe_aot(
@@ -2235,7 +2235,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native fixed-width bytes operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native fixed-width bytes operation",
                         None,
                     ));
                 }
@@ -2249,21 +2249,21 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native fixed-width bytes operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native fixed-width bytes operation",
                         None,
                     )
                 })?;
                 let resource_trap_label = resource_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native fixed-width bytes operation에 resource trap label이 없습니다",
+                        "missing resource trap label for native fixed-width bytes operation",
                         None,
                     )
                 })?;
                 let address = native_runtime_address(instruction).ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native fixed-width bytes runtime symbol이 없습니다",
+                        "missing native fixed-width bytes runtime symbol",
                         None,
                     )
                 })?;
@@ -2297,7 +2297,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native memory operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native memory operation",
                         None,
                     ));
                 }
@@ -2311,19 +2311,19 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native memory operation",
                         None,
                     )
                 })?;
                 let resource_trap_label = resource_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 resource trap label이 없습니다",
+                        "missing resource trap label for native memory operation",
                         None,
                     )
                 })?;
                 let address = native_runtime_address(instruction).ok_or_else(|| {
-                    JudeccaError::new("E9001", "native memory runtime symbol이 없습니다", None)
+                    JudeccaError::new("E9001", "missing native memory runtime symbol", None)
                 })?;
                 body.push(MachineInstr::PopReg(Reg::Rsi));
                 native_emit_runtime_call_maybe_aot(
@@ -2349,7 +2349,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native memory operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native memory operation",
                         None,
                     ));
                 }
@@ -2363,7 +2363,7 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native memory operation",
                         None,
                     )
                 })?;
@@ -2372,12 +2372,12 @@ fn lower_word_code(
                     let resource_trap_label = resource_trap_label.ok_or_else(|| {
                         JudeccaError::new(
                             "E9001",
-                            "native memory operation에 resource trap label이 없습니다",
+                            "missing resource trap label for native memory operation",
                             None,
                         )
                     })?;
                     let address = native_runtime_address(instruction).ok_or_else(|| {
-                        JudeccaError::new("E9001", "native memory runtime symbol이 없습니다", None)
+                        JudeccaError::new("E9001", "missing native memory runtime symbol", None)
                     })?;
                     native_emit_runtime_call_maybe_aot(
                         Some(instruction),
@@ -2417,7 +2417,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native memory operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native memory operation",
                         None,
                     ));
                 }
@@ -2431,19 +2431,19 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native memory operation",
                         None,
                     )
                 })?;
                 let resource_trap_label = resource_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 resource trap label이 없습니다",
+                        "missing resource trap label for native memory operation",
                         None,
                     )
                 })?;
                 let address = native_runtime_address(instruction).ok_or_else(|| {
-                    JudeccaError::new("E9001", "native memory runtime symbol이 없습니다", None)
+                    JudeccaError::new("E9001", "missing native memory runtime symbol", None)
                 })?;
                 body.push(MachineInstr::PopReg(Reg::Rsi));
                 native_emit_runtime_call_maybe_aot(
@@ -2482,7 +2482,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native memory operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native memory operation",
                         None,
                     ));
                 }
@@ -2496,7 +2496,7 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native memory operation",
                         None,
                     )
                 })?;
@@ -2506,12 +2506,12 @@ fn lower_word_code(
                     let resource_trap_label = resource_trap_label.ok_or_else(|| {
                         JudeccaError::new(
                             "E9001",
-                            "native memory operation에 resource trap label이 없습니다",
+                            "missing resource trap label for native memory operation",
                             None,
                         )
                     })?;
                     let address = native_runtime_address(instruction).ok_or_else(|| {
-                        JudeccaError::new("E9001", "native memory runtime symbol이 없습니다", None)
+                        JudeccaError::new("E9001", "missing native memory runtime symbol", None)
                     })?;
                     native_emit_runtime_call_maybe_aot(
                         Some(instruction),
@@ -2570,7 +2570,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native memory operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native memory operation",
                         None,
                     ));
                 }
@@ -2584,19 +2584,19 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native memory operation",
                         None,
                     )
                 })?;
                 let resource_trap_label = resource_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 resource trap label이 없습니다",
+                        "missing resource trap label for native memory operation",
                         None,
                     )
                 })?;
                 let address = native_runtime_address(instruction).ok_or_else(|| {
-                    JudeccaError::new("E9001", "native memory runtime symbol이 없습니다", None)
+                    JudeccaError::new("E9001", "missing native memory runtime symbol", None)
                 })?;
                 body.push(MachineInstr::PopReg(Reg::Rdx));
                 body.push(MachineInstr::PopReg(Reg::Rsi));
@@ -2630,7 +2630,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native memory operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native memory operation",
                         None,
                     ));
                 }
@@ -2644,7 +2644,7 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native memory operation",
                         None,
                     )
                 })?;
@@ -2655,12 +2655,12 @@ fn lower_word_code(
                     let resource_trap_label = resource_trap_label.ok_or_else(|| {
                         JudeccaError::new(
                             "E9001",
-                            "native memory operation에 resource trap label이 없습니다",
+                            "missing resource trap label for native memory operation",
                             None,
                         )
                     })?;
                     let address = native_runtime_address(instruction).ok_or_else(|| {
-                        JudeccaError::new("E9001", "native memory runtime symbol이 없습니다", None)
+                        JudeccaError::new("E9001", "missing native memory runtime symbol", None)
                     })?;
                     native_emit_runtime_call_maybe_aot(
                         Some(instruction),
@@ -2722,7 +2722,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native memory operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native memory operation",
                         None,
                     ));
                 }
@@ -2736,19 +2736,19 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native memory operation",
                         None,
                     )
                 })?;
                 let resource_trap_label = resource_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 resource trap label이 없습니다",
+                        "missing resource trap label for native memory operation",
                         None,
                     )
                 })?;
                 let address = native_runtime_address(instruction).ok_or_else(|| {
-                    JudeccaError::new("E9001", "native memory runtime symbol이 없습니다", None)
+                    JudeccaError::new("E9001", "missing native memory runtime symbol", None)
                 })?;
                 body.push(MachineInstr::PopReg(Reg::Rcx));
                 body.push(MachineInstr::PopReg(Reg::Rdx));
@@ -2782,7 +2782,7 @@ fn lower_word_code(
                 if !uses_runtime {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native memory operation에 runtime ABI가 없습니다",
+                        "missing runtime ABI for native memory operation",
                         None,
                     ));
                 }
@@ -2796,19 +2796,19 @@ fn lower_word_code(
                 let memory_trap_label = memory_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 memory trap label이 없습니다",
+                        "missing memory trap label for native memory operation",
                         None,
                     )
                 })?;
                 let resource_trap_label = resource_trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native memory operation에 resource trap label이 없습니다",
+                        "missing resource trap label for native memory operation",
                         None,
                     )
                 })?;
                 let address = native_runtime_address(instruction).ok_or_else(|| {
-                    JudeccaError::new("E9001", "native memory runtime symbol이 없습니다", None)
+                    JudeccaError::new("E9001", "missing native memory runtime symbol", None)
                 })?;
                 body.push(MachineInstr::PopReg(Reg::Rsi));
                 native_emit_runtime_call_maybe_aot(
@@ -2834,7 +2834,7 @@ fn lower_word_code(
                 if !uses_context {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native state operation에 context ABI가 없습니다",
+                        "missing context ABI for native state operation",
                         None,
                     ));
                 }
@@ -2848,7 +2848,7 @@ fn lower_word_code(
                 let trap_label = trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native state operation에 trap label이 없습니다",
+                        "missing trap label for native state operation",
                         None,
                     )
                 })?;
@@ -2907,7 +2907,7 @@ fn lower_word_code(
                 if !uses_context {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native snapshot에 context ABI가 없습니다",
+                        "missing context ABI for native snapshot",
                         None,
                     ));
                 }
@@ -2941,13 +2941,13 @@ fn lower_word_code(
                 }
                 let capture_slot = *frame_slots;
                 *frame_slots = (*frame_slots).checked_add(1).ok_or_else(|| {
-                    JudeccaError::new("E9001", "native snapshot frame slot 수가 overflow입니다", None)
+                    JudeccaError::new("E9001", "native snapshot frame slot count overflow", None)
                 })?;
                 if *frame_slots > MAX_NATIVE_FRAME_SLOTS {
                     return Err(JudeccaError::new(
                         "E9001",
                         format!(
-                            "native local frame 상한을 초과했습니다: max={} actual={}",
+                            "native local frame limit exceeded: max={} actual={}",
                             MAX_NATIVE_FRAME_SLOTS, frame_slots
                         ),
                         None,
@@ -2989,7 +2989,7 @@ fn lower_word_code(
                 let trap_label = trap_label.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native snapshot commit에 trap label이 없습니다",
+                        "missing trap label for native snapshot commit",
                         None,
                     )
                 })?;
@@ -3011,7 +3011,7 @@ fn lower_word_code(
                 let functions = functions.ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        "native function call에는 program-level lowering이 필요합니다",
+                        "native function call requires program-level lowering",
                         None,
                     )
                 })?;
@@ -3019,7 +3019,7 @@ fn lower_word_code(
                 let callee = functions.get(callee_index).ok_or_else(|| {
                     JudeccaError::new(
                         "E9001",
-                        format!("native call 함수 인덱스가 없습니다: {}", callee_index),
+                        format!("native call function index not found: {}", callee_index),
                         None,
                     )
                 })?;
@@ -3029,7 +3029,7 @@ fn lower_word_code(
                         if *stack_depth < callee.params.len() {
                             return Err(JudeccaError::new(
                                 "E9001",
-                                "native call 인자 stack이 부족합니다",
+                                "insufficient operand stack for native call arguments",
                                 None,
                             ));
                         }
@@ -3037,7 +3037,7 @@ fn lower_word_code(
                             *aot_ctx.fn_index_map.get(&callee_index).ok_or_else(|| {
                                 JudeccaError::new(
                                     "E9001",
-                                    format!("AOT call 대상 함수 매핑이 없습니다: {callee_index}"),
+                                    format!("missing AOT call target function mapping: {callee_index}"),
                                     None,
                                 )
                             })?;
@@ -3050,7 +3050,7 @@ fn lower_word_code(
                             let resource_trap = resource_trap_label.ok_or_else(|| {
                                 JudeccaError::new(
                                     "E9001",
-                                    "AOT 재귀 깊이 검사에 resource trap label이 없습니다",
+                                    "missing resource trap label for AOT recursion depth check",
                                     None,
                                 )
                             })?;
@@ -3105,7 +3105,7 @@ fn lower_word_code(
                 if call_stack.contains(&callee_index) {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native pure call inlining에서는 재귀를 지원하지 않습니다",
+                        "recursion is not supported in native pure call inlining",
                         None,
                     ));
                 }
@@ -3117,7 +3117,7 @@ fn lower_word_code(
                 if *stack_depth < callee.params.len() {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native call 인자 stack이 부족합니다",
+                        "insufficient operand stack for native call arguments",
                         None,
                     ));
                 }
@@ -3138,7 +3138,7 @@ fn lower_word_code(
                     .ok_or_else(|| {
                         JudeccaError::new(
                             "E9001",
-                            "native local frame slot 수가 범위를 초과했습니다",
+                            "native local frame slot count out of range",
                             None,
                         )
                     })?;
@@ -3146,7 +3146,7 @@ fn lower_word_code(
                     return Err(JudeccaError::new(
                         "E9001",
                         format!(
-                            "native local frame 상한을 초과했습니다: max={} actual={}",
+                            "native local frame limit exceeded: max={} actual={}",
                             MAX_NATIVE_FRAME_SLOTS, frame_slots
                         ),
                         None,
@@ -3191,7 +3191,7 @@ fn lower_word_code(
                 if *stack_depth != callee_start_depth + 1 {
                     return Err(JudeccaError::new(
                         "E9001",
-                        "native call 결과 stack이 word 하나가 아닙니다",
+                        "native call result stack does not hold a single word",
                         None,
                     ));
                 }
@@ -3232,7 +3232,7 @@ fn lower_word_code(
                         if *stack_depth != repeat_stack_depth {
                             return Err(JudeccaError::new(
                                 "E9001",
-                                "native repeat 본문이 operand stack 깊이를 보존하지 않습니다",
+                                "native repeat body does not preserve operand stack depth",
                                 None,
                             ));
                         }
@@ -3249,7 +3249,7 @@ fn lower_word_code(
                         return Err(JudeccaError::new(
                             "E9001",
                             format!(
-                                "native local frame 상한을 초과했습니다: max={} actual={}",
+                                "native local frame limit exceeded: max={} actual={}",
                                 MAX_NATIVE_FRAME_SLOTS, frame_slots
                             ),
                             None,
@@ -3298,7 +3298,7 @@ fn lower_word_code(
                     if *stack_depth != repeat_stack_depth {
                         return Err(JudeccaError::new(
                             "E9001",
-                            "native repeat 본문이 operand stack 깊이를 보존하지 않습니다",
+                            "native repeat body does not preserve operand stack depth",
                             None,
                         ));
                     }
@@ -3335,11 +3335,11 @@ fn lower_word_code(
                 }
                 let then_label = *next_label;
                 *next_label = (*next_label).checked_add(1).ok_or_else(|| {
-                    JudeccaError::new("E9001", "native label 수가 너무 많습니다", None)
+                    JudeccaError::new("E9001", "too many native labels", None)
                 })?;
                 let end_label = *next_label;
                 *next_label = (*next_label).checked_add(1).ok_or_else(|| {
-                    JudeccaError::new("E9001", "native label 수가 너무 많습니다", None)
+                    JudeccaError::new("E9001", "too many native labels", None)
                 })?;
 
                 body.push(MachineInstr::PopReg(rhs_register));
@@ -3414,7 +3414,7 @@ fn lower_word_code(
                     return Err(JudeccaError::new(
                         "E9001",
                         format!(
-                            "native branch stack 깊이가 합류하지 않습니다: then={} else={}",
+                            "native branch stack depths do not converge: then={} else={}",
                             then_depth, else_depth
                         ),
                         None,
@@ -3455,7 +3455,7 @@ fn lower_word_code(
                     return Err(JudeccaError::new("E9001", "native result_unwrap stack underflow", None));
                 }
                 let trap = trap_label.ok_or_else(|| {
-                    JudeccaError::new("E9001", "native result_unwrap에 trap label이 없습니다", None)
+                    JudeccaError::new("E9001", "missing trap label for native result_unwrap", None)
                 })?;
                 body.push(MachineInstr::PopReg(value_register));
                 body.push(MachineInstr::CmpImm32 { dst: value_register, imm: 0x100 });
@@ -3484,7 +3484,7 @@ fn lower_word_code(
                     return Err(JudeccaError::new("E9001", "native result_error stack underflow", None));
                 }
                 let trap = trap_label.ok_or_else(|| {
-                    JudeccaError::new("E9001", "native result_error에 trap label이 없습니다", None)
+                    JudeccaError::new("E9001", "missing trap label for native result_error", None)
                 })?;
                 body.push(MachineInstr::PopReg(value_register));
                 body.push(MachineInstr::CmpImm32 { dst: value_register, imm: 0x100 });
@@ -3527,7 +3527,7 @@ fn lower_word_code(
                     return Err(JudeccaError::new("E9001", "native record_get stack underflow", None));
                 }
                 let trap = trap_label.ok_or_else(|| {
-                    JudeccaError::new("E9001", "native record_get에 trap label이 없습니다", None)
+                    JudeccaError::new("E9001", "missing trap label for native record_get", None)
                 })?;
                 body.push(MachineInstr::PopReg(Reg::Rcx));
                 body.push(MachineInstr::PopReg(Reg::Rax));
@@ -3571,7 +3571,7 @@ fn lower_word_code(
             Instr::RecordMakeNamed { field_count, .. } if aot.is_some() => {
                 let count = *field_count as usize;
                 if count == 0 || count > crate::MAX_RECORD_FIELDS || *stack_depth < count {
-                    return Err(JudeccaError::new("E9001", "native record_make_named 필드 수가 잘못되었습니다", None));
+                    return Err(JudeccaError::new("E9001", "invalid field count for native record_make_named", None));
                 }
                 body.push(MachineInstr::MovImm64 { dst: value_register, imm: 0 });
                 for field in (0..count).rev() {
@@ -3591,7 +3591,7 @@ fn lower_word_code(
             }
             Instr::RecordGetNamed { field, .. } if aot.is_some() => {
                 if *stack_depth < 1 || *field as usize >= crate::MAX_RECORD_FIELDS {
-                    return Err(JudeccaError::new("E9001", "native record_get_named 오류", None));
+                    return Err(JudeccaError::new("E9001", "native record_get_named error", None));
                 }
                 body.push(MachineInstr::PopReg(value_register));
                 if *field > 0 {
@@ -3605,7 +3605,7 @@ fn lower_word_code(
             }
             Instr::RecordWithNamed { field, .. } if aot.is_some() => {
                 if *stack_depth < 2 || *field as usize >= crate::MAX_RECORD_FIELDS {
-                    return Err(JudeccaError::new("E9001", "native record_with_named 오류", None));
+                    return Err(JudeccaError::new("E9001", "native record_with_named error", None));
                 }
                 let shift = *field * 8;
                 let clear_mask = !(0xffu64 << (shift as u32));
@@ -3625,7 +3625,7 @@ fn lower_word_code(
             }
             _ => return Err(JudeccaError::new(
                 "E9001",
-                "현재 native word lowering은 load/literal/stack/arithmetic/compare/branch/repeat/call과 typed memory/UTF-8 runtime을 지원합니다",
+                "native word lowering currently supports load/literal/stack/arithmetic/compare/branch/repeat/call and typed memory/UTF-8 runtime operations",
                 None,
             )),
         }
@@ -3648,14 +3648,14 @@ fn validate_native_word_function(function: &FunctionCode) -> Result<(), JudeccaE
     {
         return Err(JudeccaError::new(
             "E9001",
-            "현재 native scalar lowering은 word/bool/u16/u32/u64 -> word/bool/u16/u32/u64 함수만 지원합니다",
+            "native scalar lowering currently only supports word/bool/u16/u32/u64 -> word/bool/u16/u32/u64 functions",
             None,
         ));
     }
     if function.dynamic {
         return Err(JudeccaError::new(
             "E9001",
-            "현재 native lowering은 dynamic 함수를 지원하지 않습니다",
+            "native lowering does not currently support dynamic functions",
             None,
         ));
     }
@@ -3672,21 +3672,21 @@ fn validate_native_word_function(function: &FunctionCode) -> Result<(), JudeccaE
     if unsupported_effects != Effects::NONE.0 {
         return Err(JudeccaError::new(
             "E9001",
-            "현재 native scalar lowering은 checked/context/snapshot/output/bytes-array/typed-array/UTF-8 runtime 효과만 지원합니다",
+            "native scalar lowering currently only supports checked/context/snapshot/output/bytes-array/typed-array/UTF-8 runtime effects",
             None,
         ));
     }
     if function.params.len() > SYSV_INTEGER_ARGUMENT_REGS.len() {
         return Err(JudeccaError::new(
             "E9001",
-            "현재 native word lowering은 System V 정수 인수 6개까지 지원합니다",
+            "native word lowering currently supports up to 6 System V integer arguments",
             None,
         ));
     }
     if function.locals.len() < function.params.len() {
         return Err(JudeccaError::new(
             "E9001",
-            "함수 local metadata가 매개변수보다 짧습니다",
+            "function local metadata is shorter than parameter list",
             None,
         ));
     }
@@ -3782,7 +3782,7 @@ fn lower_word_function_inner(
     if metered && polled {
         return Err(JudeccaError::new(
             "E9001",
-            "native metered와 polled 프로파일은 동시에 활성화할 수 없습니다",
+            "native metered and polled profiles cannot be enabled simultaneously",
             None,
         ));
     }
@@ -3808,7 +3808,7 @@ fn lower_word_function_inner(
         return Err(JudeccaError::new(
             "E9001",
             format!(
-                "native local frame 상한을 초과했습니다: max={} actual={}",
+                "native local frame limit exceeded: max={} actual={}",
                 MAX_NATIVE_FRAME_SLOTS, frame_slots
             ),
             None,
@@ -3823,7 +3823,7 @@ fn lower_word_function_inner(
         let label = next_label;
         next_label = next_label
             .checked_add(1)
-            .ok_or_else(|| JudeccaError::new("E9001", "native label 수가 너무 많습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E9001", "too many native labels", None))?;
         Some(label)
     } else {
         None
@@ -3832,7 +3832,7 @@ fn lower_word_function_inner(
         let label = next_label;
         next_label = next_label
             .checked_add(1)
-            .ok_or_else(|| JudeccaError::new("E9001", "native label 수가 너무 많습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E9001", "too many native labels", None))?;
         Some(label)
     } else {
         None
@@ -3841,7 +3841,7 @@ fn lower_word_function_inner(
         let label = next_label;
         next_label = next_label
             .checked_add(1)
-            .ok_or_else(|| JudeccaError::new("E9001", "native label 수가 너무 많습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E9001", "too many native labels", None))?;
         Some(label)
     } else {
         None
@@ -3850,7 +3850,7 @@ fn lower_word_function_inner(
         if trap_label.is_some() || memory_trap_label.is_some() || resource_trap_label.is_some() {
             let label = next_label;
             next_label = next_label.checked_add(1).ok_or_else(|| {
-                JudeccaError::new("E9001", "native label 수가 너무 많습니다", None)
+                JudeccaError::new("E9001", "too many native labels", None)
             })?;
             Some(label)
         } else {
@@ -3887,7 +3887,7 @@ fn lower_word_function_inner(
     if stack_depth != 1 {
         return Err(JudeccaError::new(
             "E9001",
-            "native lowering 결과 stack이 word 하나가 아닙니다",
+            "native lowering result stack does not hold a single word",
             None,
         ));
     }
@@ -4055,7 +4055,7 @@ pub fn lower_word_program_function(
     if index >= functions.len() {
         return Err(JudeccaError::new(
             "E9001",
-            format!("native program function index가 없습니다: {}", index),
+            format!("native program function index not found: {}", index),
             None,
         ));
     }
@@ -4078,7 +4078,7 @@ pub fn lower_word_program_function_polled(
     if index >= functions.len() {
         return Err(JudeccaError::new(
             "E9001",
-            format!("native program function index가 없습니다: {index}"),
+            format!("native program function index not found: {index}"),
             None,
         ));
     }
@@ -4109,7 +4109,7 @@ pub fn lower_word_program_function_metered(
     if index >= functions.len() {
         return Err(JudeccaError::new(
             "E9001",
-            format!("native program function index가 없습니다: {index}"),
+            format!("native program function index not found: {index}"),
             None,
         ));
     }
@@ -4133,7 +4133,7 @@ pub fn lower_word_program_function_metered_main(
     if index >= functions.len() {
         return Err(JudeccaError::new(
             "E9001",
-            format!("native program function index가 없습니다: {index}"),
+            format!("native program function index not found: {index}"),
             None,
         ));
     }
@@ -4187,21 +4187,21 @@ fn validate_aot_function(function: &FunctionCode) -> Result<(), JudeccaError> {
     {
         return Err(JudeccaError::new(
             "E9001",
-            "AOT lowering이 지원하지 않는 함수 시그니처입니다",
+            "unsupported function signature for AOT lowering",
             None,
         ));
     }
     if function.params.len() > SYSV_INTEGER_ARGUMENT_REGS.len() {
         return Err(JudeccaError::new(
             "E9001",
-            "현재 AOT lowering은 System V 정수 인수 6개까지 지원합니다",
+            "AOT lowering currently supports up to 6 System V integer arguments",
             None,
         ));
     }
     if function.locals.len() < function.params.len() {
         return Err(JudeccaError::new(
             "E9001",
-            "함수 local metadata가 매개변수보다 짧습니다",
+            "function local metadata is shorter than parameter list",
             None,
         ));
     }
@@ -4350,7 +4350,7 @@ fn lower_aot_function(
         return Err(JudeccaError::new(
             "E9001",
             format!(
-                "native local frame 상한을 초과했습니다: max={} actual={}",
+                "native local frame limit exceeded: max={} actual={}",
                 MAX_NATIVE_FRAME_SLOTS, frame_slots
             ),
             None,
@@ -4406,7 +4406,7 @@ fn lower_aot_function(
         return Err(JudeccaError::new(
             "E9001",
             format!(
-                "AOT lowering 결과 stack 깊이가 1이 아닙니다 ({}): actual={stack_depth}",
+                "AOT lowering result stack depth is not 1 ({}): actual={stack_depth}",
                 function.name
             ),
             None,
@@ -4534,7 +4534,7 @@ pub fn lower_program_for_aot(
             .iter()
             .position(|function| function.name == name)
             .ok_or_else(|| {
-                JudeccaError::new("E1001", format!("프로그램에 함수 {name}가 없습니다"), None)
+                JudeccaError::new("E1001", format!("function {name} not found in program"), None)
             })?;
         (idx, false)
     } else {

@@ -162,14 +162,14 @@ impl<T> RegionStore<T> {
 
     pub fn alloc(&mut self, value: Vec<T>) -> Result<TypedHandle<T>, JudeccaError> {
         if value.len() > MAX_ELEMENTS_PER_OBJECT {
-            return Err(resource_error("한 객체의 요소 수가 한도를 넘었습니다"));
+            return Err(resource_error("object element count exceeds limit"));
         }
         let new_element_total = self
             .active_elements
             .checked_add(value.len())
-            .ok_or_else(|| resource_error("region 요소 회계가 한도를 넘었습니다"))?;
+            .ok_or_else(|| resource_error("region element accounting overflow"))?;
         if new_element_total > self.max_elements {
-            return Err(resource_error("region 요소 한도를 초과했습니다"));
+            return Err(resource_error("region element limit exceeded"));
         }
         let slot_index = if let Some(index) = self
             .slots
@@ -181,7 +181,7 @@ impl<T> RegionStore<T> {
             if self.slots.len() >= self.max_objects || self.slots.len() >= u32::MAX as usize {
                 return Err(JudeccaError::new(
                     "E6001",
-                    "region 객체 수 한도를 초과했습니다",
+                    "region object count limit exceeded",
                     None,
                 ));
             }
@@ -209,15 +209,15 @@ impl<T> RegionStore<T> {
 
     pub fn validate(&self, handle: TypedHandle<T>) -> Result<usize, JudeccaError> {
         if handle.raw.region != self.region {
-            return Err(memory_error("다른 region의 handle입니다"));
+            return Err(memory_error("handle belongs to a different region"));
         }
         let index = handle.raw.object as usize;
         let slot = self
             .slots
             .get(index)
-            .ok_or_else(|| memory_error("존재하지 않는 object handle입니다"))?;
+            .ok_or_else(|| memory_error("object handle does not exist"))?;
         if slot.retired || slot.value.is_none() || slot.generation != handle.raw.generation {
-            return Err(memory_error("stale 또는 해제된 handle입니다"));
+            return Err(memory_error("stale or freed handle"));
         }
         Ok(index)
     }
@@ -233,7 +233,7 @@ impl<T> RegionStore<T> {
             .value
             .as_ref()
             .and_then(|values| values.get(index))
-            .ok_or_else(|| memory_error("handle index가 bounds를 벗어났습니다"))
+            .ok_or_else(|| memory_error("handle index out of bounds"))
     }
 
     pub fn get_mut(
@@ -246,7 +246,7 @@ impl<T> RegionStore<T> {
             .value
             .as_mut()
             .and_then(|values| values.get_mut(index))
-            .ok_or_else(|| memory_error("handle index가 bounds를 벗어났습니다"))
+            .ok_or_else(|| memory_error("handle index out of bounds"))
     }
 
     pub fn as_slice(&self, handle: TypedHandle<T>) -> Result<&[T], JudeccaError> {
@@ -254,7 +254,7 @@ impl<T> RegionStore<T> {
         self.slots[slot_index]
             .value
             .as_deref()
-            .ok_or_else(|| memory_error("stale 또는 해제된 handle입니다"))
+            .ok_or_else(|| memory_error("stale or freed handle"))
     }
 
     pub fn as_mut_slice(&mut self, handle: TypedHandle<T>) -> Result<&mut [T], JudeccaError> {
@@ -262,7 +262,7 @@ impl<T> RegionStore<T> {
         self.slots[slot_index]
             .value
             .as_deref_mut()
-            .ok_or_else(|| memory_error("stale 또는 해제된 handle입니다"))
+            .ok_or_else(|| memory_error("stale or freed handle"))
     }
 
     pub fn free(&mut self, handle: TypedHandle<T>) -> Result<(), JudeccaError> {
@@ -271,7 +271,7 @@ impl<T> RegionStore<T> {
         let values = slot
             .value
             .take()
-            .ok_or_else(|| memory_error("이미 해제된 handle입니다"))?;
+            .ok_or_else(|| memory_error("handle has already been freed"))?;
         self.active_objects -= 1;
         self.active_elements -= values.len();
         if slot.generation == u32::MAX {
@@ -308,26 +308,26 @@ impl RegionStore<u8> {
             return Ok(());
         }
         if snapshot.slots.len() > self.max_objects || snapshot.slots.len() >= u32::MAX as usize {
-            return Err(resource_error("복원할 region 객체 수 한도를 초과했습니다"));
+            return Err(resource_error("restored region object count exceeds limit"));
         }
         let mut active_objects = 0usize;
         let mut active_elements = 0usize;
         for slot in &snapshot.slots {
             if slot.generation == 0 {
-                return Err(format_error("generation 0인 slot은 복원할 수 없습니다"));
+                return Err(format_error("cannot restore slot with generation 0"));
             }
             if slot.retired && slot.value.is_some() {
-                return Err(format_error("retired slot에 payload가 있습니다"));
+                return Err(format_error("retired slot contains payload"));
             }
             if let Some(value) = &slot.value {
                 if value.len() > MAX_ELEMENTS_PER_OBJECT {
-                    return Err(resource_error("복원 payload 요소 수 한도를 초과했습니다"));
+                    return Err(resource_error("restored payload element count exceeds limit"));
                 }
                 active_elements = active_elements
                     .checked_add(value.len())
-                    .ok_or_else(|| resource_error("복원 region 요소 회계가 overflow입니다"))?;
+                    .ok_or_else(|| resource_error("restored region element accounting overflow"))?;
                 if active_elements > self.max_elements {
-                    return Err(resource_error("복원 region 요소 한도를 초과했습니다"));
+                    return Err(resource_error("restored region element limit exceeded"));
                 }
                 if !slot.retired {
                     active_objects += 1;
@@ -370,7 +370,7 @@ impl RegionStore<u8> {
         max_elements: usize,
     ) -> Result<Self, JudeccaError> {
         if snapshot.slots.len() > max_objects || snapshot.slots.len() >= u32::MAX as usize {
-            return Err(resource_error("복원할 region 객체 수 한도를 초과했습니다"));
+            return Err(resource_error("restored region object count exceeds limit"));
         }
 
         let mut store = Self::with_limits(snapshot.region, max_objects, max_elements);
@@ -379,20 +379,20 @@ impl RegionStore<u8> {
         let mut slots = Vec::with_capacity(snapshot.slots.len());
         for slot in snapshot.slots {
             if slot.generation == 0 {
-                return Err(format_error("generation 0인 slot은 복원할 수 없습니다"));
+                return Err(format_error("cannot restore slot with generation 0"));
             }
             if slot.retired && slot.value.is_some() {
-                return Err(format_error("retired slot에 payload가 있습니다"));
+                return Err(format_error("retired slot contains payload"));
             }
             if let Some(value) = &slot.value {
                 if value.len() > MAX_ELEMENTS_PER_OBJECT {
-                    return Err(resource_error("복원 payload 요소 수 한도를 초과했습니다"));
+                    return Err(resource_error("restored payload element count exceeds limit"));
                 }
                 active_elements = active_elements
                     .checked_add(value.len())
-                    .ok_or_else(|| resource_error("복원 region 요소 회계가 overflow입니다"))?;
+                    .ok_or_else(|| resource_error("restored region element accounting overflow"))?;
                 if active_elements > max_elements {
-                    return Err(resource_error("복원 region 요소 한도를 초과했습니다"));
+                    return Err(resource_error("restored region element limit exceeded"));
                 }
                 if !slot.retired {
                     active_objects += 1;
@@ -413,7 +413,7 @@ impl RegionStore<u8> {
 
 pub fn serialize_snapshot(snapshot: &RegionSnapshot) -> Result<Vec<u8>, JudeccaError> {
     if snapshot.slots.len() >= u32::MAX as usize {
-        return Err(resource_error("직렬화할 region slot 수가 너무 큽니다"));
+        return Err(resource_error("too many region slots to serialize"));
     }
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"JMEM");
@@ -423,41 +423,41 @@ pub fn serialize_snapshot(snapshot: &RegionSnapshot) -> Result<Vec<u8>, JudeccaE
     let mut total = 0usize;
     for slot in &snapshot.slots {
         if slot.generation == 0 || (slot.retired && slot.value.is_some()) {
-            return Err(format_error("유효하지 않은 region snapshot slot입니다"));
+            return Err(format_error("invalid region snapshot slot"));
         }
         bytes.extend_from_slice(&slot.generation.to_le_bytes());
         let flags = u8::from(slot.retired) | (u8::from(slot.value.is_some()) << 1);
         bytes.push(flags);
         if let Some(value) = &slot.value {
             if value.len() > u32::MAX as usize || value.len() > MAX_ELEMENTS_PER_OBJECT {
-                return Err(resource_error("직렬화 payload 크기가 너무 큽니다"));
+                return Err(resource_error("serialized payload size exceeds limit"));
             }
             total = total
                 .checked_add(value.len())
-                .ok_or_else(|| resource_error("직렬화 region 요소 회계가 overflow입니다"))?;
+                .ok_or_else(|| resource_error("serialized region element accounting overflow"))?;
             bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
             bytes.extend_from_slice(value);
         }
     }
     if total > DEFAULT_MAX_ELEMENTS {
-        return Err(resource_error("직렬화 region 요소 한도를 초과했습니다"));
+        return Err(resource_error("serialized region element limit exceeded"));
     }
     Ok(bytes)
 }
 
 pub fn deserialize_snapshot(bytes: &[u8]) -> Result<RegionSnapshot, JudeccaError> {
     if bytes.len() > 64 << 20 {
-        return Err(resource_error("memory snapshot이 너무 큽니다"));
+        return Err(resource_error("memory snapshot is too large"));
     }
     let mut reader = SnapshotReader { bytes, pos: 0 };
     if reader.take(4)? != b"JMEM" || reader.u8()? != 1 {
-        return Err(format_error("memory snapshot magic/version이 아닙니다"));
+        return Err(format_error("invalid memory snapshot magic/version"));
     }
     let region = RegionId(reader.u32()?);
     let slot_count = reader.u32()? as usize;
     if slot_count > DEFAULT_MAX_OBJECTS || slot_count >= u32::MAX as usize {
         return Err(resource_error(
-            "memory snapshot slot 수 한도를 초과했습니다",
+            "memory snapshot slot count exceeds limit",
         ));
     }
     let mut slots = Vec::with_capacity(slot_count);
@@ -466,7 +466,7 @@ pub fn deserialize_snapshot(bytes: &[u8]) -> Result<RegionSnapshot, JudeccaError
         let generation = reader.u32()?;
         let flags = reader.u8()?;
         if flags & !0b11 != 0 {
-            return Err(format_error("memory snapshot slot flags가 손상되었습니다"));
+            return Err(format_error("corrupted memory snapshot slot flags"));
         }
         let retired = flags & 1 != 0;
         let has_value = flags & 2 != 0;
@@ -474,15 +474,15 @@ pub fn deserialize_snapshot(bytes: &[u8]) -> Result<RegionSnapshot, JudeccaError
             let length = reader.u32()? as usize;
             if length > MAX_ELEMENTS_PER_OBJECT {
                 return Err(resource_error(
-                    "memory snapshot payload 한도를 초과했습니다",
+                    "memory snapshot payload exceeds limit",
                 ));
             }
             total = total
                 .checked_add(length)
-                .ok_or_else(|| resource_error("memory snapshot 요소 회계가 overflow입니다"))?;
+                .ok_or_else(|| resource_error("memory snapshot element accounting overflow"))?;
             if total > 64 << 20 {
                 return Err(resource_error(
-                    "memory snapshot 총 payload 한도를 초과했습니다",
+                    "memory snapshot total payload exceeds limit",
                 ));
             }
             Some(reader.take(length)?.to_vec())
@@ -491,7 +491,7 @@ pub fn deserialize_snapshot(bytes: &[u8]) -> Result<RegionSnapshot, JudeccaError
         };
         if generation == 0 || (retired && value.is_some()) {
             return Err(format_error(
-                "memory snapshot slot 수명 정보가 손상되었습니다",
+                "corrupted memory snapshot slot lifetime metadata",
             ));
         }
         slots.push(RegionSlotSnapshot {
@@ -502,7 +502,7 @@ pub fn deserialize_snapshot(bytes: &[u8]) -> Result<RegionSnapshot, JudeccaError
     }
     if reader.pos != bytes.len() {
         return Err(format_error(
-            "memory snapshot 뒤에 알 수 없는 데이터가 있습니다",
+            "trailing unknown data after memory snapshot",
         ));
     }
     Ok(RegionSnapshot { region, slots })
@@ -519,7 +519,7 @@ impl<'a> SnapshotReader<'a> {
             .pos
             .checked_add(count)
             .filter(|end| *end <= self.bytes.len())
-            .ok_or_else(|| format_error("memory snapshot이 잘렸습니다"))?;
+            .ok_or_else(|| format_error("truncated memory snapshot"))?;
         let start = self.pos;
         self.pos = end;
         Ok(&self.bytes[start..end])

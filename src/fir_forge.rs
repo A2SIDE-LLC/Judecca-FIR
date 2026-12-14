@@ -130,7 +130,7 @@ pub fn generate_forge_key_hex() -> String {
 pub fn write_forge_key_file(path: &Path) -> Result<String, JudeccaError> {
     let hex = generate_forge_key_hex();
     fs::write(path, format!("{hex}\n"))
-        .map_err(|e| JudeccaError::new("E4002", format!("forge 키 저장 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E4002", format!("failed to save forge key: {e}"), None))?;
     Ok(hex)
 }
 

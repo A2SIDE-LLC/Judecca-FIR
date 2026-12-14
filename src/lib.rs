@@ -170,7 +170,7 @@ impl ValueType {
             11 => Ok(Self::ArrayU64),
             12 => Ok(Self::Result),
             13 => Ok(Self::Record(0)),
-            _ => Err(JudeccaError::new("E5001", "알 수 없는 타입 태그", None)),
+            _ => Err(JudeccaError::new("E5001", "unknown type tag", None)),
         }
     }
 }
@@ -603,7 +603,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, JudeccaError> {
                     if end == digits {
                         return Err(JudeccaError::at(
                             "E1001",
-                            "0x 리터럴에 숫자가 없습니다",
+                            "0x literal has no digits",
                             &Span::new(start, end, start_line, start_column),
                         ));
                     }
@@ -611,7 +611,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, JudeccaError> {
                     let value = u64::from_str_radix(text, 16).map_err(|_| {
                         JudeccaError::at(
                             "E1001",
-                            "정수 리터럴이 u64 범위를 넘습니다",
+                            "integer literal exceeds u64 range",
                             &Span::new(start, end, start_line, start_column),
                         )
                     })?;
@@ -626,7 +626,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, JudeccaError> {
                     let value = text.parse::<u64>().map_err(|_| {
                         JudeccaError::at(
                             "E1001",
-                            "정수 리터럴이 u64 범위를 넘습니다",
+                            "integer literal exceeds u64 range",
                             &Span::new(start, end, start_line, start_column),
                         )
                     })?;
@@ -680,7 +680,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, JudeccaError> {
                 let span = Span::new(start, start + 1, start_line, start_column);
                 return Err(JudeccaError::at(
                     "E1001",
-                    format!("지원하지 않는 문자 {:?}", byte as char),
+                    format!("unsupported character {:?}", byte as char),
                     &span,
                 ));
             }
@@ -796,9 +796,9 @@ impl Parser {
         let mut imports = Vec::new();
         while matches!(&self.peek().kind, TokenKind::Ident(name) if name == "import") {
             let keyword = self.take();
-            let (name, name_span) = self.expect_ident("import 뒤에 모듈 이름이 필요합니다")?;
+            let (name, name_span) = self.expect_ident("expected module name after import")?;
             let end = self
-                .expect_simple(TokenKind::Semicolon, "import 선언 뒤에 ;가 필요합니다")?
+                .expect_simple(TokenKind::Semicolon, "expected ; after import declaration")?
                 .span
                 .end;
             if imports
@@ -807,7 +807,7 @@ impl Parser {
             {
                 return self.error(
                     "E1001",
-                    format!("모듈 {}를 같은 파일에서 중복 import할 수 없습니다", name),
+                    format!("duplicate import of module {} in the same file", name),
                     &name_span,
                 );
             }
@@ -841,7 +841,7 @@ impl Parser {
         if matches!(&self.peek().kind, TokenKind::Ident(name) if name == "import") {
             return self.error(
                 "E1001",
-                "import 선언은 프로그램 시작부에서 함수보다 먼저 와야 합니다",
+                "import declarations must appear before functions at the start of the program",
                 &self.peek().span,
             );
         }
@@ -857,57 +857,57 @@ impl Parser {
     }
 
     fn parse_record(&mut self) -> Result<RecordDecl, JudeccaError> {
-        let start = self.expect_ident("record 선언이 필요합니다")?.1;
-        let (name, name_span) = self.expect_ident("record 이름이 필요합니다")?;
+        let start = self.expect_ident("expected record declaration")?.1;
+        let (name, name_span) = self.expect_ident("expected record name")?;
         if self.record_names.contains_key(&name) {
             return self.error(
                 "E2002",
-                format!("record {}가 중복 선언되었습니다", name),
+                format!("duplicate record declaration {}", name),
                 &name_span,
             );
         }
         let schema = self.records.len().checked_add(1).ok_or_else(|| {
-            JudeccaError::at("E6001", "record schema 수가 범위를 넘었습니다", &name_span)
+            JudeccaError::at("E6001", "record schema count out of range", &name_span)
         })?;
         if schema > u16::MAX as usize {
             return self.error(
                 "E6001",
-                "record schema 수가 bytecode 범위를 넘었습니다",
+                "record schema count exceeds bytecode limit",
                 &name_span,
             );
         }
-        self.expect_simple(TokenKind::LBrace, "record 본문에 {가 필요합니다")?;
+        self.expect_simple(TokenKind::LBrace, "expected { for record body")?;
         let mut fields = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
             if self.peek().kind == TokenKind::Eof {
                 return self.error(
                     "E1001",
-                    "record 본문이 닫히지 않았습니다",
+                    "unclosed record body",
                     &self.peek().span,
                 );
             }
-            let (field_name, field_span) = self.expect_ident("record 필드 이름이 필요합니다")?;
+            let (field_name, field_span) = self.expect_ident("expected record field name")?;
             if fields
                 .iter()
                 .any(|field: &RecordField| field.name == field_name)
             {
                 return self.error(
                     "E2002",
-                    format!("record 필드 {}가 중복됩니다", field_name),
+                    format!("duplicate record field {}", field_name),
                     &field_span,
                 );
             }
-            self.expect_simple(TokenKind::Colon, "record 필드 뒤에 :가 필요합니다")?;
+            self.expect_simple(TokenKind::Colon, "expected : after record field")?;
             let ty = self.parse_type()?;
             if ty != ValueType::Word {
                 return self.error(
                     "E1001",
-                    "0.2-dev record 필드는 word만 지원합니다",
+                    "0.2-dev record fields only support word",
                     &field_span,
                 );
             }
             let field_end = self
-                .expect_simple(TokenKind::Semicolon, "record 필드 뒤에 ;가 필요합니다")?
+                .expect_simple(TokenKind::Semicolon, "expected ; after record field")?
                 .span
                 .end;
             fields.push(RecordField {
@@ -923,23 +923,23 @@ impl Parser {
             if fields.len() > MAX_RECORD_FIELDS {
                 return self.error(
                     "E6001",
-                    format!("record 필드는 최대 {}개입니다", MAX_RECORD_FIELDS),
+                    format!("record can have at most {} fields", MAX_RECORD_FIELDS),
                     &field_span,
                 );
             }
         }
         let end = self
-            .expect_simple(TokenKind::RBrace, "record 본문에 }가 필요합니다")?
+            .expect_simple(TokenKind::RBrace, "expected } to close record body")?
             .span
             .end;
         if fields.is_empty() {
             return self.error(
                 "E1001",
-                "record는 필드를 하나 이상 가져야 합니다",
+                "record must have at least one field",
                 &name_span,
             );
         }
-        self.expect_simple(TokenKind::Semicolon, "record 선언 뒤에 ;가 필요합니다")?;
+        self.expect_simple(TokenKind::Semicolon, "expected ; after record declaration")?;
         self.record_names.insert(name.clone(), schema as u16);
         Ok(RecordDecl {
             name,
@@ -955,14 +955,14 @@ impl Parser {
 
     fn parse_function(&mut self) -> Result<Function, JudeccaError> {
         let start = self
-            .expect_simple(TokenKind::Colon, "함수 선언은 :name으로 시작해야 합니다")?
+            .expect_simple(TokenKind::Colon, "function declaration must start with :name")?
             .span;
-        let (name, _) = self.expect_ident("함수 이름이 필요합니다")?;
-        self.expect_op("<", "함수 매개변수 시작 <가 필요합니다")?;
+        let (name, _) = self.expect_ident("expected function name")?;
+        self.expect_op("<", "expected < to start function parameters")?;
 
         let mut params = Vec::new();
         while !matches!(&self.peek().kind, TokenKind::Operator(op) if op == ">") {
-            let (param_name, param_span) = self.expect_ident("함수 매개변수 이름이 필요합니다")?;
+            let (param_name, param_span) = self.expect_ident("expected function parameter name")?;
             let ty = if self.peek().kind == TokenKind::Colon {
                 self.take();
                 self.parse_type()?
@@ -972,7 +972,7 @@ impl Parser {
             if ty == ValueType::Void {
                 return self.error(
                     "E1001",
-                    "void는 함수 매개변수 타입으로 사용할 수 없습니다",
+                    "void cannot be used as a function parameter type",
                     &param_span,
                 );
             }
@@ -982,7 +982,7 @@ impl Parser {
                 span: param_span,
             });
         }
-        let end_angle = self.expect_op(">", "함수 매개변수 종료 >가 필요합니다")?;
+        let end_angle = self.expect_op(">", "expected > to end function parameters")?;
         let return_type = if self.peek().kind == TokenKind::Arrow {
             self.take();
             Some(self.parse_type()?)
@@ -991,22 +991,22 @@ impl Parser {
         };
         let dynamic = if self.peek().kind == TokenKind::LBracket {
             self.take();
-            let (attribute, attribute_span) = self.expect_ident("함수 속성 이름이 필요합니다")?;
+            let (attribute, attribute_span) = self.expect_ident("expected function attribute name")?;
             if attribute != "dynamic" {
                 return self.error(
                     "E1001",
-                    format!("지원하지 않는 함수 속성 {}", attribute),
+                    format!("unsupported function attribute {}", attribute),
                     &attribute_span,
                 );
             }
-            self.expect_simple(TokenKind::RBracket, "함수 속성 뒤에 ]가 필요합니다")?;
+            self.expect_simple(TokenKind::RBracket, "expected ] after function attribute")?;
             true
         } else {
             false
         };
         let body = self.parse_block()?;
         let end = self
-            .expect_simple(TokenKind::Semicolon, "함수 정의 뒤에 ;가 필요합니다")?
+            .expect_simple(TokenKind::Semicolon, "expected ; after function definition")?
             .span
             .end;
         Ok(Function {
@@ -1025,7 +1025,7 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Result<ValueType, JudeccaError> {
-        let (name, span) = self.expect_ident("타입 이름이 필요합니다")?;
+        let (name, span) = self.expect_ident("expected type name")?;
         match name.as_str() {
             "word" => Ok(if self.word_width == 64 {
                 ValueType::U64
@@ -1048,14 +1048,14 @@ impl Parser {
                 Ok(ValueType::Record(self.record_names[name]))
             }
             "void" => Ok(ValueType::Void),
-            _ => self.error("E1001", format!("지원하지 않는 타입 {}", name), &span),
+            _ => self.error("E1001", format!("unsupported type {}", name), &span),
         }
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, JudeccaError> {
-        self.expect_simple(TokenKind::LBrace, "{가 필요합니다")?;
+        self.expect_simple(TokenKind::LBrace, "expected {")?;
         let body = self.parse_sequence_until(TokenKind::RBrace)?;
-        self.expect_simple(TokenKind::RBrace, "}가 필요합니다")?;
+        self.expect_simple(TokenKind::RBrace, "expected }")?;
         Ok(body)
     }
 
@@ -1077,7 +1077,7 @@ impl Parser {
             if self.peek().kind == TokenKind::Eof {
                 return self.error(
                     "E1001",
-                    "블록이 닫히기 전에 파일이 끝났습니다",
+                    "unexpected end of file before block closed",
                     &self.peek().span,
                 );
             }
@@ -1114,7 +1114,7 @@ impl Parser {
                     if value > Word::MAX as u64 {
                         return self.error(
                             "E1001",
-                            "0.1 word 리터럴은 0..255 범위여야 합니다",
+                            "0.1 word literal must be in range 0..255",
                             &token.span,
                         );
                     }
@@ -1155,7 +1155,7 @@ impl Parser {
             }
             TokenKind::Colon => {
                 self.take();
-                let (name, _) = self.expect_ident("호출 이름이 필요합니다")?;
+                let (name, _) = self.expect_ident("expected call target name")?;
                 Ok(Stmt::Call {
                     name,
                     span: token.span,
@@ -1163,7 +1163,7 @@ impl Parser {
             }
             TokenKind::Arrow => {
                 self.take();
-                let (name, _) = self.expect_ident("대입 대상 지역 변수 이름이 필요합니다")?;
+                let (name, _) = self.expect_ident("expected target local variable name for assignment")?;
                 if self.peek().kind == TokenKind::Semicolon {
                     self.take();
                 }
@@ -1174,11 +1174,11 @@ impl Parser {
             }
             TokenKind::LBracket => {
                 self.take();
-                let (name, _) = self.expect_ident("지역 변수 이름이 필요합니다")?;
-                self.expect_simple(TokenKind::Colon, "::에서 첫 번째 :가 필요합니다")?;
-                self.expect_simple(TokenKind::Colon, "::에서 두 번째 :가 필요합니다")?;
+                let (name, _) = self.expect_ident("expected local variable name")?;
+                self.expect_simple(TokenKind::Colon, "expected first : in ::")?;
+                self.expect_simple(TokenKind::Colon, "expected second : in ::")?;
                 let init = self.parse_sequence_until(TokenKind::RBracket)?;
-                self.expect_simple(TokenKind::RBracket, "]가 필요합니다")?;
+                self.expect_simple(TokenKind::RBracket, "expected ]")?;
                 if self.peek().kind == TokenKind::Semicolon {
                     self.take();
                 }
@@ -1199,7 +1199,7 @@ impl Parser {
             TokenKind::Question => {
                 self.take();
                 let then_body = self.parse_block()?;
-                self.expect_simple(TokenKind::Colon, "분기 then 블록 뒤에 :가 필요합니다")?;
+                self.expect_simple(TokenKind::Colon, "expected : after branch then block")?;
                 let else_body = self.parse_block()?;
                 Ok(Stmt::Branch {
                     then_body,
@@ -1207,7 +1207,7 @@ impl Parser {
                     span: token.span,
                 })
             }
-            _ => self.error("E1001", "식에서 사용할 수 없는 토큰입니다", &token.span),
+            _ => self.error("E1001", "unexpected token in expression", &token.span),
         }
     }
 }
@@ -1657,12 +1657,12 @@ fn pop_type(
 ) -> Result<(), JudeccaError> {
     let actual = stack
         .pop()
-        .ok_or_else(|| JudeccaError::at("E2001", "값 스택이 비어 있습니다", span))?;
+        .ok_or_else(|| JudeccaError::at("E2001", "value stack is empty", span))?;
     if !types_compatible(expected, actual) {
         return Err(JudeccaError::at(
             "E2002",
             format!(
-                "{}가 필요하지만 {}가 있습니다",
+                "expected {}, found {}",
                 expected.name(),
                 actual.name()
             ),
@@ -1691,7 +1691,7 @@ fn check_sequence(
             Stmt::Literal { value, .. } => stack.push(value.ty()),
             Stmt::Ident { name, .. } => {
                 let ty = env.get(name).copied().ok_or_else(|| {
-                    JudeccaError::at("E2002", format!("알 수 없는 지역 변수 {}", name), span)
+                    JudeccaError::at("E2002", format!("unknown local variable {}", name), span)
                 })?;
                 stack.push(ty);
             }
@@ -1699,7 +1699,7 @@ fn check_sequence(
                 if env.contains_key(name) {
                     return Err(JudeccaError::at(
                         "E2002",
-                        format!("지역 변수 {}가 이미 선언되었습니다", name),
+                        format!("local variable {} is already declared", name),
                         span,
                     ));
                 }
@@ -1721,7 +1721,7 @@ fn check_sequence(
                 if init_stack.len() != 1 {
                     return Err(JudeccaError::at(
                         "E2001",
-                        "지역 변수 초기화식은 값 하나를 만들어야 합니다",
+                        "local variable initializer must produce a single value",
                         span,
                     ));
                 }
@@ -1729,7 +1729,7 @@ fn check_sequence(
             }
             Stmt::Store { name, .. } => {
                 let ty = env.get(name).copied().ok_or_else(|| {
-                    JudeccaError::at("E2002", format!("알 수 없는 지역 변수 {}", name), span)
+                    JudeccaError::at("E2002", format!("unknown local variable {}", name), span)
                 })?;
                 if in_snapshot
                     && snapshot_outer
@@ -1738,7 +1738,7 @@ fn check_sequence(
                 {
                     return Err(JudeccaError::at(
                         "E2101",
-                        format!("snapshot에서 외부 지역 변수 {}를 쓸 수 없습니다", name),
+                        format!("cannot write outer local variable {} inside snapshot", name),
                         span,
                     ));
                 }
@@ -1792,7 +1792,7 @@ fn check_sequence(
                     if in_snapshot {
                         return Err(JudeccaError::at(
                             "E2101",
-                            "snapshot 안에서는 출력 효과를 사용할 수 없습니다",
+                            "output effect is not allowed inside snapshot",
                             span,
                         ));
                     }
@@ -1801,7 +1801,7 @@ fn check_sequence(
                 _ => {
                     return Err(JudeccaError::at(
                         "E1001",
-                        format!("알 수 없는 연산 {}", op),
+                        format!("unknown operator {}", op),
                         span,
                     ))
                 }
@@ -1850,7 +1850,7 @@ fn check_sequence(
                     .iter()
                     .position(|f| f.name == *name)
                     .ok_or_else(|| {
-                        JudeccaError::at("E2002", format!("알 수 없는 함수 {}", name), span)
+                        JudeccaError::at("E2002", format!("unknown function {}", name), span)
                     })?;
                 infer_function(index, program, signatures, states, recursive)?;
                 let sig = signatures[index].clone();
@@ -1869,7 +1869,7 @@ fn check_sequence(
                     ) {
                         return Err(JudeccaError::at(
                             "E2101",
-                            format!("snapshot에서 {}의 효과를 사용할 수 없습니다", name),
+                            format!("effect of {} is not allowed inside snapshot", name),
                             span,
                         ));
                     }
@@ -1916,7 +1916,7 @@ fn check_sequence(
                 ) {
                     return Err(JudeccaError::at(
                         "E2101",
-                        "snapshot 본문에 허용되지 않는 효과가 있습니다",
+                        "disallowed effect in snapshot body",
                         span,
                     ));
                 }
@@ -1969,7 +1969,7 @@ fn check_sequence(
                 if then_stack != else_stack {
                     return Err(JudeccaError::at(
                         "E2001",
-                        "분기 양쪽의 스택 타입이 다릅니다",
+                        "branch arms have mismatched stack types",
                         span,
                     ));
                 }
@@ -2017,7 +2017,7 @@ fn check_sequence(
                 if loop_stack != *stack {
                     return Err(JudeccaError::at(
                         "E2001",
-                        "반복 본문 전후의 스택 타입이 다릅니다",
+                        "stack types differ before and after repeat body",
                         span,
                     ));
                 }
@@ -2098,7 +2098,7 @@ fn infer_function(
         }
         return Err(JudeccaError::at(
             "E2002",
-            "재귀 함수는 반환형을 명시해야 합니다",
+            "recursive function must declare an explicit return type",
             &program.functions[index].span,
         ));
     }
@@ -2110,7 +2110,7 @@ fn infer_function(
         if env.insert(param.name.clone(), param.ty).is_some() {
             return Err(JudeccaError::at(
                 "E2002",
-                format!("매개변수 {}가 중복됩니다", param.name),
+                format!("duplicate parameter {}", param.name),
                 &param.span,
             ));
         }
@@ -2146,7 +2146,7 @@ fn infer_function(
             if !stack.is_empty() {
                 return Err(JudeccaError::at(
                     "E2002",
-                    "void 함수는 반환 스택이 비어 있어야 합니다",
+                    "void function must return with an empty stack",
                     &function.span,
                 ));
             }
@@ -2156,7 +2156,7 @@ fn infer_function(
                 return Err(JudeccaError::at(
                     "E2002",
                     format!(
-                        "{} 함수는 {} 하나를 반환해야 합니다",
+                        "function {} must return a single {}",
                         function.name,
                         return_type.name()
                     ),
@@ -2190,7 +2190,7 @@ pub fn typecheck(program: &Program) -> Result<Vec<FunctionSig>, JudeccaError> {
     if !program.imports.is_empty() {
         return Err(JudeccaError::new(
             "E1001",
-            "import가 있는 소스는 파일 경로를 받는 compile_path로 로드해야 합니다",
+            "source containing imports must be loaded via compile_path with a file path",
             None,
         ));
     }
@@ -2222,7 +2222,7 @@ pub fn typecheck(program: &Program) -> Result<Vec<FunctionSig>, JudeccaError> {
         if seen.insert(function.name.clone(), index).is_some() {
             return Err(JudeccaError::at(
                 "E2002",
-                format!("함수 {}가 중복됩니다", function.name),
+                format!("duplicate function {}", function.name),
                 &function.span,
             ));
         }
@@ -2259,7 +2259,7 @@ pub fn typecheck(program: &Program) -> Result<Vec<FunctionSig>, JudeccaError> {
             if program.functions[index].return_type.is_none() {
                 return Err(JudeccaError::at(
                     "E2002",
-                    "재귀 함수는 반환형을 명시해야 합니다",
+                    "recursive function must declare an explicit return type",
                     &program.functions[index].span,
                 ));
             }
@@ -2284,7 +2284,7 @@ pub fn typecheck(program: &Program) -> Result<Vec<FunctionSig>, JudeccaError> {
     if !converged {
         return Err(JudeccaError::new(
             "E8001",
-            "함수 효과 요약이 제한된 반복 안에 수렴하지 않았습니다",
+            "function effect summary failed to converge within iteration limit",
             None,
         ));
     }
@@ -2309,7 +2309,7 @@ pub fn typecheck(program: &Program) -> Result<Vec<FunctionSig>, JudeccaError> {
     if !main_stack.is_empty() {
         return Err(JudeccaError::new(
             "E2001",
-            "최상위 실행 sequence는 빈 스택으로 끝나야 합니다",
+            "top-level execution sequence must end with an empty stack",
             None,
         ));
     }
@@ -2441,7 +2441,7 @@ impl<'a> SsaBuilder<'a> {
                 }
                 Stmt::Ident { name, .. } => {
                     let value_id = *self.locals.get(name).ok_or_else(|| {
-                        JudeccaError::at("E2002", format!("알 수 없는 지역 변수 {}", name), span)
+                        JudeccaError::at("E2002", format!("unknown local variable {}", name), span)
                     })?;
                     self.stack.push(value_id);
                 }
@@ -2450,7 +2450,7 @@ impl<'a> SsaBuilder<'a> {
                     self.stack.clear();
                     self.compile_seq(init)?;
                     let value_id = self.stack.pop().ok_or_else(|| {
-                        JudeccaError::at("E2001", "지역 초기화식이 값을 만들지 않았습니다", span)
+                        JudeccaError::at("E2001", "local initializer produced no value", span)
                     })?;
                     self.stack = saved_stack;
                     self.locals.insert(name.clone(), value_id);
@@ -2459,7 +2459,7 @@ impl<'a> SsaBuilder<'a> {
                     let value_id = self
                         .stack
                         .pop()
-                        .ok_or_else(|| JudeccaError::at("E2001", "대입할 값이 없습니다", span))?;
+                        .ok_or_else(|| JudeccaError::at("E2001", "missing value for assignment", span))?;
                     self.locals.insert(name.clone(), value_id);
                     self.emit("store", vec![value_id], None, span, Effects::NONE, false);
                 }
@@ -2467,10 +2467,10 @@ impl<'a> SsaBuilder<'a> {
                     "+" | "-" | "*" | "/" | "%" | "^" | "&" | "|" | "<<" | ">>" | "=" | "!="
                     | "<" | "<=" | ">" | ">=" => {
                         let rhs = self.stack.pop().ok_or_else(|| {
-                            JudeccaError::at("E2001", "연산 우변이 없습니다", span)
+                            JudeccaError::at("E2001", "missing right-hand operand", span)
                         })?;
                         let lhs = self.stack.pop().ok_or_else(|| {
-                            JudeccaError::at("E2001", "연산 좌변이 없습니다", span)
+                            JudeccaError::at("E2001", "missing left-hand operand", span)
                         })?;
                         let ty = if matches!(op.as_str(), "=" | "!=" | "<" | "<=" | ">" | ">=") {
                             ValueType::Bool
@@ -2497,10 +2497,10 @@ impl<'a> SsaBuilder<'a> {
                     }
                     "~" | "~0" | "~1" | "~2" | "~3" => {
                         let rhs = self.stack.pop().ok_or_else(|| {
-                            JudeccaError::at("E2001", "상태 연산 우변이 없습니다", span)
+                            JudeccaError::at("E2001", "missing right-hand operand for state operation", span)
                         })?;
                         let lhs = self.stack.pop().ok_or_else(|| {
-                            JudeccaError::at("E2001", "상태 연산 좌변이 없습니다", span)
+                            JudeccaError::at("E2001", "missing left-hand operand for state operation", span)
                         })?;
                         let variant = match op.as_str() {
                             "~" | "~0" => 0,
@@ -2528,14 +2528,14 @@ impl<'a> SsaBuilder<'a> {
                     }
                     "!" => {
                         let value_id = self.stack.pop().ok_or_else(|| {
-                            JudeccaError::at("E2001", "출력할 값이 없습니다", span)
+                            JudeccaError::at("E2001", "missing value to output", span)
                         })?;
                         self.emit("output", vec![value_id], None, span, Effects::IO, false);
                     }
                     _ => {
                         return Err(JudeccaError::at(
                             "E1001",
-                            format!("지원하지 않는 SSA 연산 {}", op),
+                            format!("unsupported SSA operation {}", op),
                             span,
                         ))
                     }
@@ -2547,7 +2547,7 @@ impl<'a> SsaBuilder<'a> {
                         let mut inputs = Vec::new();
                         for _ in &params {
                             inputs.push(self.stack.pop().ok_or_else(|| {
-                                JudeccaError::at("E2001", "내장 호출 인수가 없습니다", span)
+                                JudeccaError::at("E2001", "missing builtin call argument", span)
                             })?);
                         }
                         inputs.reverse();
@@ -2581,13 +2581,13 @@ impl<'a> SsaBuilder<'a> {
                             .iter()
                             .position(|sig| sig.name == *name)
                             .ok_or_else(|| {
-                                JudeccaError::at("E2002", format!("알 수 없는 함수 {}", name), span)
+                                JudeccaError::at("E2002", format!("unknown function {}", name), span)
                             })?;
                         let sig = self.signatures[index].clone();
                         let mut inputs = Vec::new();
                         for _ in &sig.params {
                             inputs.push(self.stack.pop().ok_or_else(|| {
-                                JudeccaError::at("E2001", "호출 인수가 없습니다", span)
+                                JudeccaError::at("E2001", "missing call argument", span)
                             })?);
                         }
                         inputs.reverse();
@@ -2665,7 +2665,7 @@ impl<'a> SsaBuilder<'a> {
                     let condition = self
                         .stack
                         .pop()
-                        .ok_or_else(|| JudeccaError::at("E2001", "분기 조건이 없습니다", span))?;
+                        .ok_or_else(|| JudeccaError::at("E2001", "missing branch condition", span))?;
                     self.emit("branch", vec![condition], None, span, Effects::NONE, false);
                     let branch_entry_token = self.token;
                     self.emit("branch.then", vec![], None, span, Effects::NONE, false);
@@ -2688,20 +2688,20 @@ impl<'a> SsaBuilder<'a> {
                     if then_stack.len() != else_stack.len() {
                         return Err(JudeccaError::at(
                             "E2001",
-                            "SSA 분기 양쪽의 값 개수가 다릅니다",
+                            "SSA branch arms have different value counts",
                             span,
                         ));
                     }
-                    // then/else 스택은 분기 앞 스택(saved_stack)을 이미 포함한
-                    // 전체 스택이다. phi 로 합친 결과가 스택 전체를 대신하므로
-                    // 남아 있는 saved_stack 위에 다시 쌓으면 값이 중복된다.
+                    // The then/else stacks already represent the full stack including the
+                    // pre-branch stack (saved_stack). The phi-merged result replaces the
+                    // entire stack; pushing onto saved_stack would duplicate values.
                     self.stack.clear();
                     for (then_value, else_value) in then_stack.iter().zip(&else_stack) {
                         let then_type =
                             self.value_types.get(then_value).copied().ok_or_else(|| {
                                 JudeccaError::at(
                                     "E8001",
-                                    format!("then 분기의 SSA 값 {} 타입이 없습니다", then_value),
+                                    format!("missing type for SSA value {} in then branch", then_value),
                                     span,
                                 )
                             })?;
@@ -2709,14 +2709,14 @@ impl<'a> SsaBuilder<'a> {
                             self.value_types.get(else_value).copied().ok_or_else(|| {
                                 JudeccaError::at(
                                     "E8001",
-                                    format!("else 분기의 SSA 값 {} 타입이 없습니다", else_value),
+                                    format!("missing type for SSA value {} in else branch", else_value),
                                     span,
                                 )
                             })?;
                         if then_type != else_type {
                             return Err(JudeccaError::at(
                                 "E2002",
-                                "SSA phi 입력 타입이 다릅니다",
+                                "mismatched SSA phi input types",
                                 span,
                             ));
                         }
@@ -2788,7 +2788,7 @@ impl<'a> SsaBuilder<'a> {
                         let ty = self.value_types.get(initial).copied().ok_or_else(|| {
                             JudeccaError::at(
                                 "E8001",
-                                format!("repeat SSA 값 {} 타입이 없습니다", initial),
+                                format!("missing type for repeat SSA value {}", initial),
                                 span,
                             )
                         })?;
@@ -2813,7 +2813,7 @@ impl<'a> SsaBuilder<'a> {
                         let ty = self.value_types.get(&initial).copied().ok_or_else(|| {
                             JudeccaError::at(
                                 "E8001",
-                                format!("repeat local {}의 SSA 타입이 없습니다", name),
+                                format!("missing SSA type for repeat local {}", name),
                                 span,
                             )
                         })?;
@@ -2837,7 +2837,7 @@ impl<'a> SsaBuilder<'a> {
                     if body_stack.len() != base_stack.len() {
                         return Err(JudeccaError::at(
                             "E2001",
-                            "반복 SSA 본문 전후의 값 개수가 다릅니다",
+                            "SSA value count differs before and after repeat body",
                             span,
                         ));
                     }
@@ -2914,7 +2914,7 @@ fn verify_ssa_inputs(
         return Err(JudeccaError::at(
             "E8001",
             format!(
-                "SSA {} 입력 개수가 맞지 않습니다: expected={} actual={}",
+                "SSA {} input count mismatch: expected={} actual={}",
                 instruction.op,
                 expected.len(),
                 instruction.inputs.len()
@@ -2926,7 +2926,7 @@ fn verify_ssa_inputs(
         let actual_type = defined.get(input).ok_or_else(|| {
             JudeccaError::at(
                 "E8001",
-                format!("정의되지 않은 SSA 값 {}", input),
+                format!("undefined SSA value {}", input),
                 &instruction.origin,
             )
         })?;
@@ -2934,7 +2934,7 @@ fn verify_ssa_inputs(
             return Err(JudeccaError::at(
                 "E8001",
                 format!(
-                    "SSA {} 입력 타입이 다릅니다: expected={} actual={}",
+                    "SSA {} input type mismatch: expected={} actual={}",
                     instruction.op,
                     expected_type.name(),
                     actual_type.name()
@@ -2960,7 +2960,7 @@ fn verify_ssa_output(
         return Err(JudeccaError::at(
             "E8001",
             format!(
-                "SSA {} 출력 타입이 다릅니다: expected={:?} actual={:?}",
+                "SSA {} output type mismatch: expected={:?} actual={:?}",
                 instruction.op, expected, actual
             ),
             &instruction.origin,
@@ -2978,7 +2978,7 @@ fn verify_ssa_instruction(
             if !instruction.inputs.is_empty() || instruction.output.is_none() {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA const의 입력·출력이 유효하지 않습니다",
+                    "invalid inputs/outputs for SSA const",
                     &instruction.origin,
                 ));
             }
@@ -3009,7 +3009,7 @@ fn verify_ssa_instruction(
             if !instruction.effects.contains(Effects::CTX_READ) {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA state 연산에 ctx.read 효과가 없습니다",
+                    "SSA state operation missing ctx.read effect",
                     &instruction.origin,
                 ));
             }
@@ -3044,7 +3044,7 @@ fn verify_ssa_instruction(
             if !instruction.effects.contains(Effects::IO) {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA output에 io 효과가 없습니다",
+                    "SSA output missing io effect",
                     &instruction.origin,
                 ));
             }
@@ -3053,14 +3053,14 @@ fn verify_ssa_instruction(
             if instruction.inputs.len() != 1 {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA store 입력 개수가 맞지 않습니다",
+                    "invalid SSA store input count",
                     &instruction.origin,
                 ));
             }
             if !defined.contains_key(&instruction.inputs[0]) {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA store 입력이 정의되지 않았습니다",
+                    "undefined SSA store input",
                     &instruction.origin,
                 ));
             }
@@ -3074,7 +3074,7 @@ fn verify_ssa_instruction(
             if !instruction.inputs.is_empty() {
                 return Err(JudeccaError::at(
                     "E8001",
-                    format!("SSA {}에 입력이 있습니다", instruction.op),
+                    format!("SSA {} must not have inputs", instruction.op),
                     &instruction.origin,
                 ));
             }
@@ -3094,7 +3094,7 @@ fn verify_ssa_instruction(
             if !instruction.inputs.is_empty() {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA repeat.end에 입력이 있습니다",
+                    "SSA repeat.end must not have inputs",
                     &instruction.origin,
                 ));
             }
@@ -3104,21 +3104,21 @@ fn verify_ssa_instruction(
             if instruction.inputs.len() != 2 {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA loop.phi에는 초기값과 back-edge 값이 필요합니다",
+                    "SSA loop.phi requires initial and back-edge values",
                     &instruction.origin,
                 ));
             }
             let Some((_, ty)) = instruction.output else {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA loop.phi 결과가 없습니다",
+                    "missing SSA loop.phi result",
                     &instruction.origin,
                 ));
             };
             if ty == ValueType::Void {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA loop.phi 결과가 void입니다",
+                    "SSA loop.phi result cannot be void",
                     &instruction.origin,
                 ));
             }
@@ -3127,7 +3127,7 @@ fn verify_ssa_instruction(
             if !instruction.inputs.is_empty() {
                 return Err(JudeccaError::at(
                     "E8001",
-                    format!("SSA {}에 입력이 있습니다", instruction.op),
+                    format!("SSA {} must not have inputs", instruction.op),
                     &instruction.origin,
                 ));
             }
@@ -3137,28 +3137,28 @@ fn verify_ssa_instruction(
             if instruction.inputs.len() != 2 {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA phi에는 두 경로 입력이 필요합니다",
+                    "SSA phi requires two branch inputs",
                     &instruction.origin,
                 ));
             }
             let first = defined.get(&instruction.inputs[0]).ok_or_else(|| {
                 JudeccaError::at(
                     "E8001",
-                    format!("정의되지 않은 SSA phi 값 {}", instruction.inputs[0]),
+                    format!("undefined SSA phi value {}", instruction.inputs[0]),
                     &instruction.origin,
                 )
             })?;
             let second = defined.get(&instruction.inputs[1]).ok_or_else(|| {
                 JudeccaError::at(
                     "E8001",
-                    format!("정의되지 않은 SSA phi 값 {}", instruction.inputs[1]),
+                    format!("undefined SSA phi value {}", instruction.inputs[1]),
                     &instruction.origin,
                 )
             })?;
             if first != second {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA phi 입력 타입이 다릅니다",
+                    "mismatched SSA phi input types",
                     &instruction.origin,
                 ));
             }
@@ -3170,7 +3170,7 @@ fn verify_ssa_instruction(
         _ => {
             return Err(JudeccaError::at(
                 "E8001",
-                format!("알 수 없는 SSA op {}", instruction.op),
+                format!("unknown SSA op {}", instruction.op),
                 &instruction.origin,
             ))
         }
@@ -3182,7 +3182,7 @@ fn verify_ssa_instruction(
     {
         return Err(JudeccaError::at(
             "E8001",
-            "context token을 내보내는 SSA op에 ctx.advance 효과가 없습니다",
+            "SSA op emitting a context token is missing ctx.advance effect",
             &instruction.origin,
         ));
     }
@@ -3213,7 +3213,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
         if *ty == ValueType::Void {
             return Err(JudeccaError::new(
                 "E8001",
-                "SSA parameter가 void입니다",
+                "SSA parameter cannot be void",
                 None,
             ));
         }
@@ -3227,7 +3227,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
         if instruction.id != index as u32 {
             return Err(JudeccaError::at(
                 "E8001",
-                "SSA instruction id가 순서와 다릅니다",
+                "SSA instruction id out of sequence",
                 &instruction.origin,
             ));
         }
@@ -3249,7 +3249,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 if instruction.ctx_in != token {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA repeat header context token이 끊겼습니다",
+                        "SSA repeat header context token chain is broken",
                         &instruction.origin,
                     ));
                 }
@@ -3261,7 +3261,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                         if next <= token {
                             return Err(JudeccaError::at(
                                 "E8001",
-                                "SSA repeat header token이 증가하지 않았습니다",
+                                "SSA repeat header token did not advance",
                                 &instruction.origin,
                             ));
                         }
@@ -3277,7 +3277,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                     _ => {
                         return Err(JudeccaError::at(
                             "E8001",
-                            "SSA repeat count와 loop-carried metadata가 맞지 않습니다",
+                            "SSA repeat count does not match loop-carried metadata",
                             &instruction.origin,
                         ));
                     }
@@ -3288,21 +3288,21 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 let repeat = repeats.last_mut().ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        "SSA loop.phi가 repeat header 없이 나타났습니다",
+                        "SSA loop.phi appeared without a repeat header",
                         &instruction.origin,
                     )
                 })?;
                 if !repeat.phi_open || instruction.ctx_in != repeat.header_token {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA loop.phi 위치 또는 context token이 유효하지 않습니다",
+                        "invalid SSA loop.phi position or context token",
                         &instruction.origin,
                     ));
                 }
                 if instruction.inputs.len() != 2 {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA loop.phi 입력 개수가 맞지 않습니다",
+                        "invalid SSA loop.phi input count",
                         &instruction.origin,
                     ));
                 }
@@ -3310,7 +3310,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                     JudeccaError::at(
                         "E8001",
                         format!(
-                            "SSA loop.phi 초기값 {}가 정의되지 않았습니다",
+                            "undefined SSA loop.phi initial value {}",
                             instruction.inputs[0]
                         ),
                         &instruction.origin,
@@ -3321,18 +3321,18 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                     if back_type != initial_type {
                         return Err(JudeccaError::at(
                             "E8001",
-                            "SSA loop.phi back-edge 타입이 다릅니다",
+                            "mismatched SSA loop.phi back-edge type",
                             &instruction.origin,
                         ));
                     }
                 }
                 let (value, ty) = instruction.output.ok_or_else(|| {
-                    JudeccaError::at("E8001", "SSA loop.phi 결과가 없습니다", &instruction.origin)
+                    JudeccaError::at("E8001", "missing SSA loop.phi result", &instruction.origin)
                 })?;
                 if ty == ValueType::Void || defined.insert(value, ty).is_some() {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA loop.phi 결과가 유효하지 않습니다",
+                        "invalid SSA loop.phi result",
                         &instruction.origin,
                     ));
                 }
@@ -3343,7 +3343,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 let repeat = repeats.pop().ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        "SSA repeat.end가 repeat header 없이 나타났습니다",
+                        "SSA repeat.end appeared without a repeat header",
                         &instruction.origin,
                     )
                 })?;
@@ -3355,7 +3355,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 if branches.len() != repeat.branch_depth || instruction.ctx_in != token {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA repeat.end의 제어 흐름이 닫히지 않았습니다",
+                        "unclosed control flow at SSA repeat.end",
                         &instruction.origin,
                     ));
                 }
@@ -3366,7 +3366,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA repeat back-edge context token이 일치하지 않습니다",
+                        "mismatched SSA repeat back-edge context token",
                         &instruction.origin,
                     ));
                 }
@@ -3376,18 +3376,18 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                     if back_value == SSA_LOOP_BACK_PLACEHOLDER {
                         return Err(JudeccaError::at(
                             "E8001",
-                            "SSA loop.phi back-edge 값이 비어 있습니다",
+                            "missing SSA loop.phi back-edge value",
                             &phi.origin,
                         ));
                     }
                     let initial_type = defined.get(&phi.inputs[0]).ok_or_else(|| {
-                        JudeccaError::at("E8001", "SSA loop.phi 초기값이 사라졌습니다", &phi.origin)
+                        JudeccaError::at("E8001", "SSA loop.phi initial value was lost", &phi.origin)
                     })?;
                     let back_type = defined.get(&back_value).ok_or_else(|| {
                         JudeccaError::at(
                             "E8001",
                             format!(
-                                "SSA loop.phi back-edge 값 {}가 정의되지 않았습니다",
+                                "undefined SSA loop.phi back-edge value {}",
                                 back_value
                             ),
                             &phi.origin,
@@ -3398,7 +3398,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                     {
                         return Err(JudeccaError::at(
                             "E8001",
-                            "SSA loop.phi back-edge 타입 검사가 실패했습니다",
+                            "SSA loop.phi back-edge type check failed",
                             &phi.origin,
                         ));
                     }
@@ -3409,7 +3409,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 let branch = branches.last().ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        "SSA branch.then이 branch 없이 나타났습니다",
+                        "SSA branch.then appeared without a branch",
                         &instruction.origin,
                     )
                 })?;
@@ -3419,7 +3419,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA branch.then 경로가 유효하지 않습니다",
+                        "invalid SSA branch.then path",
                         &instruction.origin,
                     ));
                 }
@@ -3430,7 +3430,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 let branch = branches.last_mut().ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        "SSA branch.else가 branch 없이 나타났습니다",
+                        "SSA branch.else appeared without a branch",
                         &instruction.origin,
                     )
                 })?;
@@ -3440,7 +3440,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA branch.else 경로가 유효하지 않습니다",
+                        "invalid SSA branch.else path",
                         &instruction.origin,
                     ));
                 }
@@ -3454,7 +3454,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 let branch = branches.last_mut().ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        "SSA branch.join이 branch 없이 나타났습니다",
+                        "SSA branch.join appeared without a branch",
                         &instruction.origin,
                     )
                 })?;
@@ -3465,21 +3465,21 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA branch.join 경로가 유효하지 않습니다",
+                        "invalid SSA branch.join path",
                         &instruction.origin,
                     ));
                 }
                 let next = instruction.ctx_out.ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        "SSA branch.join에 context phi 결과가 없습니다",
+                        "SSA branch.join missing context phi result",
                         &instruction.origin,
                     )
                 })?;
                 if next <= token {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA branch.join token이 증가하지 않았습니다",
+                        "SSA branch.join token did not advance",
                         &instruction.origin,
                     ));
                 }
@@ -3495,56 +3495,56 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                 let branch = branches.last_mut().ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        "SSA phi가 branch join 없이 나타났습니다",
+                        "SSA phi appeared without a branch join",
                         &instruction.origin,
                     )
                 })?;
                 if !branch.phi_open || instruction.ctx_in != token {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA phi가 유효한 join token을 사용하지 않았습니다",
+                        "SSA phi does not use a valid join token",
                         &instruction.origin,
                     ));
                 }
                 let then_defined = branch.then_defined.as_ref().ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        "SSA phi의 then 경로가 없습니다",
+                        "missing then path for SSA phi",
                         &instruction.origin,
                     )
                 })?;
                 let else_defined = branch.else_defined.as_ref().ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        "SSA phi의 else 경로가 없습니다",
+                        "missing else path for SSA phi",
                         &instruction.origin,
                     )
                 })?;
                 if instruction.inputs.len() != 2 {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA phi에는 두 경로 입력이 필요합니다",
+                        "SSA phi requires two branch inputs",
                         &instruction.origin,
                     ));
                 }
                 let then_type = then_defined.get(&instruction.inputs[0]).ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        format!("then 경로에 없는 SSA phi 값 {}", instruction.inputs[0]),
+                        format!("SSA phi value {} not defined on then path", instruction.inputs[0]),
                         &instruction.origin,
                     )
                 })?;
                 let else_type = else_defined.get(&instruction.inputs[1]).ok_or_else(|| {
                     JudeccaError::at(
                         "E8001",
-                        format!("else 경로에 없는 SSA phi 값 {}", instruction.inputs[1]),
+                        format!("SSA phi value {} not defined on else path", instruction.inputs[1]),
                         &instruction.origin,
                     )
                 })?;
                 if then_type != else_type {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA phi 입력 타입이 다릅니다",
+                        "mismatched SSA phi input types",
                         &instruction.origin,
                     ));
                 }
@@ -3553,14 +3553,14 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
                     if ty == ValueType::Void || defined.insert(value, ty).is_some() {
                         return Err(JudeccaError::at(
                             "E8001",
-                            "SSA phi 결과가 유효하지 않습니다",
+                            "invalid SSA phi result",
                             &instruction.origin,
                         ));
                     }
                 } else {
                     return Err(JudeccaError::at(
                         "E8001",
-                        "SSA phi 결과가 없습니다",
+                        "missing SSA phi result",
                         &instruction.origin,
                     ));
                 }
@@ -3572,7 +3572,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
         if instruction.ctx_in != token {
             return Err(JudeccaError::at(
                 "E8001",
-                "SSA context token 경로가 끊겼습니다",
+                "SSA context token chain is broken",
                 &instruction.origin,
             ));
         }
@@ -3580,7 +3580,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
             if !defined.contains_key(input) {
                 return Err(JudeccaError::at(
                     "E8001",
-                    format!("정의되지 않은 SSA 값 {}", input),
+                    format!("undefined SSA value {}", input),
                     &instruction.origin,
                 ));
             }
@@ -3590,14 +3590,14 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
             if ty == ValueType::Void {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "SSA output이 void입니다",
+                    "SSA output cannot be void",
                     &instruction.origin,
                 ));
             }
             if defined.insert(value, ty).is_some() {
                 return Err(JudeccaError::at(
                     "E8001",
-                    format!("SSA 값 {}가 중복 정의되었습니다", value),
+                    format!("duplicate definition of SSA value {}", value),
                     &instruction.origin,
                 ));
             }
@@ -3606,7 +3606,7 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
             if next <= token {
                 return Err(JudeccaError::at(
                     "E8001",
-                    "context token은 단조 증가해야 합니다",
+                    "context token must increase monotonically",
                     &instruction.origin,
                 ));
             }
@@ -3626,14 +3626,14 @@ fn verify_ssa_function(function: &SsaFunction) -> Result<(), JudeccaError> {
     if branches.iter().any(|branch| !branch.joined) {
         return Err(JudeccaError::new(
             "E8001",
-            "SSA branch가 join 없이 끝났습니다",
+            "SSA branch ended without a join",
             None,
         ));
     }
     if !repeats.is_empty() {
         return Err(JudeccaError::new(
             "E8001",
-            "SSA repeat가 end 없이 끝났습니다",
+            "SSA repeat ended without repeat.end",
             None,
         ));
     }
@@ -4175,7 +4175,7 @@ impl DynamicBuilder {
         } else {
             Err(JudeccaError::new(
                 "E7001",
-                format!("허용되지 않은 static helper 호출입니다: {name}"),
+                format!("disallowed static helper call: {name}"),
                 None,
             ))
         }
@@ -4194,7 +4194,7 @@ impl DynamicBuilder {
         if requested_nodes > MAX_DYNAMIC_NODES {
             return Err(JudeccaError::new(
                 "E6001",
-                "typed dynamic candidate IR node 상한을 초과했습니다",
+                "typed dynamic candidate exceeded IR node limit",
                 None,
             ));
         }
@@ -4235,14 +4235,14 @@ impl DynamicBuilder {
         let compiled = compile_program(&program, digest)?;
         let mut function =
             compiled.functions.into_iter().next().ok_or_else(|| {
-                JudeccaError::new("E7001", "typed candidate 함수가 없습니다", None)
+                JudeccaError::new("E7001", "missing typed candidate function", None)
             })?;
         remap_dynamic_builder_calls(&mut function.code, &self.static_call_targets)?;
         function.dynamic = true;
         if function.params != self.params || function.returns != self.returns {
             return Err(JudeccaError::new(
                 "E7001",
-                "typed candidate의 입출력 타입이 builder signature와 다릅니다",
+                "typed candidate I/O types do not match builder signature",
                 None,
             ));
         }
@@ -4250,7 +4250,7 @@ impl DynamicBuilder {
         if nodes > MAX_DYNAMIC_NODES {
             return Err(JudeccaError::new(
                 "E6001",
-                "typed dynamic candidate IR node 상한을 초과했습니다",
+                "typed dynamic candidate exceeded IR node limit",
                 None,
             ));
         }
@@ -4799,7 +4799,7 @@ fn dynamic_scalar_signature(function: &FunctionCode) -> Result<ValueType, Judecc
     {
         return Err(JudeccaError::new(
             "E9001",
-            "dynamic scalar 호출은 word/bool/u16/u32/u64 인수와 단일 scalar 반환만 지원합니다",
+            "dynamic scalar call only supports word/bool/u16/u32/u64 arguments and a single scalar return",
             None,
         ));
     }
@@ -4818,7 +4818,7 @@ fn dynamic_value_from_scalar(ty: ValueType, value: u64) -> Result<Value, Judecca
     if !valid {
         return Err(JudeccaError::new(
             "E2002",
-            format!("dynamic {} 인수 범위를 벗어났습니다", ty.name()),
+            format!("dynamic {} argument out of range", ty.name()),
             None,
         ));
     }
@@ -4842,7 +4842,7 @@ fn dynamic_scalar_from_value(ty: ValueType, value: &Value) -> Result<u64, Judecc
         _ => {
             return Err(JudeccaError::new(
                 "E2002",
-                "dynamic scalar 반환 타입과 값이 일치하지 않습니다",
+                "dynamic scalar return value does not match return type",
                 None,
             ))
         }
@@ -4898,7 +4898,7 @@ impl DynamicRuntime {
         if memory.region != RegionId(0) {
             return Err(JudeccaError::new(
                 "E5001",
-                "dynamic runtime memory region이 올바르지 않습니다",
+                "invalid dynamic runtime memory region",
                 None,
             ));
         }
@@ -4913,7 +4913,7 @@ impl DynamicRuntime {
             {
                 return Err(JudeccaError::new(
                     "E1001",
-                    "현재 dynamic runtime은 scalar(word/bool/u16/u32/u64) signature만 지원합니다",
+                    "dynamic runtime currently only supports scalar (word/bool/u16/u32/u64) signatures",
                     None,
                 ));
             }
@@ -4975,14 +4975,14 @@ impl DynamicRuntime {
         if self.trace.is_some() {
             return Err(JudeccaError::new(
                 "E7001",
-                "trace가 활성화된 runtime에는 dynamic version을 복원할 수 없습니다",
+                "cannot restore dynamic versions into a runtime with an active trace",
                 None,
             ));
         }
         if versions.len() > self.base_program.functions.len() {
             return Err(JudeccaError::new(
                 "E6001",
-                "session dynamic version 수가 함수 수를 초과했습니다",
+                "session dynamic version count exceeds function count",
                 None,
             ));
         }
@@ -4996,7 +4996,7 @@ impl DynamicRuntime {
             if version.revision == 0 || !seen.insert(version.slot.clone()) {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "session dynamic version의 slot/revision이 손상되었습니다",
+                    "corrupted slot/revision in session dynamic version",
                     None,
                 ));
             }
@@ -5006,7 +5006,7 @@ impl DynamicRuntime {
             {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "session dynamic version이 base program과 다릅니다",
+                    "session dynamic version does not match base program",
                     None,
                 ));
             }
@@ -5018,14 +5018,14 @@ impl DynamicRuntime {
                 .ok_or_else(|| {
                     JudeccaError::new(
                         "E5001",
-                        format!("session dynamic slot을 찾을 수 없습니다: {}", version.slot),
+                        format!("session dynamic slot not found: {}", version.slot),
                         None,
                     )
                 })?;
             if !self.base_program.functions[index].dynamic {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "session dynamic version이 dynamic slot을 가리키지 않습니다",
+                    "session dynamic version does not point to a dynamic slot",
                     None,
                 ));
             }
@@ -5036,7 +5036,7 @@ impl DynamicRuntime {
             if serialize_bytecode(&normalized)? != base_bytecode {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "session dynamic version의 slot 밖 program이 변경되었습니다",
+                    "program outside slot changed in session dynamic version",
                     None,
                 ));
             }
@@ -5091,7 +5091,7 @@ impl DynamicRuntime {
         if self.trace.is_some() {
             return Err(JudeccaError::new(
                 "E7001",
-                "dynamic trace가 이미 활성화되어 있습니다",
+                "dynamic trace is already active",
                 None,
             ));
         }
@@ -5120,7 +5120,7 @@ impl DynamicRuntime {
         let session = self
             .trace
             .take()
-            .ok_or_else(|| JudeccaError::new("E7001", "활성화된 dynamic trace가 없습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E7001", "no active dynamic trace", None))?;
         self.last_trace_event_cap = session.events.len().min(65_536);
         DynamicTraceRecord::from_session(session, self.state, self.epoch, self.memory.clone())
     }
@@ -5134,7 +5134,7 @@ impl DynamicRuntime {
         {
             return Err(JudeccaError::new(
                 "E6001",
-                "dynamic trace 이벤트 상한을 초과했습니다",
+                "dynamic trace event limit exceeded",
                 None,
             ));
         }
@@ -5171,7 +5171,7 @@ impl DynamicRuntime {
         if handle.base_digest != self.program.digest {
             return Err(JudeccaError::new(
                 "E7001",
-                "fixed code handle이 다른 program에 속합니다",
+                "fixed code handle belongs to a different program",
                 None,
             ));
         }
@@ -5318,7 +5318,7 @@ impl DynamicRuntime {
         {
             return Err(JudeccaError::new(
                 "E1001",
-                "현재 typed dynamic builder는 scalar signature만 지원합니다",
+                "typed dynamic builder currently only supports scalar signatures",
                 None,
             ));
         }
@@ -5345,12 +5345,12 @@ impl DynamicRuntime {
             Some(index) if self.program.functions[index].dynamic => Ok(index),
             Some(_) => Err(JudeccaError::new(
                 "E7001",
-                format!("함수 {}는 dynamic slot이 아닙니다", slot),
+                format!("function {} is not a dynamic slot", slot),
                 None,
             )),
             None => Err(JudeccaError::new(
                 "E7001",
-                format!("dynamic slot {}가 없습니다", slot),
+                format!("dynamic slot {} does not exist", slot),
                 None,
             )),
         }
@@ -5366,7 +5366,7 @@ impl DynamicRuntime {
         {
             return Err(JudeccaError::new(
                 "E7001",
-                "dynamic candidate는 하나의 함수만 포함해야 합니다",
+                "dynamic candidate must contain exactly one function",
                 None,
             ));
         }
@@ -5374,7 +5374,7 @@ impl DynamicRuntime {
             return Err(JudeccaError::new(
                 "E7001",
                 format!(
-                    "candidate 함수 {}가 slot {}과 일치하지 않습니다",
+                    "candidate function {} does not match slot {}",
                     parsed.functions[0].name, slot
                 ),
                 None,
@@ -5383,7 +5383,7 @@ impl DynamicRuntime {
         if stmt_node_count(&parsed.functions[0].body) > MAX_DYNAMIC_NODES {
             return Err(JudeccaError::new(
                 "E6001",
-                "dynamic candidate IR node 상한을 초과했습니다",
+                "dynamic candidate exceeded IR node limit",
                 None,
             ));
         }
@@ -5406,7 +5406,7 @@ impl DynamicRuntime {
                 return Err(JudeccaError::new(
                     "E7001",
                     format!(
-                        "dynamic source candidate가 허용되지 않은 함수 {}를 호출합니다",
+                        "dynamic source candidate calls disallowed function {}",
                         name
                     ),
                     None,
@@ -5430,14 +5430,14 @@ impl DynamicRuntime {
             .functions
             .into_iter()
             .next()
-            .ok_or_else(|| JudeccaError::new("E7001", "candidate 함수가 없습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E7001", "missing candidate function", None))?;
         remap_dynamic_builder_calls(&mut function.code, &static_call_targets)?;
         function.dynamic = true;
         let target = &self.program.functions[slot_index];
         if target.params != function.params || target.returns != function.returns {
             return Err(JudeccaError::new(
                 "E7001",
-                "candidate의 입출력 타입이 slot signature와 다릅니다",
+                "candidate I/O types do not match slot signature",
                 None,
             ));
         }
@@ -5449,7 +5449,7 @@ impl DynamicRuntime {
         {
             return Err(JudeccaError::new(
                 "E1001",
-                "현재 dynamic candidate는 scalar signature만 지원합니다",
+                "dynamic candidate currently only supports scalar signatures",
                 None,
             ));
         }
@@ -5457,7 +5457,7 @@ impl DynamicRuntime {
         if nodes > MAX_DYNAMIC_NODES {
             return Err(JudeccaError::new(
                 "E6001",
-                "dynamic candidate IR node 상한을 초과했습니다",
+                "dynamic candidate exceeded IR node limit",
                 None,
             ));
         }
@@ -5488,14 +5488,14 @@ impl DynamicRuntime {
         if artifact.word_width != self.program.word_width {
             return Err(JudeccaError::new(
                 "E7001",
-                "dynamic artifact의 word 폭이 현재 runtime과 다릅니다",
+                "dynamic artifact word width does not match current runtime",
                 None,
             ));
         }
         if artifact.functions.len() != 1 {
             return Err(JudeccaError::new(
                 "E7001",
-                "dynamic artifact는 하나의 함수만 포함해야 합니다",
+                "dynamic artifact must contain exactly one function",
                 None,
             ));
         }
@@ -5505,7 +5505,7 @@ impl DynamicRuntime {
             return Err(JudeccaError::new(
                 "E7001",
                 format!(
-                    "artifact 함수 {}가 slot {}과 일치하지 않습니다",
+                    "artifact function {} does not match slot {}",
                     function.name, slot
                 ),
                 None,
@@ -5519,7 +5519,7 @@ impl DynamicRuntime {
         {
             return Err(JudeccaError::new(
                 "E1001",
-                "현재 dynamic artifact는 scalar signature만 지원합니다",
+                "dynamic artifact currently only supports scalar signatures",
                 None,
             ));
         }
@@ -5558,13 +5558,13 @@ impl DynamicRuntime {
         if !function.dynamic {
             return Err(JudeccaError::new(
                 "E7001",
-                "dynamic candidate가 dynamic 실행 형태가 아닙니다",
+                "dynamic candidate is not in dynamic executable form",
                 None,
             ));
         }
         validate_dynamic_candidate_calls(&function.code, &self.program.functions)?;
         let target = self.program.functions.get(slot_index).ok_or_else(|| {
-            JudeccaError::new("E7001", "dynamic slot index가 유효하지 않습니다", None)
+            JudeccaError::new("E7001", "invalid dynamic slot index", None)
         })?;
         if function.params != target.params
             || function.returns != target.returns
@@ -5572,7 +5572,7 @@ impl DynamicRuntime {
         {
             return Err(JudeccaError::new(
                 "E7001",
-                "candidate가 slot의 signature/effect bound를 초과했습니다",
+                "candidate exceeds slot signature/effect bounds",
                 None,
             ));
         }
@@ -5580,7 +5580,7 @@ impl DynamicRuntime {
         if nodes > MAX_DYNAMIC_NODES {
             return Err(JudeccaError::new(
                 "E6001",
-                "dynamic candidate IR node 상한을 초과했습니다",
+                "dynamic candidate exceeded IR node limit",
                 None,
             ));
         }
@@ -5599,7 +5599,7 @@ impl DynamicRuntime {
         {
             return Err(JudeccaError::new(
                 "E7001",
-                "dynamic candidate가 현재 slot revision과 일치하지 않습니다",
+                "dynamic candidate does not match current slot revision",
                 None,
             ));
         }
@@ -5609,14 +5609,14 @@ impl DynamicRuntime {
         {
             return Err(JudeccaError::new(
                 "E6001",
-                "dynamic candidate가 정책 node 상한을 초과했습니다",
+                "dynamic candidate exceeds policy node limit",
                 None,
             ));
         }
         if !candidate.function.dynamic {
             return Err(JudeccaError::new(
                 "E7001",
-                "dynamic candidate가 dynamic 실행 형태가 아닙니다",
+                "dynamic candidate is not in dynamic executable form",
                 None,
             ));
         }
@@ -5628,7 +5628,7 @@ impl DynamicRuntime {
         {
             return Err(JudeccaError::new(
                 "E7001",
-                "candidate가 slot의 signature/effect bound를 초과했습니다",
+                "candidate exceeds slot signature/effect bounds",
                 None,
             ));
         }
@@ -5877,7 +5877,7 @@ impl DynamicRuntime {
         if slot_index >= program.functions.len() {
             return Err(JudeccaError::new(
                 "E7001",
-                "dynamic candidate slot index가 유효하지 않습니다",
+                "invalid dynamic candidate slot index",
                 None,
             ));
         }
@@ -5979,7 +5979,7 @@ impl DynamicRuntime {
                 memory: self.memory.clone(),
                 error: Some(JudeccaError::new(
                     "E7001",
-                    "fixed code handle이 다른 program에 속합니다",
+                    "fixed code handle belongs to a different program",
                     None,
                 )),
             }
@@ -6090,7 +6090,7 @@ impl DynamicRuntime {
                 self.state,
                 self.epoch,
                 self.memory.clone(),
-                JudeccaError::new("E7001", "fixed code handle이 다른 program에 속합니다", None),
+                JudeccaError::new("E7001", "fixed code handle belongs to a different program", None),
             )
         } else {
             match dynamic_scalar_signature(&handle.function) {
@@ -6133,7 +6133,7 @@ impl DynamicRuntime {
                 JudeccaError::new(
                     "E2002",
                     format!(
-                        "dynamic scalar 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                        "dynamic scalar function argument count mismatch: expected={} actual={}",
                         function.params.len(),
                         arguments.len()
                     ),
@@ -6215,7 +6215,7 @@ impl DynamicRuntime {
                     memory,
                     JudeccaError::new(
                         "E2002",
-                        "dynamic scalar 함수가 값 하나를 반환하지 않았습니다",
+                        "dynamic scalar function did not return a single value",
                         None,
                     ),
                 ),
@@ -6284,7 +6284,7 @@ impl DynamicRuntime {
                                 memory,
                                 error: Some(JudeccaError::new(
                                     "E2002",
-                                    "dynamic call 결과가 word가 아닙니다",
+                                    "dynamic call result is not a word",
                                     None,
                                 )),
                             }
@@ -6366,7 +6366,7 @@ fn dynamic_fixed_builtin_name(
         _ => {
             return Err(JudeccaError::new(
                 "E7001",
-                "typed dynamic candidate의 고정폭이 16/32/64가 아닙니다",
+                "typed dynamic candidate fixed width is not 16/32/64",
                 None,
             ))
         }
@@ -6387,7 +6387,7 @@ fn dynamic_fixed_builtin_name(
         return Err(JudeccaError::new(
             "E7001",
             format!(
-                "고정폭 비교 연산 {}는 DynamicCompare를 사용해야 합니다",
+                "fixed-width comparison {} must use DynamicCompare",
                 suffix
             ),
             None,
@@ -6405,7 +6405,7 @@ fn dynamic_fixed_compare_name(
         _ => {
             return Err(JudeccaError::new(
                 "E7001",
-                "typed dynamic candidate의 고정폭이 16/32/64가 아닙니다",
+                "typed dynamic candidate fixed width is not 16/32/64",
                 None,
             ))
         }
@@ -6444,7 +6444,7 @@ fn dynamic_ops_to_stmts(ops: &[DynamicOp]) -> Result<Vec<Stmt>, JudeccaError> {
                     _ => {
                         return Err(JudeccaError::new(
                             "E7001",
-                            "typed dynamic candidate의 고정폭이 16/32/64가 아닙니다",
+                            "typed dynamic candidate fixed width is not 16/32/64",
                             None,
                         ))
                     }
@@ -6476,7 +6476,7 @@ fn dynamic_ops_to_stmts(ops: &[DynamicOp]) -> Result<Vec<Stmt>, JudeccaError> {
                     _ => {
                         return Err(JudeccaError::new(
                             "E7001",
-                            "typed dynamic candidate의 state variant가 유효하지 않습니다",
+                            "invalid state variant in typed dynamic candidate",
                             None,
                         ))
                     }
@@ -6530,12 +6530,12 @@ fn remap_dynamic_builder_calls(
                 let placeholder = usize::from(*index).checked_sub(1).ok_or_else(|| {
                     JudeccaError::new(
                         "E7001",
-                        "typed candidate call index가 유효하지 않습니다",
+                        "invalid typed candidate call index",
                         None,
                     )
                 })?;
                 let target = targets.get(placeholder).ok_or_else(|| {
-                    JudeccaError::new("E7001", "typed candidate static helper가 없습니다", None)
+                    JudeccaError::new("E7001", "missing typed candidate static helper", None)
                 })?;
                 *index = target.index;
             }
@@ -6562,12 +6562,12 @@ fn validate_dynamic_candidate_calls(
         match instruction {
             Instr::Call(index) => {
                 let callee = functions.get(*index as usize).ok_or_else(|| {
-                    JudeccaError::new("E7001", "dynamic candidate call index가 없습니다", None)
+                    JudeccaError::new("E7001", "missing dynamic candidate call index", None)
                 })?;
                 if callee.dynamic {
                     return Err(JudeccaError::new(
                         "E7001",
-                        "dynamic candidate는 다른 dynamic slot을 직접 호출할 수 없습니다",
+                        "dynamic candidate cannot directly call another dynamic slot",
                         None,
                     ));
                 }
@@ -6793,21 +6793,21 @@ fn lower_sequence(
                 Value::Bytes(_) => {
                     return Err(JudeccaError::at(
                         "E1001",
-                        "bytes handle은 리터럴로 작성할 수 없습니다",
+                        "bytes handle cannot be written as a literal",
                         span,
                     ))
                 }
                 Value::Utf8(_) => {
                     return Err(JudeccaError::at(
                         "E1001",
-                        "utf8 handle은 리터럴로 작성할 수 없습니다",
+                        "utf8 handle cannot be written as a literal",
                         span,
                     ))
                 }
                 Value::Array(_) => {
                     return Err(JudeccaError::at(
                         "E1001",
-                        "array handle은 리터럴로 작성할 수 없습니다",
+                        "array handle cannot be written as a literal",
                         span,
                     ))
                 }
@@ -6818,21 +6818,21 @@ fn lower_sequence(
                 | Value::ArrayU64(_) => {
                     return Err(JudeccaError::at(
                         "E1001",
-                        "고정 폭 정수는 리터럴로 작성할 수 없습니다",
+                        "fixed-width integer cannot be written as a literal",
                         span,
                     ))
                 }
                 Value::Result { .. } => {
                     return Err(JudeccaError::at(
                         "E1001",
-                        "result 값은 리터럴로 작성할 수 없습니다",
+                        "result value cannot be written as a literal",
                         span,
                     ))
                 }
                 Value::Record { .. } => {
                     return Err(JudeccaError::at(
                         "E1001",
-                        "record 값은 리터럴로 작성할 수 없습니다",
+                        "record value cannot be written as a literal",
                         span,
                     ))
                 }
@@ -6841,7 +6841,7 @@ fn lower_sequence(
                 let slot = locals.get(name).copied().ok_or_else(|| {
                     JudeccaError::at(
                         "E2002",
-                        format!("지역 변수 {}를 낮출 수 없습니다", name),
+                        format!("cannot lower local variable {}", name),
                         span,
                     )
                 })?;
@@ -6850,13 +6850,13 @@ fn lower_sequence(
             Stmt::Local { name, init, .. } => {
                 code.extend(lower_sequence(init, locals, function_indices, records, word_width)?);
                 let slot = locals.get(name).copied().ok_or_else(|| {
-                    JudeccaError::at("E2002", format!("지역 변수 {} 슬롯이 없습니다", name), span)
+                    JudeccaError::at("E2002", format!("missing slot for local variable {}", name), span)
                 })?;
                 code.push(Instr::Store(slot));
             }
             Stmt::Store { name, .. } => {
                 let slot = locals.get(name).copied().ok_or_else(|| {
-                    JudeccaError::at("E2002", format!("지역 변수 {} 슬롯이 없습니다", name), span)
+                    JudeccaError::at("E2002", format!("missing slot for local variable {}", name), span)
                 })?;
                 code.push(Instr::Store(slot));
             }
@@ -6889,7 +6889,7 @@ fn lower_sequence(
                 _ => {
                     return Err(JudeccaError::at(
                         "E1001",
-                        format!("지원하지 않는 bytecode 연산 {}", op),
+                        format!("unsupported bytecode operation {}", op),
                         span,
                     ))
                 }
@@ -6899,7 +6899,7 @@ fn lower_sequence(
                     code.push(instruction);
                 } else {
                     let index = function_indices.get(name).copied().ok_or_else(|| {
-                        JudeccaError::at("E2002", format!("호출 함수 {}가 없습니다", name), span)
+                        JudeccaError::at("E2002", format!("called function {} does not exist", name), span)
                     })?;
                     code.push(Instr::Call(index));
                 }
@@ -6923,7 +6923,7 @@ fn lower_sequence(
                 if *count > u32::MAX as u64 {
                     return Err(JudeccaError::at(
                         "E6001",
-                        "반복 횟수가 bytecode 범위를 넘습니다",
+                        "repeat count exceeds bytecode range",
                         span,
                     ));
                 }
@@ -7024,7 +7024,7 @@ fn load_module_recursive(
     let canonical = fs::canonicalize(path).map_err(|error| {
         module_error(
             "E4002",
-            format!("모듈 파일 {}을 읽을 수 없습니다: {}", path.display(), error),
+            format!("failed to read module file {}: {}", path.display(), error),
             import_span,
         )
     })?;
@@ -7039,7 +7039,7 @@ fn load_module_recursive(
         chain.push(canonical.display().to_string());
         return Err(module_error(
             "E1001",
-            format!("모듈 순환 의존성: {}", chain.join(" -> ")),
+            format!("cyclic module dependency: {}", chain.join(" -> ")),
             import_span,
         ));
     }
@@ -7047,7 +7047,7 @@ fn load_module_recursive(
         module_error(
             "E4002",
             format!(
-                "모듈 파일 {}을 읽을 수 없습니다: {}",
+                "failed to read module file {}: {}",
                 canonical.display(),
                 error
             ),
@@ -7105,14 +7105,14 @@ fn load_module_graph(path: &Path) -> Result<ModuleGraph, JudeccaError> {
     let root = modules
         .get(root_index)
         .cloned()
-        .ok_or_else(|| JudeccaError::new("E8001", "루트 모듈을 찾지 못했습니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E8001", "root module not found", None))?;
 
     for (index, module) in modules.iter().enumerate() {
         if index != root_index && !module.program.body.is_empty() {
             return Err(JudeccaError::new(
                 "E1001",
                 format!(
-                    "import된 모듈 {}에는 최상위 실행부가 있을 수 없습니다",
+                    "imported module {} cannot have a top-level body",
                     module.path.display()
                 ),
                 None,
@@ -7131,21 +7131,21 @@ fn load_module_graph(path: &Path) -> Result<ModuleGraph, JudeccaError> {
             {
                 return Err(JudeccaError::at(
                     "E2002",
-                    format!("record {}가 모듈 graph에서 중복됩니다", record.name),
+                    format!("duplicate record {} in module graph", record.name),
                     &record.span,
                 ));
             }
             let schema = records.len().checked_add(1).ok_or_else(|| {
                 JudeccaError::at(
                     "E6001",
-                    "record schema 수가 범위를 넘었습니다",
+                    "record schema count out of range",
                     &record.span,
                 )
             })?;
             if schema > u16::MAX as usize {
                 return Err(JudeccaError::at(
                     "E6001",
-                    "record schema 수가 bytecode 범위를 넘었습니다",
+                    "record schema count exceeds bytecode limit",
                     &record.span,
                 ));
             }
@@ -7208,7 +7208,7 @@ fn remap_record_type(ty: ValueType, map: &[u16], span: &Span) -> Result<ValueTyp
             .get(schema as usize - 1)
             .copied()
             .map(ValueType::Record)
-            .ok_or_else(|| JudeccaError::at("E1001", "record schema를 찾을 수 없습니다", span)),
+            .ok_or_else(|| JudeccaError::at("E1001", "record schema not found", span)),
         _ => Ok(ty),
     }
 }
@@ -7267,7 +7267,7 @@ fn compile_program_checked(
     if main_local_names.len() > u16::MAX as usize {
         return Err(JudeccaError::new(
             "E6001",
-            "최상위 지역 변수 수가 bytecode 범위를 넘습니다",
+            "top-level local variable count exceeds bytecode limit",
             None,
         ));
     }
@@ -7320,7 +7320,7 @@ fn module_interface_digest(
             .ok_or_else(|| {
                 JudeccaError::new(
                     "E8001",
-                    format!("모듈 {}의 함수 서명을 찾지 못했습니다", function.name),
+                    format!("function signature not found for module {}", function.name),
                     None,
                 )
             })?;
@@ -7381,7 +7381,7 @@ struct IncrementalCache {
 
 fn cache_digest(value: &str, field: &str) -> Result<u64, JudeccaError> {
     u64::from_str_radix(value, 16)
-        .map_err(|_| JudeccaError::new("E5001", format!("cache {}가 손상되었습니다", field), None))
+        .map_err(|_| JudeccaError::new("E5001", format!("corrupted cache {}", field), None))
 }
 
 fn read_incremental_cache(path: &Path) -> Result<Option<IncrementalCache>, JudeccaError> {
@@ -7391,7 +7391,7 @@ fn read_incremental_cache(path: &Path) -> Result<Option<IncrementalCache>, Judec
         Err(error) => {
             return Err(JudeccaError::new(
                 "E4002",
-                format!("incremental cache를 읽을 수 없습니다: {}", error),
+                format!("failed to read incremental cache: {}", error),
                 None,
             ))
         }
@@ -7399,17 +7399,17 @@ fn read_incremental_cache(path: &Path) -> Result<Option<IncrementalCache>, Judec
     if bytes.len() > 64 << 20 {
         return Err(JudeccaError::new(
             "E6001",
-            "incremental cache가 너무 큽니다",
+            "incremental cache is too large",
             None,
         ));
     }
     let text = String::from_utf8(bytes)
-        .map_err(|_| JudeccaError::new("E5001", "incremental cache가 UTF-8이 아닙니다", None))?;
+        .map_err(|_| JudeccaError::new("E5001", "incremental cache is not valid UTF-8", None))?;
     let lines = text.lines().collect::<Vec<_>>();
     if lines.len() < 4 || lines.first().copied() != Some("JINC 1") {
         return Err(JudeccaError::new(
             "E5001",
-            "incremental cache magic/version이 아닙니다",
+            "invalid incremental cache magic/version",
             None,
         ));
     }
@@ -7418,7 +7418,7 @@ fn read_incremental_cache(path: &Path) -> Result<Option<IncrementalCache>, Judec
         .strip_prefix("checksum=")
         .map(|value| cache_digest(value, "checksum"))
         .transpose()?
-        .ok_or_else(|| JudeccaError::new("E5001", "incremental cache checksum이 없습니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E5001", "missing incremental cache checksum", None))?;
     let body = lines[..lines.len() - 1]
         .iter()
         .map(|line| format!("{}\n", line))
@@ -7426,7 +7426,7 @@ fn read_incremental_cache(path: &Path) -> Result<Option<IncrementalCache>, Judec
     if fnv1a(body.as_bytes()) != expected {
         return Err(JudeccaError::new(
             "E5001",
-            "incremental cache checksum이 맞지 않습니다",
+            "incremental cache checksum mismatch",
             None,
         ));
     }
@@ -7439,7 +7439,7 @@ fn read_incremental_cache(path: &Path) -> Result<Option<IncrementalCache>, Judec
     for line in &lines[1..lines.len() - 1] {
         if let Some(value) = line.strip_prefix("root_path=") {
             let decoded = String::from_utf8(hex_decode(value)?).map_err(|_| {
-                JudeccaError::new("E5001", "cache root_path가 UTF-8이 아닙니다", None)
+                JudeccaError::new("E5001", "cache root_path is not valid UTF-8", None)
             })?;
             root_path = Some(decoded);
         } else if let Some(value) = line.strip_prefix("root_digest=") {
@@ -7451,17 +7451,17 @@ fn read_incremental_cache(path: &Path) -> Result<Option<IncrementalCache>, Judec
             if fields.len() != 5 {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "incremental cache module 필드가 손상되었습니다",
+                    "corrupted incremental cache module field",
                     None,
                 ));
             }
             let module_path = String::from_utf8(hex_decode(fields[0])?).map_err(|_| {
-                JudeccaError::new("E5001", "cache module path가 UTF-8이 아닙니다", None)
+                JudeccaError::new("E5001", "cache module path is not valid UTF-8", None)
             })?;
             if !seen_paths.insert(module_path.clone()) {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "incremental cache에 중복 module이 있습니다",
+                    "duplicate module in incremental cache",
                     None,
                 ));
             }
@@ -7475,18 +7475,18 @@ fn read_incremental_cache(path: &Path) -> Result<Option<IncrementalCache>, Judec
         } else if !line.is_empty() {
             return Err(JudeccaError::new(
                 "E5001",
-                format!("incremental cache의 알 수 없는 필드: {}", line),
+                format!("unknown field in incremental cache: {}", line),
                 None,
             ));
         }
     }
     Ok(Some(IncrementalCache {
         root_path: root_path
-            .ok_or_else(|| JudeccaError::new("E5001", "cache root_path가 없습니다", None))?,
+            .ok_or_else(|| JudeccaError::new("E5001", "missing cache root_path", None))?,
         root_digest: root_digest
-            .ok_or_else(|| JudeccaError::new("E5001", "cache root_digest가 없습니다", None))?,
+            .ok_or_else(|| JudeccaError::new("E5001", "missing cache root_digest", None))?,
         artifact: artifact
-            .ok_or_else(|| JudeccaError::new("E5001", "cache artifact가 없습니다", None))?,
+            .ok_or_else(|| JudeccaError::new("E5001", "missing cache artifact", None))?,
         modules,
     }))
 }
@@ -7519,7 +7519,7 @@ fn write_incremental_cache(
     if text.len() > 64 << 20 {
         return Err(JudeccaError::new(
             "E6001",
-            "incremental cache가 너무 큽니다",
+            "incremental cache is too large",
             None,
         ));
     }
@@ -7626,7 +7626,7 @@ pub fn compile_source(source: &str) -> Result<BytecodeProgram, JudeccaError> {
     if !program.imports.is_empty() {
         return Err(JudeccaError::at(
             "E1001",
-            "import가 있는 소스는 파일 경로를 받는 compile_path로 로드해야 합니다",
+            "source containing imports must be loaded via compile_path with a file path",
             &source_span,
         ));
     }
@@ -7646,14 +7646,14 @@ impl BytecodeProgram {
         if self.word_width != 8 && self.word_width != 64 {
             return Err(JudeccaError::new(
                 "E5001",
-                "현재 bytecode는 word 폭 8만 허용합니다",
+                "bytecode currently only supports word width 8",
                 None,
             ));
         }
         if self.records.len() > u16::MAX as usize {
             return Err(JudeccaError::new(
                 "E5001",
-                "record schema 수가 bytecode 범위를 넘었습니다",
+                "record schema count exceeds bytecode limit",
                 None,
             ));
         }
@@ -7679,7 +7679,7 @@ impl BytecodeProgram {
                 {
                     return Err(JudeccaError::new(
                         "E5001",
-                        "record metadata가 유효하지 않습니다",
+                        "invalid record metadata",
                         None,
                     ));
                 }
@@ -7700,7 +7700,7 @@ impl BytecodeProgram {
                     if field.name.is_empty() || dup_field || field.ty != ValueType::Word {
                         return Err(JudeccaError::new(
                             "E5001",
-                            "record field metadata가 유효하지 않습니다",
+                            "invalid record field metadata",
                             None,
                         ));
                     }
@@ -7756,7 +7756,7 @@ impl BytecodeProgram {
             {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "함수 bytecode metadata가 유효하지 않습니다",
+                    "invalid function bytecode metadata",
                     None,
                 ));
             }
@@ -7773,7 +7773,7 @@ impl BytecodeProgram {
                 return Err(JudeccaError::new(
                     "E5001",
                     format!(
-                        "함수 {}의 effect metadata가 bytecode와 일치하지 않습니다: declared={:#x} inferred={:#x}",
+                        "effect metadata of function {} does not match bytecode: declared={:#x} inferred={:#x}",
                         function.name, function.effects.0, inferred_effects.0
                     ),
                     None,
@@ -7803,7 +7803,7 @@ fn validate_value_type(ty: ValueType, records: &[RecordDecl]) -> Result<(), Jude
         if schema != 0 && schema as usize > records.len() {
             return Err(JudeccaError::new(
                 "E5001",
-                "존재하지 않는 record schema입니다",
+                "record schema does not exist",
                 None,
             ));
         }
@@ -7962,7 +7962,7 @@ fn validate_code(
     if code.len() > 1_000_000 {
         return Err(JudeccaError::new(
             "E6001",
-            "bytecode 명령 수 상한을 넘었습니다",
+            "bytecode instruction count exceeds limit",
             None,
         ));
     }
@@ -7976,7 +7976,7 @@ fn validate_code(
             {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "알 수 없는 binary bytecode opcode입니다",
+                    "unknown binary bytecode opcode",
                     None,
                 ));
             }
@@ -7989,14 +7989,14 @@ fn validate_code(
             {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "알 수 없는 fixed binary bytecode opcode입니다",
+                    "unknown fixed binary bytecode opcode",
                     None,
                 ));
             }
             Instr::Compare(op) if !matches!(op.as_str(), "=" | "!=" | "<" | "<=" | ">" | ">=") => {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "알 수 없는 compare bytecode opcode입니다",
+                    "unknown compare bytecode opcode",
                     None,
                 ));
             }
@@ -8006,28 +8006,28 @@ fn validate_code(
             {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "알 수 없는 fixed compare bytecode opcode입니다",
+                    "unknown fixed compare bytecode opcode",
                     None,
                 ));
             }
             Instr::Load(slot) | Instr::Store(slot) if *slot as usize >= local_count => {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "존재하지 않는 지역 슬롯입니다",
+                    "local slot does not exist",
                     None,
                 ));
             }
             Instr::Call(index) if *index as usize >= function_count => {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "존재하지 않는 함수 인덱스입니다",
+                    "function index does not exist",
                     None,
                 ));
             }
             Instr::StateOp(variant) if !matches!(*variant, 1..=3) => {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "알 수 없는 state opcode입니다",
+                    "unknown state opcode",
                     None,
                 ));
             }
@@ -8040,7 +8040,7 @@ fn validate_code(
             {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "record 생성 opcode가 metadata와 일치하지 않습니다",
+                    "record construction opcode does not match metadata",
                     None,
                 ));
             }
@@ -8051,7 +8051,7 @@ fn validate_code(
             {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "record field opcode가 metadata와 일치하지 않습니다",
+                    "record field opcode does not match metadata",
                     None,
                 ));
             }
@@ -8086,7 +8086,7 @@ fn bytecode_push_type(stack: &mut Vec<ValueType>, ty: ValueType) -> Result<(), J
     if stack.len() >= MAX_STACK {
         return Err(JudeccaError::new(
             "E6001",
-            "bytecode 값 스택 상한을 넘었습니다",
+            "bytecode value stack limit exceeded",
             None,
         ));
     }
@@ -8100,10 +8100,10 @@ fn bytecode_pop_type(
 ) -> Result<ValueType, JudeccaError> {
     let actual = stack
         .pop()
-        .ok_or_else(|| invalid_bytecode("bytecode 값 스택이 부족합니다"))?;
+        .ok_or_else(|| invalid_bytecode("bytecode value stack underflow"))?;
     if !types_compatible(expected, actual) {
         return Err(invalid_bytecode(format!(
-            "bytecode 스택 타입이 맞지 않습니다: expected={} actual={}",
+            "bytecode stack type mismatch: expected={} actual={}",
             expected.name(),
             actual.name()
         )));
@@ -8114,7 +8114,7 @@ fn bytecode_pop_type(
 fn bytecode_pop_any(stack: &mut Vec<ValueType>) -> Result<ValueType, JudeccaError> {
     stack
         .pop()
-        .ok_or_else(|| invalid_bytecode("bytecode 값 스택이 부족합니다"))
+        .ok_or_else(|| invalid_bytecode("bytecode value stack underflow"))
 }
 
 fn apply_bytecode_signature(
@@ -8206,7 +8206,7 @@ fn join_bytecode_type(
         (Some(ValueType::Record(_)), Some(ValueType::Record(_))) => Ok(Some(ValueType::Record(0))),
         (None, Some(_)) | (Some(_), None) => Ok(None),
         _ => Err(invalid_bytecode(
-            "bytecode 분기에서 지역 변수 타입이 서로 다릅니다",
+            "mismatched local variable types across bytecode branch",
         )),
     }
 }
@@ -8217,7 +8217,7 @@ fn merge_bytecode_branches(
 ) -> Result<BytecodeTypeState, JudeccaError> {
     if then_state.stack.len() != else_state.stack.len() {
         return Err(invalid_bytecode(
-            "bytecode 분기 양쪽의 스택 높이가 다릅니다",
+            "mismatched stack heights across bytecode branch",
         ));
     }
     let stack = then_state
@@ -8226,7 +8226,7 @@ fn merge_bytecode_branches(
         .zip(else_state.stack)
         .map(|(left, right)| {
             join_bytecode_type(Some(left), Some(right))?
-                .ok_or_else(|| invalid_bytecode("bytecode 분기 스택 타입을 합칠 수 없습니다"))
+                .ok_or_else(|| invalid_bytecode("cannot merge bytecode branch stack types"))
         })
         .collect::<Result<Vec<_>, JudeccaError>>()?;
     let locals = then_state
@@ -8257,7 +8257,7 @@ fn validate_typed_code(
                 .intersects(snapshot_forbidden)
         {
             return Err(invalid_bytecode(
-                "snapshot bytecode에 허용되지 않는 효과가 있습니다",
+                "disallowed effect in snapshot bytecode",
             ));
         }
 
@@ -8281,7 +8281,7 @@ fn validate_typed_code(
                     .copied()
                     .flatten()
                     .ok_or_else(|| {
-                        invalid_bytecode("초기화되지 않은 bytecode 지역 변수를 읽습니다")
+                        invalid_bytecode("reading uninitialized bytecode local variable")
                     })?;
                 bytecode_push_type(&mut state.stack, ty)?;
             }
@@ -8292,18 +8292,18 @@ fn validate_typed_code(
                     .unwrap_or(false)
                 {
                     return Err(invalid_bytecode(
-                        "snapshot bytecode가 외부 지역 변수를 변경합니다",
+                        "snapshot bytecode mutates outer local variable",
                     ));
                 }
                 let value = bytecode_pop_any(&mut state.stack)?;
                 let target = state
                     .locals
                     .get_mut(*slot as usize)
-                    .ok_or_else(|| invalid_bytecode("존재하지 않는 bytecode 지역 슬롯입니다"))?;
+                    .ok_or_else(|| invalid_bytecode("bytecode local slot does not exist"))?;
                 if let Some(expected) = *target {
                     if !types_compatible(expected, value) {
                         return Err(invalid_bytecode(
-                            "bytecode 지역 변수에 다른 타입을 저장합니다",
+                            "storing mismatched type into bytecode local variable",
                         ));
                     }
                 } else {
@@ -8326,12 +8326,12 @@ fn validate_typed_code(
             }
             Instr::FixedBinary { width, .. } => {
                 let ty = fixed_type(*width)
-                    .ok_or_else(|| invalid_bytecode("지원하지 않는 fixed width입니다"))?;
+                    .ok_or_else(|| invalid_bytecode("unsupported fixed width"))?;
                 apply_bytecode_signature(state, &[ty, ty], &[ty])?;
             }
             Instr::FixedCompare { width, .. } => {
                 let ty = fixed_type(*width)
-                    .ok_or_else(|| invalid_bytecode("지원하지 않는 fixed width입니다"))?;
+                    .ok_or_else(|| invalid_bytecode("unsupported fixed width"))?;
                 apply_bytecode_signature(state, &[ty, ty], &[ValueType::Bool])?;
             }
             Instr::Output => {
@@ -8346,7 +8346,7 @@ fn validate_typed_code(
                 let ty = *state
                     .stack
                     .last()
-                    .ok_or_else(|| invalid_bytecode("bytecode dup 대상이 없습니다"))?;
+                    .ok_or_else(|| invalid_bytecode("no value to dup in bytecode"))?;
                 bytecode_push_type(&mut state.stack, ty)?;
             }
             Instr::Drop => {
@@ -8354,7 +8354,7 @@ fn validate_typed_code(
             }
             Instr::Swap => {
                 if state.stack.len() < 2 {
-                    return Err(invalid_bytecode("bytecode swap에는 값 두 개가 필요합니다"));
+                    return Err(invalid_bytecode("bytecode swap requires two values"));
                 }
                 let len = state.stack.len();
                 state.stack.swap(len - 1, len - 2);
@@ -8371,7 +8371,7 @@ fn validate_typed_code(
                 let record = &program.records[*schema as usize - 1];
                 if record.fields.len() != *field_count as usize {
                     return Err(invalid_bytecode(
-                        "record 생성 bytecode의 field 수가 다릅니다",
+                        "record construction bytecode field count mismatch",
                     ));
                 }
                 let params = record
@@ -8422,7 +8422,7 @@ fn validate_typed_code(
                 validate_typed_code(body, &mut body_state, program, snapshot_protected)?;
                 if body_state.stack != entry_stack {
                     return Err(invalid_bytecode(
-                        "bytecode 반복 본문 전후의 스택 타입이 다릅니다",
+                        "stack types differ before and after bytecode repeat body",
                     ));
                 }
                 if *count != 0 {
@@ -8431,7 +8431,7 @@ fn validate_typed_code(
                         validate_typed_code(body, &mut second_state, program, snapshot_protected)?;
                         if second_state != body_state {
                             return Err(invalid_bytecode(
-                                "bytecode 반복 본문의 지역 타입이 반복마다 달라집니다",
+                                "local types vary across iterations in bytecode repeat body",
                             ));
                         }
                     }
@@ -8440,9 +8440,9 @@ fn validate_typed_code(
             }
             instruction => {
                 let name = bytecode_builtin_name(instruction)
-                    .ok_or_else(|| invalid_bytecode("bytecode 명령의 타입 서명이 없습니다"))?;
+                    .ok_or_else(|| invalid_bytecode("missing type signature for bytecode instruction"))?;
                 let (params, returns, _) = builtin_signature(name)
-                    .ok_or_else(|| invalid_bytecode("bytecode builtin 서명이 없습니다"))?;
+                    .ok_or_else(|| invalid_bytecode("missing bytecode builtin signature"))?;
                 apply_bytecode_signature(state, &params, &returns)?;
             }
         }
@@ -8469,7 +8469,7 @@ fn validate_bytecode_types(program: &BytecodeProgram) -> Result<(), JudeccaError
                 .all(|(expected, actual)| types_compatible(*expected, *actual))
         {
             return Err(invalid_bytecode(format!(
-                "함수 {}의 bytecode 반환 스택이 서명과 다릅니다",
+                "bytecode return stack of function {} does not match signature",
                 function.name
             )));
         }
@@ -8482,7 +8482,7 @@ fn validate_bytecode_types(program: &BytecodeProgram) -> Result<(), JudeccaError
     validate_typed_code(&program.main, &mut main, program, None)?;
     if !main.stack.is_empty() {
         return Err(invalid_bytecode(
-            "최상위 bytecode는 빈 스택으로 끝나야 합니다",
+            "top-level bytecode must end with an empty stack",
         ));
     }
     Ok(())
@@ -8530,7 +8530,7 @@ impl<'a> ByteReader<'a> {
             .filter(|end| *end <= self.bytes.len())
             .is_none()
         {
-            return Err(JudeccaError::new("E5001", "bytecode가 잘렸습니다", None));
+            return Err(JudeccaError::new("E5001", "truncated bytecode", None));
         }
         let start = self.pos;
         self.pos += count;
@@ -8559,12 +8559,12 @@ impl<'a> ByteReader<'a> {
         if len > 1 << 20 {
             return Err(JudeccaError::new(
                 "E5001",
-                "문자열 길이 상한을 넘었습니다",
+                "string length exceeds limit",
                 None,
             ));
         }
         String::from_utf8(self.take(len)?.to_vec())
-            .map_err(|_| JudeccaError::new("E5001", "문자열이 UTF-8이 아닙니다", None))
+            .map_err(|_| JudeccaError::new("E5001", "string is not valid UTF-8", None))
     }
 }
 
@@ -8594,7 +8594,7 @@ fn write_types(writer: &mut ByteWriter, types: &[ValueType]) {
 fn read_types(reader: &mut ByteReader<'_>) -> Result<Vec<ValueType>, JudeccaError> {
     let count = reader.u32()? as usize;
     if count > 1024 {
-        return Err(JudeccaError::new("E5001", "타입 목록이 너무 큽니다", None));
+        return Err(JudeccaError::new("E5001", "type list is too large", None));
     }
     (0..count).map(|_| read_type(reader)).collect()
 }
@@ -8764,7 +8764,7 @@ fn read_code(reader: &mut ByteReader<'_>, depth: usize) -> Result<Vec<Instr>, Ju
     if depth > 64 {
         return Err(JudeccaError::new(
             "E5001",
-            "bytecode 중첩 깊이가 너무 큽니다",
+            "bytecode nesting depth exceeds limit",
             None,
         ));
     }
@@ -8772,7 +8772,7 @@ fn read_code(reader: &mut ByteReader<'_>, depth: usize) -> Result<Vec<Instr>, Ju
     if count > 1_000_000 {
         return Err(JudeccaError::new(
             "E6001",
-            "bytecode 명령 수 상한을 넘었습니다",
+            "bytecode instruction count exceeds limit",
             None,
         ));
     }
@@ -8791,7 +8791,7 @@ fn read_code(reader: &mut ByteReader<'_>, depth: usize) -> Result<Vec<Instr>, Ju
                 if value > 1 {
                     return Err(JudeccaError::new(
                         "E5001",
-                        "bool bytecode 값은 0 또는 1이어야 합니다",
+                        "bool bytecode value must be 0 or 1",
                         None,
                     ));
                 }
@@ -8902,7 +8902,7 @@ fn read_code(reader: &mut ByteReader<'_>, depth: usize) -> Result<Vec<Instr>, Ju
             _ => {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "알 수 없는 bytecode opcode입니다",
+                    "unknown bytecode opcode",
                     None,
                 ))
             }
@@ -8954,14 +8954,14 @@ pub fn deserialize_bytecode(bytes: &[u8]) -> Result<BytecodeProgram, JudeccaErro
     if bytes.len() > 64 << 20 {
         return Err(JudeccaError::new(
             "E6001",
-            "bytecode 파일이 너무 큽니다",
+            "bytecode file is too large",
             None,
         ));
     }
     if bytes.len() < 8 {
         return Err(JudeccaError::new(
             "E5001",
-            "bytecode checksum이 없습니다",
+            "missing bytecode checksum",
             None,
         ));
     }
@@ -8973,18 +8973,18 @@ pub fn deserialize_bytecode(bytes: &[u8]) -> Result<BytecodeProgram, JudeccaErro
     if fnv1a(payload) != expected_checksum {
         return Err(JudeccaError::new(
             "E5001",
-            "bytecode checksum이 맞지 않습니다",
+            "bytecode checksum mismatch",
             None,
         ));
     }
     let mut reader = ByteReader::new(payload);
     if reader.take(4)? != b"JBC0" {
-        return Err(JudeccaError::new("E5001", "JBC0 magic이 아닙니다", None));
+        return Err(JudeccaError::new("E5001", "invalid JBC0 magic", None));
     }
     if reader.u16()? != BYTECODE_VERSION {
         return Err(JudeccaError::new(
             "E5001",
-            "지원하지 않는 bytecode 버전입니다",
+            "unsupported bytecode version",
             None,
         ));
     }
@@ -8995,7 +8995,7 @@ pub fn deserialize_bytecode(bytes: &[u8]) -> Result<BytecodeProgram, JudeccaErro
     if record_count > u16::MAX as usize {
         return Err(JudeccaError::new(
             "E6001",
-            "record schema 수가 bytecode 범위를 넘었습니다",
+            "record schema count exceeds bytecode limit",
             None,
         ));
     }
@@ -9006,7 +9006,7 @@ pub fn deserialize_bytecode(bytes: &[u8]) -> Result<BytecodeProgram, JudeccaErro
         if field_count == 0 || field_count > MAX_RECORD_FIELDS {
             return Err(JudeccaError::new(
                 "E5001",
-                "record field 수가 유효하지 않습니다",
+                "invalid record field count",
                 None,
             ));
         }
@@ -9028,7 +9028,7 @@ pub fn deserialize_bytecode(bytes: &[u8]) -> Result<BytecodeProgram, JudeccaErro
     if function_count > 4096 {
         return Err(JudeccaError::new(
             "E6001",
-            "함수 수 상한을 넘었습니다",
+            "function count exceeds limit",
             None,
         ));
     }
@@ -9041,7 +9041,7 @@ pub fn deserialize_bytecode(bytes: &[u8]) -> Result<BytecodeProgram, JudeccaErro
         if local_count > 65536 {
             return Err(JudeccaError::new(
                 "E6001",
-                "지역 슬롯 수 상한을 넘었습니다",
+                "local slot count exceeds limit",
                 None,
             ));
         }
@@ -9056,7 +9056,7 @@ pub fn deserialize_bytecode(bytes: &[u8]) -> Result<BytecodeProgram, JudeccaErro
             _ => {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "opens_snapshot flag가 유효하지 않습니다",
+                    "invalid opens_snapshot flag",
                     None,
                 ))
             }
@@ -9067,7 +9067,7 @@ pub fn deserialize_bytecode(bytes: &[u8]) -> Result<BytecodeProgram, JudeccaErro
             _ => {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "dynamic flag가 유효하지 않습니다",
+                    "invalid dynamic flag",
                     None,
                 ))
             }
@@ -9089,7 +9089,7 @@ pub fn deserialize_bytecode(bytes: &[u8]) -> Result<BytecodeProgram, JudeccaErro
     if reader.pos != payload.len() {
         return Err(JudeccaError::new(
             "E5001",
-            "bytecode 뒤에 알 수 없는 데이터가 있습니다",
+            "trailing unknown data after bytecode",
             None,
         ));
     }
@@ -9128,7 +9128,7 @@ impl TraceLevel {
             "full" => Ok(Self::Full),
             _ => Err(JudeccaError::new(
                 "E1001",
-                format!("지원하지 않는 기록 수준 {}", value),
+                format!("unsupported recording level {}", value),
                 None,
             )),
         }
@@ -9220,7 +9220,7 @@ pub fn run_function_with_memory(
         let mut result = initial();
         result.error = Some(JudeccaError::new(
             "E5001",
-            "VM function memory region이 올바르지 않습니다",
+            "invalid VM function memory region",
             None,
         ));
         return result;
@@ -9233,7 +9233,7 @@ pub fn run_function_with_memory(
         let mut result = initial();
         result.error = Some(JudeccaError::new(
             "E2002",
-            format!("함수를 찾을 수 없습니다: {name}"),
+            format!("function not found: {name}"),
             None,
         ));
         return result;
@@ -9295,7 +9295,7 @@ fn decode_fixed_width(bytes: &[u8], width: usize) -> Result<u64, JudeccaError> {
     if bytes.len() != width {
         return Err(JudeccaError::new(
             "E3001",
-            format!("고정 폭 정수에는 정확히 {} byte가 필요합니다", width),
+            format!("fixed-width integer requires exactly {} bytes", width),
             None,
         ));
     }
@@ -9315,14 +9315,14 @@ fn encode_fixed_width(value: u64, width: usize) -> Vec<u8> {
 fn typed_array_byte_len(length: Word, width: usize) -> Result<usize, JudeccaError> {
     (length as usize)
         .checked_mul(width)
-        .ok_or_else(|| JudeccaError::new("E6001", "typed array byte 길이가 overflow입니다", None))
+        .ok_or_else(|| JudeccaError::new("E6001", "typed array byte length overflow", None))
 }
 
 fn typed_array_element_count(byte_len: usize, width: usize) -> Result<usize, JudeccaError> {
     if width == 0 || byte_len % width != 0 {
         return Err(JudeccaError::new(
             "E3101",
-            "typed array payload 폭이 손상되었습니다",
+            "corrupted typed array payload width",
             None,
         ));
     }
@@ -9336,14 +9336,14 @@ fn typed_array_range(
 ) -> Result<(usize, usize), JudeccaError> {
     let start = (index as usize)
         .checked_mul(width)
-        .ok_or_else(|| JudeccaError::new("E3101", "typed array index가 overflow입니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E3101", "typed array index overflow", None))?;
     let end = start
         .checked_add(width)
-        .ok_or_else(|| JudeccaError::new("E3101", "typed array index가 overflow입니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E3101", "typed array index overflow", None))?;
     if end > byte_len {
         return Err(JudeccaError::new(
             "E3101",
-            "typed array index가 bounds를 벗어났습니다",
+            "typed array index out of bounds",
             None,
         ));
     }
@@ -9370,7 +9370,7 @@ fn fixed_binary_value(width: u8, operator: &str, lhs: u64, rhs: u64) -> Result<u
             if rhs == 0 {
                 return Err(JudeccaError::new(
                     "E3001",
-                    "고정 폭 정수를 0으로 나눌 수 없습니다",
+                    "division by zero for fixed-width integer",
                     None,
                 ));
             }
@@ -9380,7 +9380,7 @@ fn fixed_binary_value(width: u8, operator: &str, lhs: u64, rhs: u64) -> Result<u
             if rhs == 0 {
                 return Err(JudeccaError::new(
                     "E3001",
-                    "고정 폭 정수의 나머지를 0으로 나눌 수 없습니다",
+                    "remainder by zero for fixed-width integer",
                     None,
                 ));
             }
@@ -9391,20 +9391,20 @@ fn fixed_binary_value(width: u8, operator: &str, lhs: u64, rhs: u64) -> Result<u
         "|" => lhs | rhs,
         "<<" => {
             if rhs >= width as u64 {
-                return Err(JudeccaError::new("E3001", "고정 폭 shift입니다", None));
+                return Err(JudeccaError::new("E3001", "fixed-width shift out of range", None));
             }
             lhs << (rhs as u32)
         }
         ">>" => {
             if rhs >= width as u64 {
-                return Err(JudeccaError::new("E3001", "고정 폭 shift입니다", None));
+                return Err(JudeccaError::new("E3001", "fixed-width shift out of range", None));
             }
             lhs >> (rhs as u32)
         }
         _ => {
             return Err(JudeccaError::new(
                 "E9001",
-                format!("알 수 없는 fixed binary opcode {}", operator),
+                format!("unknown fixed binary opcode {}", operator),
                 None,
             ))
         }
@@ -9422,7 +9422,7 @@ fn fixed_compare_value(operator: &str, lhs: u64, rhs: u64) -> Result<bool, Judec
         ">=" => Ok(lhs >= rhs),
         _ => Err(JudeccaError::new(
             "E9001",
-            format!("알 수 없는 fixed compare opcode {}", operator),
+            format!("unknown fixed compare opcode {}", operator),
             None,
         )),
     }
@@ -9435,7 +9435,7 @@ fn fixed_value(width: u8, value: u64) -> Result<Value, JudeccaError> {
         64 => Ok(Value::U64(value)),
         _ => Err(JudeccaError::new(
             "E5001",
-            "지원하지 않는 fixed width입니다",
+            "unsupported fixed width",
             None,
         )),
     }
@@ -9469,7 +9469,7 @@ fn state_op_value(variant: u8, lhs: Word, rhs: Word, state: Word) -> Result<Word
         _ => {
             return Err(JudeccaError::new(
                 "E9001",
-                format!("알 수 없는 state opcode {}", variant),
+                format!("unknown state opcode {}", variant),
                 None,
             ))
         }
@@ -9572,12 +9572,12 @@ impl Vm {
     fn consume(&mut self, instruction: &Instr) -> Result<(), JudeccaError> {
         if let Some(remaining) = self.poll_remaining.as_mut() {
             if *remaining == 0 {
-                return Err(self.runtime_error("E6001", "poll 한도를 초과했습니다"));
+                return Err(self.runtime_error("E6001", "poll limit exceeded"));
             }
             *remaining -= 1;
         }
         if self.fuel == 0 {
-            return Err(self.runtime_error("E6001", "fuel 한도를 초과했습니다"));
+            return Err(self.runtime_error("E6001", "fuel limit exceeded"));
         }
         self.fuel -= 1;
         self.steps = self.steps.saturating_add(1);
@@ -9589,7 +9589,7 @@ impl Vm {
                 self.epoch,
             ));
             if self.events.len() > 5_000_000 {
-                return Err(self.runtime_error("E6001", "full trace 이벤트 상한을 초과했습니다"));
+                return Err(self.runtime_error("E6001", "full trace event limit exceeded"));
             }
         }
         Ok(())
@@ -9599,7 +9599,7 @@ impl Vm {
         if self.epoch == u64::MAX {
             return Err(self.runtime_error(
                 "E3001",
-                "epoch overflow로 context commit을 수행할 수 없습니다",
+                "cannot commit context due to epoch overflow",
             ));
         }
         self.state = self.state.wrapping_mul(5).wrapping_add(1);
@@ -9610,27 +9610,27 @@ impl Vm {
     fn pop(&self, stack: &mut Vec<Value>) -> Result<Value, JudeccaError> {
         stack
             .pop()
-            .ok_or_else(|| self.runtime_error("E2001", "값 스택이 비어 있습니다"))
+            .ok_or_else(|| self.runtime_error("E2001", "value stack is empty"))
     }
 
     fn pop_word(&self, stack: &mut Vec<Value>) -> Result<Word, JudeccaError> {
         match self.pop(stack)? {
             Value::Word(value) => Ok(value),
-            _ => Err(self.runtime_error("E2002", "word 값이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected word value")),
         }
     }
 
     fn pop_bool(&self, stack: &mut Vec<Value>) -> Result<bool, JudeccaError> {
         match self.pop(stack)? {
             Value::Bool(value) => Ok(value),
-            _ => Err(self.runtime_error("E2002", "bool 값이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected bool value")),
         }
     }
 
     fn pop_result(&self, stack: &mut Vec<Value>) -> Result<(bool, Word), JudeccaError> {
         match self.pop(stack)? {
             Value::Result { ok, value } => Ok((ok, value)),
-            _ => Err(self.runtime_error("E2002", "result 값이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected result value")),
         }
     }
 
@@ -9644,70 +9644,70 @@ impl Vm {
                 fields,
                 len,
             } => Ok((schema, fields, len)),
-            _ => Err(self.runtime_error("E2002", "record 값이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected record value")),
         }
     }
 
     fn pop_bytes(&self, stack: &mut Vec<Value>) -> Result<TypedHandle<u8>, JudeccaError> {
         match self.pop(stack)? {
             Value::Bytes(handle) => Ok(TypedHandle::from_raw(handle)),
-            _ => Err(self.runtime_error("E2002", "bytes handle이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected bytes handle")),
         }
     }
 
     fn pop_utf8(&self, stack: &mut Vec<Value>) -> Result<TypedHandle<u8>, JudeccaError> {
         match self.pop(stack)? {
             Value::Utf8(handle) => Ok(TypedHandle::from_raw(handle)),
-            _ => Err(self.runtime_error("E2002", "utf8 handle이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected utf8 handle")),
         }
     }
 
     fn pop_array(&self, stack: &mut Vec<Value>) -> Result<TypedHandle<u8>, JudeccaError> {
         match self.pop(stack)? {
             Value::Array(handle) => Ok(TypedHandle::from_raw(handle)),
-            _ => Err(self.runtime_error("E2002", "array handle이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected array handle")),
         }
     }
 
     fn pop_u16(&self, stack: &mut Vec<Value>) -> Result<u16, JudeccaError> {
         match self.pop(stack)? {
             Value::U16(value) => Ok(value),
-            _ => Err(self.runtime_error("E2002", "u16 값이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected u16 value")),
         }
     }
 
     fn pop_u32(&self, stack: &mut Vec<Value>) -> Result<u32, JudeccaError> {
         match self.pop(stack)? {
             Value::U32(value) => Ok(value),
-            _ => Err(self.runtime_error("E2002", "u32 값이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected u32 value")),
         }
     }
 
     fn pop_u64(&self, stack: &mut Vec<Value>) -> Result<u64, JudeccaError> {
         match self.pop(stack)? {
             Value::U64(value) => Ok(value),
-            _ => Err(self.runtime_error("E2002", "u64 값이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected u64 value")),
         }
     }
 
     fn pop_array_u16(&self, stack: &mut Vec<Value>) -> Result<TypedHandle<u8>, JudeccaError> {
         match self.pop(stack)? {
             Value::ArrayU16(handle) => Ok(TypedHandle::from_raw(handle)),
-            _ => Err(self.runtime_error("E2002", "array_u16 handle이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected array_u16 handle")),
         }
     }
 
     fn pop_array_u32(&self, stack: &mut Vec<Value>) -> Result<TypedHandle<u8>, JudeccaError> {
         match self.pop(stack)? {
             Value::ArrayU32(handle) => Ok(TypedHandle::from_raw(handle)),
-            _ => Err(self.runtime_error("E2002", "array_u32 handle이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected array_u32 handle")),
         }
     }
 
     fn pop_array_u64(&self, stack: &mut Vec<Value>) -> Result<TypedHandle<u8>, JudeccaError> {
         match self.pop(stack)? {
             Value::ArrayU64(handle) => Ok(TypedHandle::from_raw(handle)),
-            _ => Err(self.runtime_error("E2002", "array_u64 handle이 필요합니다")),
+            _ => Err(self.runtime_error("E2002", "expected array_u64 handle")),
         }
     }
 
@@ -9718,15 +9718,15 @@ impl Vm {
             (32, Value::U32(value)) => Ok(value as u64),
             (64, Value::U64(value)) => Ok(value),
             (16 | 32 | 64, _) => {
-                Err(self.runtime_error("E2002", format!("u{} 값이 필요합니다", width)))
+                Err(self.runtime_error("E2002", format!("expected u{} value", width)))
             }
-            _ => Err(self.runtime_error("E5001", "지원하지 않는 fixed width입니다")),
+            _ => Err(self.runtime_error("E5001", "unsupported fixed width")),
         }
     }
 
     fn push(&self, stack: &mut Vec<Value>, value: Value) -> Result<(), JudeccaError> {
         if stack.len() >= MAX_STACK {
-            return Err(self.runtime_error("E6001", "값 스택 한도를 초과했습니다"));
+            return Err(self.runtime_error("E6001", "value stack limit exceeded"));
         }
         stack.push(value);
         Ok(())
@@ -9759,7 +9759,7 @@ impl Vm {
                     .get(*slot as usize)
                     .and_then(|value| value.clone())
                     .ok_or_else(|| {
-                        self.runtime_error("E2002", "초기화되지 않은 지역 변수를 읽었습니다")
+                        self.runtime_error("E2002", "read uninitialized local variable")
                     })?;
                 self.push(stack, value)?;
             }
@@ -9767,7 +9767,7 @@ impl Vm {
                 let value = self.pop(stack)?;
                 let target = locals
                     .get_mut(*slot as usize)
-                    .ok_or_else(|| self.runtime_error("E2002", "존재하지 않는 지역 슬롯입니다"))?;
+                    .ok_or_else(|| self.runtime_error("E2002", "local slot does not exist"))?;
                 *target = Some(value);
             }
             Instr::Binary(op) => {
@@ -9779,14 +9779,14 @@ impl Vm {
                     "*" => lhs.wrapping_mul(rhs),
                     "/" => {
                         if rhs == 0 {
-                            return Err(self.runtime_error("E3001", "0으로 나눌 수 없습니다"));
+                            return Err(self.runtime_error("E3001", "division by zero"));
                         }
                         lhs / rhs
                     }
                     "%" => {
                         if rhs == 0 {
                             return Err(
-                                self.runtime_error("E3001", "0으로 나머지를 구할 수 없습니다")
+                                self.runtime_error("E3001", "remainder by zero")
                             );
                         }
                         lhs % rhs
@@ -9796,19 +9796,19 @@ impl Vm {
                     "|" => lhs | rhs,
                     "<<" => {
                         if rhs >= 8 {
-                            return Err(self.runtime_error("E3001", "폭 이상 shift입니다"));
+                            return Err(self.runtime_error("E3001", "shift amount exceeds width"));
                         }
                         lhs << rhs
                     }
                     ">>" => {
                         if rhs >= 8 {
-                            return Err(self.runtime_error("E3001", "폭 이상 shift입니다"));
+                            return Err(self.runtime_error("E3001", "shift amount exceeds width"));
                         }
                         lhs >> rhs
                     }
                     _ => {
                         return Err(
-                            self.runtime_error("E9001", format!("알 수 없는 binary opcode {}", op))
+                            self.runtime_error("E9001", format!("unknown binary opcode {}", op))
                         )
                     }
                 };
@@ -9826,7 +9826,7 @@ impl Vm {
                     ">=" => lhs >= rhs,
                     _ => {
                         return Err(
-                            self.runtime_error("E9001", format!("알 수 없는 비교 opcode {}", op))
+                            self.runtime_error("E9001", format!("unknown comparison opcode {}", op))
                         )
                     }
                 };
@@ -9866,7 +9866,7 @@ impl Vm {
                     _ => return Err(self.runtime_error("E2002", "expected word for output")),
                 };
                 if self.output.len() >= MAX_OUTPUT {
-                    return Err(self.runtime_error("E6001", "논리 출력 한도를 초과했습니다"));
+                    return Err(self.runtime_error("E6001", "logical output limit exceeded"));
                 }
                 self.output.push(value);
             }
@@ -9874,7 +9874,7 @@ impl Vm {
                 let value = stack
                     .last()
                     .cloned()
-                    .ok_or_else(|| self.runtime_error("E2001", "dup 대상이 없습니다"))?;
+                    .ok_or_else(|| self.runtime_error("E2001", "no value to dup"))?;
                 self.push(stack, value)?;
             }
             Instr::Drop => {
@@ -9882,7 +9882,7 @@ impl Vm {
             }
             Instr::Swap => {
                 if stack.len() < 2 {
-                    return Err(self.runtime_error("E2001", "swap에는 값 두 개가 필요합니다"));
+                    return Err(self.runtime_error("E2001", "swap requires two values"));
                 }
                 let len = stack.len();
                 stack.swap(len - 1, len - 2);
@@ -9916,7 +9916,7 @@ impl Vm {
             Instr::ResultUnwrap => {
                 let (ok, value) = self.pop_result(stack)?;
                 if !ok {
-                    return Err(self.runtime_error("E3001", "err result를 unwrap할 수 없습니다"));
+                    return Err(self.runtime_error("E3001", "cannot unwrap err result"));
                 }
                 self.push(stack, Value::Word(value))?;
             }
@@ -9928,7 +9928,7 @@ impl Vm {
             Instr::ResultError => {
                 let (ok, value) = self.pop_result(stack)?;
                 if ok {
-                    return Err(self.runtime_error("E3001", "ok result에 error를 요청했습니다"));
+                    return Err(self.runtime_error("E3001", "requested error on ok result"));
                 }
                 self.push(stack, Value::Word(value))?;
             }
@@ -9940,7 +9940,7 @@ impl Vm {
             Instr::RecordFirst => {
                 let (_schema, fields, len) = self.pop_record(stack)?;
                 if len < 2 {
-                    return Err(self.runtime_error("E2002", "두 field 이상 record 값이 필요합니다"));
+                    return Err(self.runtime_error("E2002", "expected record value with at least two fields"));
                 }
                 let first = fields[0];
                 self.push(stack, Value::Word(first))?;
@@ -9948,7 +9948,7 @@ impl Vm {
             Instr::RecordSecond => {
                 let (_schema, fields, len) = self.pop_record(stack)?;
                 if len < 2 {
-                    return Err(self.runtime_error("E2002", "두 field 이상 record 값이 필요합니다"));
+                    return Err(self.runtime_error("E2002", "expected record value with at least two fields"));
                 }
                 let second = fields[1];
                 self.push(stack, Value::Word(second))?;
@@ -9958,7 +9958,7 @@ impl Vm {
                 let (_schema, fields, len) = self.pop_record(stack)?;
                 if index >= len as usize {
                     return Err(
-                        self.runtime_error("E3001", "record field index가 범위를 벗어났습니다")
+                        self.runtime_error("E3001", "record field index out of bounds")
                     );
                 }
                 self.push(stack, Value::Word(fields[index]))?;
@@ -9967,7 +9967,7 @@ impl Vm {
                 let first = self.pop_word(stack)?;
                 let (schema, mut fields, len) = self.pop_record(stack)?;
                 if len < 2 {
-                    return Err(self.runtime_error("E2002", "두 field 이상 record 값이 필요합니다"));
+                    return Err(self.runtime_error("E2002", "expected record value with at least two fields"));
                 }
                 fields[0] = first;
                 self.push(
@@ -9983,7 +9983,7 @@ impl Vm {
                 let second = self.pop_word(stack)?;
                 let (schema, mut fields, len) = self.pop_record(stack)?;
                 if len < 2 {
-                    return Err(self.runtime_error("E2002", "두 field 이상 record 값이 필요합니다"));
+                    return Err(self.runtime_error("E2002", "expected record value with at least two fields"));
                 }
                 fields[1] = second;
                 self.push(
@@ -10000,7 +10000,7 @@ impl Vm {
                 field_count,
             } => {
                 if *field_count == 0 || *field_count as usize > MAX_RECORD_FIELDS {
-                    return Err(self.runtime_error("E5001", "record 필드 수가 유효하지 않습니다"));
+                    return Err(self.runtime_error("E5001", "invalid record field count"));
                 }
                 let mut fields = [0; MAX_RECORD_FIELDS];
                 for field in (0..*field_count as usize).rev() {
@@ -10019,7 +10019,7 @@ impl Vm {
                 let (actual_schema, fields, len) = self.pop_record(stack)?;
                 if actual_schema != *schema || *field >= len {
                     return Err(
-                        self.runtime_error("E2002", "지정 record schema/field가 일치하지 않습니다")
+                        self.runtime_error("E2002", "record schema/field mismatch")
                     );
                 }
                 self.push(stack, Value::Word(fields[*field as usize]))?;
@@ -10029,7 +10029,7 @@ impl Vm {
                 let (actual_schema, mut fields, len) = self.pop_record(stack)?;
                 if actual_schema != *schema || *field >= len {
                     return Err(
-                        self.runtime_error("E2002", "지정 record schema/field가 일치하지 않습니다")
+                        self.runtime_error("E2002", "record schema/field mismatch")
                     );
                 }
                 fields[*field as usize] = value;
@@ -10056,7 +10056,7 @@ impl Vm {
                 let handle = self.pop_bytes(stack)?;
                 let length = self.bytes.len(handle)?;
                 if length > Word::MAX as usize {
-                    return Err(self.runtime_error("E6001", "bytes 길이가 word 범위를 넘었습니다"));
+                    return Err(self.runtime_error("E6001", "bytes length exceeds word range"));
                 }
                 self.push(stack, Value::Word(length as Word))?;
             }
@@ -10070,7 +10070,7 @@ impl Vm {
                 let handle = self.pop_bytes(stack)?;
                 let length = self.bytes.len(handle)?;
                 let length = u16::try_from(length).map_err(|_| {
-                    self.runtime_error("E6001", "bytes 길이가 u16 범위를 넘었습니다")
+                    self.runtime_error("E6001", "bytes length exceeds u16 range")
                 })?;
                 self.push(stack, Value::U16(length))?;
             }
@@ -10105,7 +10105,7 @@ impl Vm {
                 let handle = self.pop_bytes(stack)?;
                 let payload = self.bytes.as_slice(handle)?.to_vec();
                 if std::str::from_utf8(&payload).is_err() {
-                    return Err(self.runtime_error("E3001", "유효하지 않은 UTF-8 바이트열입니다"));
+                    return Err(self.runtime_error("E3001", "invalid UTF-8 byte sequence"));
                 }
                 let text = self.bytes.alloc(payload)?;
                 self.push(stack, Value::Utf8(text.raw()))?;
@@ -10114,12 +10114,12 @@ impl Vm {
                 let handle = self.pop_utf8(stack)?;
                 let payload = self.bytes.as_slice(handle)?;
                 let text = std::str::from_utf8(payload).map_err(|_| {
-                    self.runtime_error("E3001", "UTF-8 핸들의 payload가 손상되었습니다")
+                    self.runtime_error("E3001", "corrupted UTF-8 handle payload")
                 })?;
                 let count = text.chars().count();
                 if count > Word::MAX as usize {
                     return Err(
-                        self.runtime_error("E6001", "UTF-8 scalar 수가 word 범위를 넘었습니다")
+                        self.runtime_error("E6001", "UTF-8 scalar count exceeds word range")
                     );
                 }
                 self.push(stack, Value::Word(count as Word))?;
@@ -10129,12 +10129,12 @@ impl Vm {
                 let payload = self.bytes.as_slice(handle)?;
                 if std::str::from_utf8(payload).is_err() {
                     return Err(
-                        self.runtime_error("E3001", "UTF-8 핸들의 payload가 손상되었습니다")
+                        self.runtime_error("E3001", "corrupted UTF-8 handle payload")
                     );
                 }
                 if payload.len() > Word::MAX as usize {
                     return Err(
-                        self.runtime_error("E6001", "UTF-8 byte 길이가 word 범위를 넘었습니다")
+                        self.runtime_error("E6001", "UTF-8 byte length exceeds word range")
                     );
                 }
                 self.push(stack, Value::Word(payload.len() as Word))?;
@@ -10144,7 +10144,7 @@ impl Vm {
                 let payload = self.bytes.as_slice(handle)?.to_vec();
                 if std::str::from_utf8(&payload).is_err() {
                     return Err(
-                        self.runtime_error("E3001", "UTF-8 핸들의 payload가 손상되었습니다")
+                        self.runtime_error("E3001", "corrupted UTF-8 handle payload")
                     );
                 }
                 let bytes = self.bytes.alloc(payload)?;
@@ -10163,7 +10163,7 @@ impl Vm {
                 let handle = self.pop_array(stack)?;
                 let length = self.bytes.len(handle)?;
                 if length > Word::MAX as usize {
-                    return Err(self.runtime_error("E6001", "array 길이가 word 범위를 넘었습니다"));
+                    return Err(self.runtime_error("E6001", "array length exceeds word range"));
                 }
                 self.push(stack, Value::Word(length as Word))?;
             }
@@ -10195,7 +10195,7 @@ impl Vm {
                 let length = typed_array_element_count(byte_len, 2)?;
                 if length > Word::MAX as usize {
                     return Err(
-                        self.runtime_error("E6001", "array_u16 길이가 word 범위를 넘었습니다")
+                        self.runtime_error("E6001", "array_u16 length exceeds word range")
                     );
                 }
                 self.push(stack, Value::Word(length as Word))?;
@@ -10232,7 +10232,7 @@ impl Vm {
                 let length = typed_array_element_count(byte_len, 4)?;
                 if length > Word::MAX as usize {
                     return Err(
-                        self.runtime_error("E6001", "array_u32 길이가 word 범위를 넘었습니다")
+                        self.runtime_error("E6001", "array_u32 length exceeds word range")
                     );
                 }
                 self.push(stack, Value::Word(length as Word))?;
@@ -10269,7 +10269,7 @@ impl Vm {
                 let length = typed_array_element_count(byte_len, 8)?;
                 if length > Word::MAX as usize {
                     return Err(
-                        self.runtime_error("E6001", "array_u64 길이가 word 범위를 넘었습니다")
+                        self.runtime_error("E6001", "array_u64 length exceeds word range")
                     );
                 }
                 self.push(stack, Value::Word(length as Word))?;
@@ -10302,7 +10302,7 @@ impl Vm {
                 let value = self.pop_u16(stack)?;
                 if value > Word::MAX as u16 {
                     return Err(
-                        self.runtime_error("E3001", "u16 값을 word로 축소할 때 범위를 넘었습니다")
+                        self.runtime_error("E3001", "u16 value out of range when narrowing to word")
                     );
                 }
                 self.push(stack, Value::Word(value as Word))?;
@@ -10325,7 +10325,7 @@ impl Vm {
                 let value = self.pop_u32(stack)?;
                 if value > Word::MAX as u32 {
                     return Err(
-                        self.runtime_error("E3001", "u32 값을 word로 축소할 때 범위를 넘었습니다")
+                        self.runtime_error("E3001", "u32 value out of range when narrowing to word")
                     );
                 }
                 self.push(stack, Value::Word(value as Word))?;
@@ -10348,7 +10348,7 @@ impl Vm {
                 let value = self.pop_u64(stack)?;
                 if value > Word::MAX as u64 {
                     return Err(
-                        self.runtime_error("E3001", "u64 값을 word로 축소할 때 범위를 넘었습니다")
+                        self.runtime_error("E3001", "u64 value out of range when narrowing to word")
                     );
                 }
                 self.push(stack, Value::Word(value as Word))?;
@@ -10370,7 +10370,7 @@ impl Vm {
                     .get(*index as usize)
                     .cloned()
                     .ok_or_else(|| {
-                        self.runtime_error("E5001", "존재하지 않는 함수 인덱스입니다")
+                        self.runtime_error("E5001", "function index does not exist")
                     })?;
                 let mut args = Vec::new();
                 for _ in &function.params {
@@ -10473,12 +10473,12 @@ impl Vm {
         args: Vec<Value>,
     ) -> Result<VmFrame, JudeccaError> {
         if args.len() != function.params.len() {
-            return Err(self.runtime_error("E2002", "함수 인수 개수가 맞지 않습니다"));
+            return Err(self.runtime_error("E2002", "function argument count mismatch"));
         }
         let mut locals = vec![None; function.locals.len()];
         for (index, value) in args.into_iter().enumerate() {
             if !types_compatible(function.params[index], value.ty()) {
-                return Err(self.runtime_error("E2002", "함수 인수 타입이 맞지 않습니다"));
+                return Err(self.runtime_error("E2002", "function argument type mismatch"));
             }
             locals[index] = Some(value);
         }
@@ -10503,11 +10503,11 @@ impl Vm {
             return Ok(stack);
         };
         if stack.len() != return_types.len() {
-            return Err(self.runtime_error("E2001", "함수 반환 스택 개수가 맞지 않습니다"));
+            return Err(self.runtime_error("E2001", "function return stack count mismatch"));
         }
         for (value, ty) in stack.iter().zip(&return_types) {
             if !types_compatible(*ty, value.ty()) {
-                return Err(self.runtime_error("E2002", "함수 반환 타입이 맞지 않습니다"));
+                return Err(self.runtime_error("E2002", "function return type mismatch"));
             }
         }
         Ok(stack)
@@ -10518,7 +10518,7 @@ impl Vm {
             let instruction = {
                 let frame = frames
                     .last_mut()
-                    .ok_or_else(|| self.runtime_error("E5001", "실행 프레임이 비어 있습니다"))?;
+                    .ok_or_else(|| self.runtime_error("E5001", "execution frame stack is empty"))?;
                 match self.next_instruction(frame) {
                     Ok(instruction) => instruction,
                     Err(error) => {
@@ -10531,7 +10531,7 @@ impl Vm {
             let Some(instruction) = instruction else {
                 let frame = frames
                     .pop()
-                    .ok_or_else(|| self.runtime_error("E5001", "실행 프레임이 비어 있습니다"))?;
+                    .ok_or_else(|| self.runtime_error("E5001", "execution frame stack is empty"))?;
                 let returns = match self.finish_frame(frame) {
                     Ok(returns) => returns,
                     Err(error) => {
@@ -10559,7 +10559,7 @@ impl Vm {
             let call = {
                 let frame = frames
                     .last_mut()
-                    .ok_or_else(|| self.runtime_error("E5001", "실행 프레임이 비어 있습니다"))?;
+                    .ok_or_else(|| self.runtime_error("E5001", "execution frame stack is empty"))?;
                 match self.execute_instruction(
                     &instruction,
                     &mut frame.stack,
@@ -10579,7 +10579,7 @@ impl Vm {
             };
             if frames.len() > MAX_CALL_DEPTH {
                 self.snapshot = None;
-                return Err(self.runtime_error("E6001", "호출 깊이 한도를 초과했습니다"));
+                return Err(self.runtime_error("E6001", "call depth limit exceeded"));
             }
             let child = match self.frame_for_function(&call.function, call.args) {
                 Ok(child) => child,
@@ -10605,7 +10605,7 @@ impl Vm {
         let main = VmFrame::main(&self.program.main, self.program.main_locals as usize);
         let error = match self.execute_frames(vec![main]) {
             Ok(stack) if stack.is_empty() => None,
-            Ok(_) => Some(self.runtime_error("E2001", "최상위 스택이 비어 있지 않습니다")),
+            Ok(_) => Some(self.runtime_error("E2001", "top-level stack is not empty")),
             Err(error) => Some(error),
         };
         RunResult {
@@ -10795,7 +10795,7 @@ fn run_bytecode_with_memory_profile(
             memory: initial_memory.clone(),
             error: Some(JudeccaError::new(
                 "E5001",
-                "VM bytes region이 올바르지 않습니다",
+                "invalid VM bytes region",
                 None,
             )),
         };
@@ -10974,7 +10974,7 @@ fn verify_serialized_bytecode_digest(bytes: &[u8], expected_digest: u64) -> Resu
                 }
                 return Err(JudeccaError::new(
                     "E5001",
-                    "dynamic trace의 program digest와 bytecode가 다릅니다",
+                    "dynamic trace program digest does not match bytecode",
                     None,
                 ));
             }
@@ -10984,7 +10984,7 @@ fn verify_serialized_bytecode_digest(bytes: &[u8], expected_digest: u64) -> Resu
     if program.digest != expected_digest {
         return Err(JudeccaError::new(
             "E5001",
-            "dynamic trace의 program digest와 bytecode가 다릅니다",
+            "dynamic trace program digest does not match bytecode",
             None,
         ));
     }
@@ -11003,17 +11003,17 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn hex_decode(text: &str) -> Result<Vec<u8>, JudeccaError> {
     if text.len() % 2 != 0 {
-        return Err(JudeccaError::new("E5001", "hex 길이가 홀수입니다", None));
+        return Err(JudeccaError::new("E5001", "odd hex string length", None));
     }
     let mut bytes = Vec::with_capacity(text.len() / 2);
     let raw = text.as_bytes();
     for index in (0..raw.len()).step_by(2) {
         let high = (raw[index] as char)
             .to_digit(16)
-            .ok_or_else(|| JudeccaError::new("E5001", "잘못된 hex입니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E5001", "invalid hex", None))?;
         let low = (raw[index + 1] as char)
             .to_digit(16)
-            .ok_or_else(|| JudeccaError::new("E5001", "잘못된 hex입니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E5001", "invalid hex", None))?;
         bytes.push(((high << 4) | low) as u8);
     }
     Ok(bytes)
@@ -11025,7 +11025,7 @@ fn encode_string(text: &str) -> String {
 
 fn decode_string(text: &str) -> Result<String, JudeccaError> {
     String::from_utf8(hex_decode(text)?)
-        .map_err(|_| JudeccaError::new("E5001", "trace 문자열이 UTF-8이 아닙니다", None))
+        .map_err(|_| JudeccaError::new("E5001", "trace string is not valid UTF-8", None))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11089,14 +11089,14 @@ fn trace_entry_from_text(text: &str) -> Result<TraceEntry, JudeccaError> {
         if name.is_empty() {
             return Err(JudeccaError::new(
                 "E5001",
-                "trace 함수 이름이 비어 있습니다",
+                "trace function name is empty",
                 None,
             ));
         }
         let return_value = if pieces[3] == "-" {
             None
         } else {
-            Some(parse_trace_word(pieces[3], "trace 함수 반환값")?)
+            Some(parse_trace_word(pieces[3], "trace function return value")?)
         };
         return Ok(TraceEntry::Function {
             name,
@@ -11109,7 +11109,7 @@ fn trace_entry_from_text(text: &str) -> Result<TraceEntry, JudeccaError> {
         if name.is_empty() {
             return Err(JudeccaError::new(
                 "E5001",
-                "trace scalar 함수 이름이 비어 있습니다",
+                "trace scalar function name is empty",
                 None,
             ));
         }
@@ -11118,13 +11118,13 @@ fn trace_entry_from_text(text: &str) -> Result<TraceEntry, JudeccaError> {
         } else {
             pieces[2]
                 .split(',')
-                .map(|value| parse_trace_u64(value, "trace scalar 함수 인수"))
+                .map(|value| parse_trace_u64(value, "trace scalar function argument"))
                 .collect::<Result<Vec<_>, _>>()?
         };
         let return_value = if pieces[3] == "-" {
             None
         } else {
-            Some(parse_trace_u64(pieces[3], "trace scalar 함수 반환값")?)
+            Some(parse_trace_u64(pieces[3], "trace scalar function return value")?)
         };
         return Ok(TraceEntry::ScalarFunction {
             name,
@@ -11134,7 +11134,7 @@ fn trace_entry_from_text(text: &str) -> Result<TraceEntry, JudeccaError> {
     }
     Err(JudeccaError::new(
         "E5001",
-        "trace entry 형식이 손상되었습니다",
+        "corrupted trace entry format",
         None,
     ))
 }
@@ -11224,7 +11224,7 @@ impl TraceRecord {
         if function_name.is_empty() {
             return Err(JudeccaError::new(
                 "E1001",
-                "trace 함수 이름이 비어 있습니다",
+                "trace function name is empty",
                 None,
             ));
         }
@@ -11277,7 +11277,7 @@ impl TraceRecord {
         if function_name.is_empty() {
             return Err(JudeccaError::new(
                 "E1001",
-                "trace scalar 함수 이름이 비어 있습니다",
+                "trace scalar function name is empty",
                 None,
             ));
         }
@@ -11381,15 +11381,15 @@ impl TraceRecord {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, JudeccaError> {
         if bytes.len() > MAX_TRACE {
-            return Err(JudeccaError::new("E6001", "trace 파일이 너무 큽니다", None));
+            return Err(JudeccaError::new("E6001", "trace file is too large", None));
         }
         let text = String::from_utf8(bytes.to_vec())
-            .map_err(|_| JudeccaError::new("E5001", "trace가 UTF-8이 아닙니다", None))?;
+            .map_err(|_| JudeccaError::new("E5001", "trace is not valid UTF-8", None))?;
         let lines = text.lines().collect::<Vec<_>>();
         if lines.len() < 2 {
             return Err(JudeccaError::new(
                 "E5001",
-                "trace checksum이 없습니다",
+                "missing trace checksum",
                 None,
             ));
         }
@@ -11397,7 +11397,7 @@ impl TraceRecord {
         let expected_checksum = checksum_line
             .strip_prefix("checksum=")
             .and_then(|value| u64::from_str_radix(value, 16).ok())
-            .ok_or_else(|| JudeccaError::new("E5001", "trace checksum이 손상되었습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E5001", "corrupted trace checksum", None))?;
         let body = lines[..lines.len() - 1]
             .iter()
             .map(|line| format!("{}\n", line))
@@ -11405,7 +11405,7 @@ impl TraceRecord {
         if fnv1a(body.as_bytes()) != expected_checksum {
             return Err(JudeccaError::new(
                 "E5001",
-                "trace checksum이 맞지 않습니다",
+                "trace checksum mismatch",
                 None,
             ));
         }
@@ -11432,7 +11432,7 @@ impl TraceRecord {
                 if *line != "JTRACE 4" && *line != "JTRACE 5" && *line != "JTRACE 6" {
                     return Err(JudeccaError::new(
                         "E5001",
-                        "JTRACE magic/version이 아닙니다",
+                        "invalid JTRACE magic/version",
                         None,
                     ));
                 }
@@ -11475,7 +11475,7 @@ impl TraceRecord {
                     if pieces.len() < 2 {
                         return Err(JudeccaError::new(
                             "E5001",
-                            "trace 오류 필드가 손상되었습니다",
+                            "corrupted trace error field",
                             None,
                         ));
                     }
@@ -11487,7 +11487,7 @@ impl TraceRecord {
                 } else {
                     return Err(JudeccaError::new(
                         "E5001",
-                        "trace outcome이 손상되었습니다",
+                        "corrupted trace outcome",
                         None,
                     ));
                 }
@@ -11496,7 +11496,7 @@ impl TraceRecord {
             } else if !line.is_empty() {
                 return Err(JudeccaError::new(
                     "E5001",
-                    format!("trace의 알 수 없는 필드: {}", line),
+                    format!("unknown trace field: {}", line),
                     None,
                 ));
             }
@@ -11505,42 +11505,42 @@ impl TraceRecord {
         let record = Self {
             entry: entry.unwrap_or(TraceEntry::Main),
             level: level
-                .ok_or_else(|| JudeccaError::new("E5001", "trace level이 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace level", None))?,
             program_digest: program_digest
-                .ok_or_else(|| JudeccaError::new("E5001", "trace digest가 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace digest", None))?,
             word_width: word_width
-                .ok_or_else(|| JudeccaError::new("E5001", "trace word 폭이 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace word width", None))?,
             initial_state: initial_state
-                .ok_or_else(|| JudeccaError::new("E5001", "trace 초기 상태가 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace initial state", None))?,
             initial_epoch: initial_epoch
-                .ok_or_else(|| JudeccaError::new("E5001", "trace 초기 epoch가 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace initial epoch", None))?,
             initial_memory: initial_memory
-                .ok_or_else(|| JudeccaError::new("E5001", "trace 초기 memory가 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace initial memory", None))?,
             final_state: final_state
-                .ok_or_else(|| JudeccaError::new("E5001", "trace 최종 상태가 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace final state", None))?,
             final_epoch: final_epoch
-                .ok_or_else(|| JudeccaError::new("E5001", "trace 최종 epoch가 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace final epoch", None))?,
             final_memory: final_memory
-                .ok_or_else(|| JudeccaError::new("E5001", "trace 최종 memory가 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace final memory", None))?,
             output: output
-                .ok_or_else(|| JudeccaError::new("E5001", "trace output이 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace output", None))?,
             steps: steps
-                .ok_or_else(|| JudeccaError::new("E5001", "trace steps가 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace steps", None))?,
             fuel_budget: fuel_budget
-                .ok_or_else(|| JudeccaError::new("E5001", "trace fuel budget이 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace fuel budget", None))?,
             bytecode: bytecode
-                .ok_or_else(|| JudeccaError::new("E5001", "trace bytecode가 없습니다", None))?,
+                .ok_or_else(|| JudeccaError::new("E5001", "missing trace bytecode", None))?,
             error: if outcome_seen {
                 error
             } else {
-                return Err(JudeccaError::new("E5001", "trace outcome이 없습니다", None));
+                return Err(JudeccaError::new("E5001", "missing trace outcome", None));
             },
             events,
         };
         if record.bytecode.len() > 64 << 20 || record.output.len() > MAX_OUTPUT {
             return Err(JudeccaError::new(
                 "E6001",
-                "trace 내부 데이터 상한을 넘었습니다",
+                "trace internal data limit exceeded",
                 None,
             ));
         }
@@ -11587,7 +11587,7 @@ fn run_scalar_function_with_memory(
         return (
             invalid(JudeccaError::new(
                 "E5001",
-                "VM scalar 함수 memory region이 올바르지 않습니다",
+                "invalid VM scalar function memory region",
                 None,
             )),
             None,
@@ -11603,7 +11603,7 @@ fn run_scalar_function_with_memory(
             return (
                 invalid(JudeccaError::new(
                     "E2002",
-                    format!("함수를 찾을 수 없습니다: {name}"),
+                    format!("function not found: {name}"),
                     None,
                 )),
                 None,
@@ -11623,7 +11623,7 @@ fn run_scalar_function_with_memory(
         return (
             invalid(JudeccaError::new(
                 "E9001",
-                "trace scalar 함수 replay는 word/bool/u16/u32/u64 scalar 함수만 지원합니다",
+                "trace scalar function replay only supports word/bool/u16/u32/u64 scalar functions",
                 None,
             )),
             None,
@@ -11634,7 +11634,7 @@ fn run_scalar_function_with_memory(
             invalid(JudeccaError::new(
                 "E2002",
                 format!(
-                    "함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                    "function argument count mismatch: expected={} actual={}",
                     function.params.len(),
                     arguments.len()
                 ),
@@ -11664,7 +11664,7 @@ fn run_scalar_function_with_memory(
                 return (
                     invalid(JudeccaError::new(
                         "E2002",
-                        "trace scalar 함수 인수가 타입 범위를 벗어났습니다",
+                        "trace scalar function argument out of type range",
                         None,
                     )),
                     None,
@@ -11686,7 +11686,7 @@ fn run_scalar_function_with_memory(
                     (ValueType::U64, Value::U64(value)) => Ok(*value),
                     _ => Err(JudeccaError::new(
                         "E2002",
-                        "trace scalar 함수 반환 타입이 시그니처와 다릅니다",
+                        "trace scalar function return type does not match signature",
                         None,
                     )),
                 };
@@ -11699,7 +11699,7 @@ fn run_scalar_function_with_memory(
                 None,
                 Some(JudeccaError::new(
                     "E2002",
-                    "함수가 scalar 값 하나를 반환하지 않았습니다",
+                    "function did not return a single scalar value",
                     None,
                 )),
             ),
@@ -11753,7 +11753,7 @@ pub fn replay_artifact(record: &TraceRecord) -> Result<RunResult, JudeccaError> 
     if program.digest != record.program_digest {
         return Err(JudeccaError::new(
             "E5001",
-            "trace의 program digest와 bytecode가 다릅니다",
+            "trace program digest does not match bytecode",
             None,
         ));
     }
@@ -11809,7 +11809,7 @@ pub fn replay_artifact(record: &TraceRecord) -> Result<RunResult, JudeccaError> 
     if !matches!(record.entry, TraceEntry::Main) && return_value != expected_return {
         return Err(JudeccaError::new(
             "E5001",
-            "artifact replay 함수 반환값이 기록과 다릅니다",
+            "artifact replay function return value differs from recorded trace",
             None,
         ));
     }
@@ -11821,7 +11821,7 @@ pub fn replay_artifact(record: &TraceRecord) -> Result<RunResult, JudeccaError> 
     {
         return Err(JudeccaError::new(
             "E5001",
-            "artifact replay 관찰 결과가 기록과 다릅니다",
+            "artifact replay observation differs from recorded trace",
             None,
         ));
     }
@@ -11831,21 +11831,21 @@ pub fn replay_artifact(record: &TraceRecord) -> Result<RunResult, JudeccaError> 
         (None, Some(actual)) => {
             return Err(JudeccaError::new(
                 "E5001",
-                format!("기록은 성공이지만 replay가 {}로 실패했습니다", actual.code),
+                format!("recorded trace succeeded, but replay failed with {}", actual.code),
                 None,
             ))
         }
         (Some(expected), None) => {
             return Err(JudeccaError::new(
                 "E5001",
-                format!("기록 오류 {}가 replay에서 사라졌습니다", expected.code),
+                format!("recorded error {} did not occur during replay", expected.code),
                 None,
             ))
         }
         (Some(expected), Some(actual)) => {
             return Err(JudeccaError::new(
                 "E5001",
-                format!("오류가 다릅니다: {} != {}", expected.code, actual.code),
+                format!("error mismatch: {} != {}", expected.code, actual.code),
                 None,
             ))
         }
@@ -12085,7 +12085,7 @@ impl DynamicTraceRecord {
         if out.len() > MAX_TRACE {
             return Err(JudeccaError::new(
                 "E6001",
-                "dynamic trace가 너무 큽니다",
+                "dynamic trace is too large",
                 None,
             ));
         }
@@ -12096,12 +12096,12 @@ impl DynamicTraceRecord {
         if bytes.len() > MAX_TRACE {
             return Err(JudeccaError::new(
                 "E6001",
-                "dynamic trace 파일이 너무 큽니다",
+                "dynamic trace file is too large",
                 None,
             ));
         }
         let text = String::from_utf8(bytes.to_vec())
-            .map_err(|_| JudeccaError::new("E5001", "dynamic trace가 UTF-8이 아닙니다", None))?;
+            .map_err(|_| JudeccaError::new("E5001", "dynamic trace is not valid UTF-8", None))?;
         let lines = text.lines().collect::<Vec<_>>();
         let version = match lines.first().copied() {
             Some("JDTRACE 1") => 1,
@@ -12110,7 +12110,7 @@ impl DynamicTraceRecord {
             _ => {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "dynamic trace magic/version이 아닙니다",
+                    "invalid dynamic trace magic/version",
                     None,
                 ))
             }
@@ -12118,7 +12118,7 @@ impl DynamicTraceRecord {
         if lines.len() < 2 {
             return Err(JudeccaError::new(
                 "E5001",
-                "dynamic trace가 비어 있습니다",
+                "dynamic trace is empty",
                 None,
             ));
         }
@@ -12127,7 +12127,7 @@ impl DynamicTraceRecord {
             .strip_prefix("checksum=")
             .and_then(|value| u64::from_str_radix(value, 16).ok())
             .ok_or_else(|| {
-                JudeccaError::new("E5001", "dynamic trace checksum이 손상되었습니다", None)
+                JudeccaError::new("E5001", "corrupted dynamic trace checksum", None)
             })?;
         let body = lines[..lines.len() - 1]
             .iter()
@@ -12136,7 +12136,7 @@ impl DynamicTraceRecord {
         if fnv1a(body.as_bytes()) != expected_checksum {
             return Err(JudeccaError::new(
                 "E5001",
-                "dynamic trace checksum이 맞지 않습니다",
+                "dynamic trace checksum mismatch",
                 None,
             ));
         }
@@ -12175,14 +12175,14 @@ impl DynamicTraceRecord {
                 if events.len() > 1_000_000 {
                     return Err(JudeccaError::new(
                         "E6001",
-                        "dynamic trace 이벤트 상한을 초과했습니다",
+                        "dynamic trace event limit exceeded",
                         None,
                     ));
                 }
             } else {
                 return Err(JudeccaError::new(
                     "E5001",
-                    format!("dynamic trace의 알 수 없는 필드: {}", line),
+                    format!("unknown dynamic trace field: {}", line),
                     None,
                 ));
             }
@@ -12190,39 +12190,39 @@ impl DynamicTraceRecord {
         let empty_memory = RegionSnapshot::empty(RegionId(0));
         let initial_memory = if version >= 3 {
             initial_memory.ok_or_else(|| {
-                JudeccaError::new("E5001", "dynamic trace 초기 memory가 없습니다", None)
+                JudeccaError::new("E5001", "missing dynamic trace initial memory", None)
             })?
         } else {
             empty_memory.clone()
         };
         let final_memory = if version >= 3 {
             final_memory.ok_or_else(|| {
-                JudeccaError::new("E5001", "dynamic trace 최종 memory가 없습니다", None)
+                JudeccaError::new("E5001", "missing dynamic trace final memory", None)
             })?
         } else {
             empty_memory
         };
         let record = Self {
             program_digest: program_digest.ok_or_else(|| {
-                JudeccaError::new("E5001", "dynamic trace digest가 없습니다", None)
+                JudeccaError::new("E5001", "missing dynamic trace digest", None)
             })?,
             initial_state: initial_state.ok_or_else(|| {
-                JudeccaError::new("E5001", "dynamic trace 초기 state가 없습니다", None)
+                JudeccaError::new("E5001", "missing dynamic trace initial state", None)
             })?,
             initial_epoch: initial_epoch.ok_or_else(|| {
-                JudeccaError::new("E5001", "dynamic trace 초기 epoch가 없습니다", None)
+                JudeccaError::new("E5001", "missing dynamic trace initial epoch", None)
             })?,
             initial_memory,
             initial_revisions: initial_revisions.unwrap_or_default(),
             final_state: final_state.ok_or_else(|| {
-                JudeccaError::new("E5001", "dynamic trace 최종 state가 없습니다", None)
+                JudeccaError::new("E5001", "missing dynamic trace final state", None)
             })?,
             final_epoch: final_epoch.ok_or_else(|| {
-                JudeccaError::new("E5001", "dynamic trace 최종 epoch가 없습니다", None)
+                JudeccaError::new("E5001", "missing dynamic trace final epoch", None)
             })?,
             final_memory,
             bytecode: bytecode.ok_or_else(|| {
-                JudeccaError::new("E5001", "dynamic trace bytecode가 없습니다", None)
+                JudeccaError::new("E5001", "missing dynamic trace bytecode", None)
             })?,
             events,
         };
@@ -12230,7 +12230,7 @@ impl DynamicTraceRecord {
         if program.digest != record.program_digest {
             return Err(JudeccaError::new(
                 "E5001",
-                "dynamic trace의 program digest와 bytecode가 다릅니다",
+                "dynamic trace program digest does not match bytecode",
                 None,
             ));
         }
@@ -12240,7 +12240,7 @@ impl DynamicTraceRecord {
         } else if record.initial_revisions.len() != program.functions.len() {
             return Err(JudeccaError::new(
                 "E5001",
-                "dynamic trace 초기 revision 수가 함수 수와 다릅니다",
+                "dynamic trace initial revision count does not match function count",
                 None,
             ));
         }
@@ -12464,7 +12464,7 @@ fn parse_trace_scalar_type(value: &str) -> Result<ValueType, JudeccaError> {
     let tag = value.parse::<u8>().map_err(|_| {
         JudeccaError::new(
             "E5001",
-            "dynamic trace scalar 타입 태그가 유효하지 않습니다",
+            "invalid dynamic trace scalar type tag",
             None,
         )
     })?;
@@ -12472,7 +12472,7 @@ fn parse_trace_scalar_type(value: &str) -> Result<ValueType, JudeccaError> {
     if !is_dynamic_scalar_type(ty) {
         return Err(JudeccaError::new(
             "E5001",
-            "dynamic trace scalar 타입이 아닙니다",
+            "not a dynamic trace scalar type",
             None,
         ));
     }
@@ -12499,7 +12499,7 @@ fn parse_trace_optional_scalar(
     if !valid {
         return Err(JudeccaError::new(
             "E5001",
-            format!("dynamic trace {} 값이 타입 범위를 넘었습니다", field),
+            format!("dynamic trace {} value out of type range", field),
             None,
         ));
     }
@@ -12511,7 +12511,7 @@ fn parse_trace_memory(value: &str) -> Result<RegionSnapshot, JudeccaError> {
     if snapshot.region != RegionId(0) {
         return Err(JudeccaError::new(
             "E5001",
-            "dynamic trace memory region이 올바르지 않습니다",
+            "invalid dynamic trace memory region",
             None,
         ));
     }
@@ -12648,7 +12648,7 @@ fn dynamic_trace_event_from_text(
         }
         _ => Err(JudeccaError::new(
             "E5001",
-            "dynamic trace event 형식이 손상되었습니다",
+            "corrupted dynamic trace event format",
             None,
         )),
     }
@@ -12658,7 +12658,7 @@ fn parse_trace_u64(value: &str, field: &str) -> Result<u64, JudeccaError> {
     value.parse::<u64>().map_err(|_| {
         JudeccaError::new(
             "E5001",
-            format!("dynamic trace {} 값이 유효하지 않습니다", field),
+            format!("invalid dynamic trace {} value", field),
             None,
         )
     })
@@ -12668,7 +12668,7 @@ fn parse_trace_hex_u64(value: &str, field: &str) -> Result<u64, JudeccaError> {
     u64::from_str_radix(value, 16).map_err(|_| {
         JudeccaError::new(
             "E5001",
-            format!("dynamic trace {} 값이 유효하지 않습니다", field),
+            format!("invalid dynamic trace {} value", field),
             None,
         )
     })
@@ -12679,7 +12679,7 @@ fn parse_trace_word(value: &str, field: &str) -> Result<Word, JudeccaError> {
     if value > Word::MAX as u64 {
         return Err(JudeccaError::new(
             "E5001",
-            format!("dynamic trace {}가 word 범위를 넘었습니다", field),
+            format!("dynamic trace {} exceeds word range", field),
             None,
         ));
     }
@@ -12709,7 +12709,7 @@ pub fn replay_dynamic_trace(
     if program.digest != record.program_digest {
         return Err(JudeccaError::new(
             "E5001",
-            "dynamic trace의 program digest와 bytecode가 다릅니다",
+            "dynamic trace program digest does not match bytecode",
             None,
         ));
     }
@@ -12733,7 +12733,7 @@ pub fn replay_dynamic_trace(
                 {
                     return Err(JudeccaError::new(
                         "E5001",
-                        "dynamic trace candidate program이 원본과 다릅니다",
+                        "dynamic trace candidate program differs from original",
                         None,
                     ));
                 }
@@ -12810,7 +12810,7 @@ pub fn replay_dynamic_trace(
                         memory: runtime.memory.clone(),
                         error: Some(JudeccaError::new(
                             "E7001",
-                            "fixed code handle이 다른 program에 속합니다",
+                            "fixed code handle belongs to a different program",
                             None,
                         )),
                     }
@@ -12858,7 +12858,7 @@ pub fn replay_dynamic_trace(
                         memory: runtime.memory.clone(),
                         error: Some(JudeccaError::new(
                             "E7001",
-                            "fixed code handle이 다른 program에 속합니다",
+                            "fixed code handle belongs to a different program",
                             None,
                         )),
                     }
@@ -12914,7 +12914,7 @@ pub fn replay_dynamic_trace(
 fn dynamic_replay_mismatch(subject: &str) -> JudeccaError {
     JudeccaError::new(
         "E5001",
-        format!("dynamic trace replay 결과가 다릅니다: {}", subject),
+        format!("dynamic trace replay mismatch: {}", subject),
         None,
     )
 }
@@ -12982,7 +12982,7 @@ fn acquire_session_lock(path: &Path) -> Result<SessionLock, JudeccaError> {
         .open(&lock_path)
         .map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
-                JudeccaError::new("E4002", "session이 다른 writer에 의해 잠겨 있습니다", None)
+                JudeccaError::new("E4002", "session is locked by another writer", None)
             } else {
                 io_error(error)
             }
@@ -13029,7 +13029,7 @@ fn session_text(session: &SessionState) -> Result<String, JudeccaError> {
         if dynamic_version.revision == 0 || !seen_slots.insert(dynamic_version.slot.clone()) {
             return Err(JudeccaError::new(
                 "E4002",
-                "session dynamic version의 slot/revision이 유효하지 않습니다",
+                "invalid slot/revision in session dynamic version",
                 None,
             ));
         }
@@ -13037,7 +13037,7 @@ fn session_text(session: &SessionState) -> Result<String, JudeccaError> {
         if version_program.digest != session.program_digest {
             return Err(JudeccaError::new(
                 "E4002",
-                "session dynamic version의 program digest가 다릅니다",
+                "session dynamic version program digest mismatch",
                 None,
             ));
         }
@@ -13097,10 +13097,10 @@ fn save_session_internal(
     if let Some(expected_revision) = expected_revision {
         let current = load_session(path)?;
         let next_revision = expected_revision.checked_add(1).ok_or_else(|| {
-            JudeccaError::new("E4001", "session revision이 overflow되었습니다", None)
+            JudeccaError::new("E4001", "session revision overflow", None)
         })?;
         let next_run_id = current.run_id.checked_add(1).ok_or_else(|| {
-            JudeccaError::new("E4001", "session run ID가 overflow되었습니다", None)
+            JudeccaError::new("E4001", "session run ID overflow", None)
         })?;
         if current.revision != expected_revision
             || session.revision != next_revision
@@ -13164,12 +13164,12 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
     if bytes.len() > 64 << 20 {
         return Err(JudeccaError::new(
             "E6001",
-            "session 파일이 너무 큽니다",
+            "session file is too large",
             None,
         ));
     }
     let text = String::from_utf8(bytes)
-        .map_err(|_| JudeccaError::new("E5001", "session이 UTF-8이 아닙니다", None))?;
+        .map_err(|_| JudeccaError::new("E5001", "session is not valid UTF-8", None))?;
     let lines = text.lines().collect::<Vec<_>>();
     let version = lines
         .first()
@@ -13178,7 +13178,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
     if lines.len() < 9 || !matches!(version, Some(1 | 2 | 3 | 4)) {
         return Err(JudeccaError::new(
             "E5001",
-            "JSTATE magic/version이 아닙니다",
+            "invalid JSTATE magic/version",
             None,
         ));
     }
@@ -13187,7 +13187,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
     for line in &lines[1..] {
         let (key, value) = line
             .split_once('=')
-            .ok_or_else(|| JudeccaError::new("E5001", "session 필드가 손상되었습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E5001", "corrupted session field", None))?;
         if key == "dynamic_version" {
             dynamic_version_fields.push(value.to_owned());
         } else {
@@ -13199,22 +13199,22 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
         .map(|line| format!("{}\n", line))
         .collect::<String>();
     let expected = u64::from_str_radix(fields.get("checksum").copied().unwrap_or(""), 16)
-        .map_err(|_| JudeccaError::new("E5001", "session checksum이 손상되었습니다", None))?;
+        .map_err(|_| JudeccaError::new("E5001", "corrupted session checksum", None))?;
     if fnv1a(checksum_text.as_bytes()) != expected {
         return Err(JudeccaError::new(
             "E5001",
-            "session checksum이 맞지 않습니다",
+            "session checksum mismatch",
             None,
         ));
     }
     let program_digest =
         u64::from_str_radix(fields.get("program_digest").copied().unwrap_or(""), 16).map_err(
-            |_| JudeccaError::new("E5001", "session program digest가 손상되었습니다", None),
+            |_| JudeccaError::new("E5001", "corrupted session program digest", None),
         )?;
     if !dynamic_version_fields.is_empty() && version != Some(4) {
         return Err(JudeccaError::new(
             "E5001",
-            "JSTATE 1/2/3에는 dynamic version이 들어갈 수 없습니다",
+            "JSTATE 1/2/3 cannot contain dynamic versions",
             None,
         ));
     }
@@ -13222,7 +13222,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
         let encoded = fields
             .get("memory")
             .copied()
-            .ok_or_else(|| JudeccaError::new("E5001", "session memory가 없습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E5001", "missing session memory", None))?;
         deserialize_snapshot(&hex_decode(encoded)?)?
     } else {
         RegionSnapshot::empty(RegionId(0))
@@ -13230,7 +13230,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
     if memory.region != RegionId(0) {
         return Err(JudeccaError::new(
             "E5001",
-            "현재 session은 bytes region 0만 복원할 수 있습니다",
+            "session currently only supports restoring bytes region 0",
             None,
         ));
     }
@@ -13238,14 +13238,14 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
         let encoded_function = fields
             .get("last_function")
             .copied()
-            .ok_or_else(|| JudeccaError::new("E5001", "session last_function이 없습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E5001", "missing session last_function", None))?;
         let encoded_type = fields.get("last_value_type").copied().ok_or_else(|| {
-            JudeccaError::new("E5001", "session last_value_type이 없습니다", None)
+            JudeccaError::new("E5001", "missing session last_value_type", None)
         })?;
         let encoded_value = fields
             .get("last_value")
             .copied()
-            .ok_or_else(|| JudeccaError::new("E5001", "session last_value가 없습니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E5001", "missing session last_value", None))?;
         if encoded_function.is_empty() && encoded_type.is_empty() && encoded_value.is_empty() {
             None
         } else {
@@ -13253,16 +13253,16 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
             if function.is_empty() {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "session last_function이 비어 있습니다",
+                    "session last_function is empty",
                     None,
                 ));
             }
             let type_tag = encoded_type.parse::<u8>().map_err(|_| {
-                JudeccaError::new("E5001", "session last_value_type이 손상되었습니다", None)
+                JudeccaError::new("E5001", "corrupted session last_value_type", None)
             })?;
             let value_type = ValueType::from_tag(type_tag)?;
             let value = encoded_value.parse::<u64>().map_err(|_| {
-                JudeccaError::new("E5001", "session last_value가 손상되었습니다", None)
+                JudeccaError::new("E5001", "corrupted session last_value", None)
             })?;
             let valid = match value_type {
                 ValueType::Word => value <= u64::from(Word::MAX),
@@ -13275,7 +13275,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
             if !valid {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "session scalar 값이 타입 범위를 벗어났습니다",
+                    "session scalar value out of type range",
                     None,
                 ));
             }
@@ -13293,7 +13293,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
     if dynamic_version_fields.len() > MAX_DYNAMIC_NODES {
         return Err(JudeccaError::new(
             "E6001",
-            "session dynamic version 수가 너무 많습니다",
+            "too many session dynamic versions",
             None,
         ));
     }
@@ -13302,7 +13302,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
         if pieces.len() != 3 {
             return Err(JudeccaError::new(
                 "E5001",
-                "session dynamic version 형식이 손상되었습니다",
+                "corrupted session dynamic version format",
                 None,
             ));
         }
@@ -13310,7 +13310,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
         let revision = pieces[1].parse::<u64>().map_err(|_| {
             JudeccaError::new(
                 "E5001",
-                "session dynamic version revision이 손상되었습니다",
+                "corrupted session dynamic version revision",
                 None,
             )
         })?;
@@ -13318,7 +13318,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
         if slot.is_empty() || revision == 0 || !seen_slots.insert(slot.clone()) {
             return Err(JudeccaError::new(
                 "E5001",
-                "session dynamic version의 slot/revision이 손상되었습니다",
+                "corrupted slot/revision in session dynamic version",
                 None,
             ));
         }
@@ -13326,7 +13326,7 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
         if version_program.digest != program_digest {
             return Err(JudeccaError::new(
                 "E5001",
-                "session dynamic version의 program digest가 다릅니다",
+                "session dynamic version program digest mismatch",
                 None,
             ));
         }
@@ -13342,23 +13342,23 @@ pub fn load_session(path: &Path) -> Result<SessionState, JudeccaError> {
         revision: fields
             .get("revision")
             .and_then(|v| v.parse().ok())
-            .ok_or_else(|| JudeccaError::new("E5001", "session revision이 손상되었습니다", None))?,
+            .ok_or_else(|| JudeccaError::new("E5001", "corrupted session revision", None))?,
         run_id: fields
             .get("run_id")
             .and_then(|v| v.parse().ok())
-            .ok_or_else(|| JudeccaError::new("E5001", "session run_id가 손상되었습니다", None))?,
+            .ok_or_else(|| JudeccaError::new("E5001", "corrupted session run_id", None))?,
         word_width: fields
             .get("word_width")
             .and_then(|v| v.parse().ok())
-            .ok_or_else(|| JudeccaError::new("E5001", "session word 폭이 손상되었습니다", None))?,
+            .ok_or_else(|| JudeccaError::new("E5001", "corrupted session word width", None))?,
         state: fields
             .get("state")
             .and_then(|v| v.parse().ok())
-            .ok_or_else(|| JudeccaError::new("E5001", "session state가 손상되었습니다", None))?,
+            .ok_or_else(|| JudeccaError::new("E5001", "corrupted session state", None))?,
         epoch: fields
             .get("epoch")
             .and_then(|v| v.parse().ok())
-            .ok_or_else(|| JudeccaError::new("E5001", "session epoch가 손상되었습니다", None))?,
+            .ok_or_else(|| JudeccaError::new("E5001", "corrupted session epoch", None))?,
         output: hex_decode(fields.get("output").copied().unwrap_or(""))?,
         last_value,
         memory,
@@ -13580,11 +13580,11 @@ impl OracleBytes {
         let new_total = self
             .active_elements
             .checked_add(length)
-            .ok_or_else(|| JudeccaError::new("E6001", "oracle bytes 회계 overflow", None))?;
+            .ok_or_else(|| JudeccaError::new("E6001", "oracle bytes accounting overflow", None))?;
         if new_total > MAX_LOGICAL_HEAP {
             return Err(JudeccaError::new(
                 "E6001",
-                "oracle logical heap 한도를 초과했습니다",
+                "oracle logical heap limit exceeded",
                 None,
             ));
         }
@@ -13600,7 +13600,7 @@ impl OracleBytes {
             {
                 return Err(JudeccaError::new(
                     "E6001",
-                    "oracle region 객체 수 한도를 초과했습니다",
+                    "oracle region object count limit exceeded",
                     None,
                 ));
             }
@@ -13628,7 +13628,7 @@ impl OracleBytes {
         if handle.region != RegionId(0) {
             return Err(JudeccaError::new(
                 "E3101",
-                "oracle 다른 region handle",
+                "oracle handle belongs to a different region",
                 None,
             ));
         }
@@ -13721,18 +13721,18 @@ fn oracle_utf8_scalar_count(bytes: &[u8]) -> Result<usize, JudeccaError> {
             _ => {
                 return Err(JudeccaError::new(
                     "E3001",
-                    "유효하지 않은 UTF-8 바이트열입니다",
+                    "invalid UTF-8 byte sequence",
                     None,
                 ))
             }
         };
         let end = index
             .checked_add(width)
-            .ok_or_else(|| JudeccaError::new("E3001", "UTF-8 길이 계산이 overflow입니다", None))?;
+            .ok_or_else(|| JudeccaError::new("E3001", "UTF-8 length calculation overflow", None))?;
         if end > bytes.len() {
             return Err(JudeccaError::new(
                 "E3001",
-                "유효하지 않은 UTF-8 바이트열입니다",
+                "invalid UTF-8 byte sequence",
                 None,
             ));
         }
@@ -13746,7 +13746,7 @@ fn oracle_utf8_scalar_count(bytes: &[u8]) -> Result<usize, JudeccaError> {
             {
                 return Err(JudeccaError::new(
                     "E3001",
-                    "유효하지 않은 UTF-8 바이트열입니다",
+                    "invalid UTF-8 byte sequence",
                     None,
                 ));
             }
@@ -13754,14 +13754,14 @@ fn oracle_utf8_scalar_count(bytes: &[u8]) -> Result<usize, JudeccaError> {
                 if !(0x80..=0xbf).contains(byte) {
                     return Err(JudeccaError::new(
                         "E3001",
-                        "유효하지 않은 UTF-8 바이트열입니다",
+                        "invalid UTF-8 byte sequence",
                         None,
                     ));
                 }
             }
         }
         count = count.checked_add(1).ok_or_else(|| {
-            JudeccaError::new("E3001", "UTF-8 scalar 수 계산이 overflow입니다", None)
+            JudeccaError::new("E3001", "UTF-8 scalar count calculation overflow", None)
         })?;
         index = end;
     }
@@ -14309,7 +14309,7 @@ fn oracle_execute(
                             JudeccaError::new("E5001", "oracle frame stack is empty", None)
                         })?;
                 if call_depth > MAX_CALL_DEPTH {
-                    return Err(JudeccaError::new("E6001", "호출 깊이를 초과했습니다", None));
+                    return Err(JudeccaError::new("E6001", "call depth exceeded", None));
                 }
                 let mut locals = HashMap::new();
                 for (param, value) in call.function.params.iter().zip(call.args) {
@@ -16657,18 +16657,18 @@ mod tests {
         std::fs::write(root.join("b.jud"), "%u8; import a;").unwrap();
         let cycle = compile_path(&root.join("a.jud")).unwrap_err();
         assert_eq!(cycle.code, "E1001");
-        assert!(cycle.message.contains("순환"));
+        assert!(cycle.message.contains("cyclic"));
 
         std::fs::write(root.join("duplicate.jud"), "%u8; import a; import a;").unwrap();
         let duplicate = compile_path(&root.join("duplicate.jud")).unwrap_err();
         assert_eq!(duplicate.code, "E1001");
-        assert!(duplicate.message.contains("중복"));
+        assert!(duplicate.message.contains("duplicate"));
 
         std::fs::write(root.join("body.jud"), "%u8; 1 !;").unwrap();
         std::fs::write(root.join("imports_body.jud"), "%u8; import body;").unwrap();
         let body = compile_path(&root.join("imports_body.jud")).unwrap_err();
         assert_eq!(body.code, "E1001");
-        assert!(body.message.contains("최상위 실행부"));
+        assert!(body.message.contains("top-level body"));
 
         let direct = compile_source("%u8; import a;").unwrap_err();
         assert_eq!(direct.code, "E1001");

@@ -338,7 +338,7 @@ fn compile_body(
                     "|" => FirOp::BitOr,
                     "^" => FirOp::BitXor,
                     other => {
-                        return Err(JudeccaError::new("E1001", format!("FIR 미지원 연산: {other}"), None))
+                        return Err(JudeccaError::new("E1001", format!("unsupported FIR operation: {other}"), None))
                     }
                 };
                 isa.emit_op(out, fop as usize, rs);
@@ -355,7 +355,7 @@ fn compile_body(
                     "|" => FirOp::BitOr,
                     "^" => FirOp::BitXor,
                     other => {
-                        return Err(JudeccaError::new("E1001", format!("FIR 미지원 고정폭 연산: {other}"), None))
+                        return Err(JudeccaError::new("E1001", format!("unsupported FIR fixed-width operation: {other}"), None))
                     }
                 };
                 isa.emit_op(out, fop as usize, rs);
@@ -370,7 +370,7 @@ fn compile_body(
                     ">" => 4,
                     ">=" => 5,
                     other => {
-                        return Err(JudeccaError::new("E1001", format!("FIR 미지원 비교: {other}"), None))
+                        return Err(JudeccaError::new("E1001", format!("unsupported FIR comparison: {other}"), None))
                     }
                 };
                 isa.emit_op(out, FirOp::Cmp as usize, rs);
@@ -382,10 +382,10 @@ fn compile_body(
             Instr::Output => isa.emit_op(out, FirOp::Output as usize, rs),
             Instr::Call(idx) => {
                 let callee = program.functions.get(*idx as usize).ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("함수 인덱스 없음: {idx}"), None)
+                    JudeccaError::new("E2002", format!("function index not found: {idx}"), None)
                 })?;
                 let fid = *fn_map.get(&callee.name).ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("FIR 함수 매핑 없음: {}", callee.name), None)
+                    JudeccaError::new("E2002", format!("missing FIR function mapping: {}", callee.name), None)
                 })?;
                 isa.emit_op(out, FirOp::Call as usize, rs);
                 isa.emit_u16(out, fid, rs);
@@ -485,7 +485,7 @@ fn compile_body(
                 }
             }
             other => {
-                return Err(JudeccaError::new("E1001", format!("FIR 미지원 명령: {:?}", std::mem::discriminant(other)), None))
+                return Err(JudeccaError::new("E1001", format!("unsupported FIR instruction: {:?}", std::mem::discriminant(other)), None))
             }
         }
     }
@@ -596,7 +596,7 @@ pub fn generate_fir_key_file(path: &Path) -> Result<(), JudeccaError> {
         }
     }
     fs::write(path, &raw)
-        .map_err(|e| JudeccaError::new("E4002", format!("FIR 키 파일 저장 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E4002", format!("failed to save FIR key file: {e}"), None))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -607,9 +607,9 @@ pub fn generate_fir_key_file(path: &Path) -> Result<(), JudeccaError> {
 
 pub fn load_fir_key_file(path: &Path) -> Result<([u64; 2], [u64; 2], [u64; 2]), JudeccaError> {
     let raw = fs::read(path)
-        .map_err(|e| JudeccaError::new("E4002", format!("FIR 키 파일 읽기 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E4002", format!("failed to read FIR key file: {e}"), None))?;
     if raw.len() != 48 {
-        return Err(JudeccaError::new("E4003", "FIR 키 파일은 정확히 48바이트여야 합니다", None));
+        return Err(JudeccaError::new("E4003", "FIR key file must be exactly 48 bytes", None));
     }
     let rd = |o: usize| u64::from_le_bytes(raw[o..o + 8].try_into().unwrap());
     Ok(([rd(0), rd(8)], [rd(16), rd(24)], [rd(32), rd(40)]))
@@ -688,7 +688,7 @@ pub fn build_fir_shield_executable_with_stdlib(
         fn_map.insert(f.name.clone(), phys_ids[i]);
     }
     let entry_id = *fn_map.get(entry_name).ok_or_else(|| {
-        JudeccaError::new("E2002", format!("진입 함수를 찾을 수 없습니다: {entry_name}"), None)
+        JudeccaError::new("E2002", format!("entry function not found: {entry_name}"), None)
     })?;
 
     let lease_keys = match fir_key_path {
@@ -972,10 +972,10 @@ static int fir_apply_lease(uint64_t mk[2]) {{
     let tmp_dir = std::env::temp_dir().join(format!("judecca_fir2_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir)
-        .map_err(|e| JudeccaError::new("E4002", format!("임시 폴더 생성 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E4002", format!("failed to create temporary directory: {e}"), None))?;
     let c_path = tmp_dir.join("fir2.c");
     fs::write(&c_path, &c)
-        .map_err(|e| JudeccaError::new("E4002", format!("C 소스 작성 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E4002", format!("failed to write C source: {e}"), None))?;
 
     let stdlib_c_path = tmp_dir.join("fir_stdlib.c");
     if with_stdlib {
@@ -1004,12 +1004,12 @@ static int fir_apply_lease(uint64_t mk[2]) {{
     let st = Command::new(cc_bin)
         .args(&cc_args)
         .output()
-        .map_err(|e| JudeccaError::new("E9001", format!("{cc_bin} 실행 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E9001", format!("failed to execute {cc_bin}: {e}"), None))?;
     if !st.status.success() {
         let _ = fs::remove_dir_all(&tmp_dir);
         return Err(JudeccaError::new(
             "E9001",
-            format!("FIR2 링크 실패: {}", String::from_utf8_lossy(&st.stderr)),
+            format!("FIR2 link failed: {}", String::from_utf8_lossy(&st.stderr)),
             None,
         ));
     }
@@ -1019,7 +1019,7 @@ static int fir_apply_lease(uint64_t mk[2]) {{
         }
     }
     fs::copy(&out_tmp, out_path)
-        .map_err(|e| JudeccaError::new("E4002", format!("출력 파일 복사 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E4002", format!("failed to copy output file: {e}"), None))?;
     let _ = fs::remove_dir_all(&tmp_dir);
     Ok(())
 }

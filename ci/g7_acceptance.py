@@ -45,8 +45,8 @@ COMPILER_SELF_FILES = [
 MISREPRESENTATION_PATTERNS = [
     re.compile(r"hash\s+identity\s+proves\s+(total\s+)?correctness", re.IGNORECASE),
     re.compile(r"hash\s+identity\s+proves\s+absence\s+of\s+malware", re.IGNORECASE),
-    re.compile(r"해시\s*일치(는|가)\s*(전체\s*)?정당성(을|의)\s*증명(한다|이다)"),
-    re.compile(r"해시\s*일치(는|가)\s*악성코드\s*부재(를|의)\s*증명(한다|이다)"),
+    re.compile(r"hash\s+match\s+proves\s+(total\s+)?correctness", re.IGNORECASE),
+    re.compile(r"hash\s+match\s+proves\s+absence\s+of\s+(backdoors|malware)", re.IGNORECASE),
 ]
 
 
@@ -194,7 +194,7 @@ def check_g7_05_independence() -> dict[str, Any]:
             continue
         text = doc.read_text(errors="ignore")
         if doc == ACCEPTANCE_DOC and (
-            "악성코드 부재" in text and "증명이 아니다" in text
+            "absence of backdoors/malware" in text and "not a proof" in text
         ):
             disclaimer_present = True
         for pat in MISREPRESENTATION_PATTERNS:
@@ -248,7 +248,7 @@ def evaluate_g7_01() -> dict[str, Any]:
         doc_has_inventory = (
             "runtime/selfhost_driver.c" in doc_text
             and "src/selfc.rs" in doc_text
-            and "잔존 Rust/C 목록" in doc_text
+            and "Remaining Rust/C Inventory" in doc_text
         )
 
     # Check if module splitter still duplicated in C/Rust

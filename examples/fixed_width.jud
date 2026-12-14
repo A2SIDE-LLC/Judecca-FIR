@@ -1,5 +1,5 @@
 %u8;
-// 고정 폭 정수는 bytes와 명시적으로 little-endian 변환한다.
+// Fixed-width integers convert explicitly to/from bytes in little-endian order.
 [raw16::2 :bytes_new];
 raw16 0 0x34 :bytes_set;
 raw16 1 0x12 :bytes_set;

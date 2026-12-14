@@ -131,7 +131,7 @@ fn validate_native_scalar_argument(ty: ValueType, value: u64) -> Result<(), Jude
         return Err(JudeccaError::new(
             "E2002",
             format!(
-                "native {} 인수 범위를 벗어났습니다: value={} max={}",
+                "native {} argument out of range: value={} max={}",
                 ty.name(),
                 value,
                 native_scalar_limit(ty)
@@ -153,7 +153,7 @@ fn native_value_from_scalar(ty: ValueType, value: u64) -> Result<Value, JudeccaE
         _ => {
             return Err(JudeccaError::new(
                 "E9001",
-                "native scalar 값에 지원하지 않는 타입입니다",
+                "unsupported type for native scalar value",
                 None,
             ))
         }
@@ -170,7 +170,7 @@ fn native_scalar_from_value(ty: ValueType, value: &Value) -> Result<u64, Judecca
         _ => {
             return Err(JudeccaError::new(
                 "E2002",
-                "함수 반환 타입과 native scalar 값이 일치하지 않습니다",
+                "function return type does not match native scalar value",
                 None,
             ))
         }
@@ -186,7 +186,7 @@ fn validate_native_scalar_signature(function: &FunctionCode) -> Result<(), Judec
     {
         return Err(JudeccaError::new(
             "E9001",
-            "native scalar 함수는 word/bool/u16/u32/u64 인수와 단일 같은 scalar 반환만 지원합니다",
+            "native scalar functions only support word/bool/u16/u32/u64 arguments and a single scalar return",
             None,
         ));
     }
@@ -932,7 +932,7 @@ fn execute_word_function_vm_profile(
     if initial_memory.region != RegionId(0) {
         return Err(JudeccaError::new(
             "E5001",
-            "VM function memory region이 올바르지 않습니다",
+            "invalid VM function memory region",
             None,
         ));
     }
@@ -941,7 +941,7 @@ fn execute_word_function_vm_profile(
         .iter()
         .find(|function| function.name == name)
         .ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+            JudeccaError::new("E2002", format!("function not found: {name}"), None)
         })?;
     let is_scalar =
         |ty: &crate::ValueType| matches!(ty, crate::ValueType::Word | crate::ValueType::Bool);
@@ -951,7 +951,7 @@ fn execute_word_function_vm_profile(
     {
         return Err(JudeccaError::new(
             "E9001",
-            "VM reference function API는 word/bool scalar 함수만 지원합니다",
+            "VM reference function API only supports word/bool scalar functions",
             None,
         ));
     }
@@ -959,7 +959,7 @@ fn execute_word_function_vm_profile(
         return Err(JudeccaError::new(
             "E2002",
             format!(
-                "VM 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                "VM function argument count mismatch: expected={} actual={}",
                 function.params.len(),
                 arguments.len()
             ),
@@ -988,7 +988,7 @@ fn execute_word_function_vm_profile(
             crate::ValueType::Bool => {
                 return Err(JudeccaError::new(
                     "E2002",
-                    "VM bool 인수는 0 또는 1이어야 합니다",
+                    "VM bool argument must be 0 or 1",
                     None,
                 ))
             }
@@ -1003,7 +1003,7 @@ fn execute_word_function_vm_profile(
         _ => {
             return Err(JudeccaError::new(
                 "E2002",
-                "VM 함수가 scalar 값 하나를 반환하지 않았습니다",
+                "VM function did not return a single scalar value",
                 None,
             ))
         }
@@ -1077,7 +1077,7 @@ fn execute_scalar_function_vm_profile(
     if initial_memory.region != RegionId(0) {
         return Err(JudeccaError::new(
             "E5001",
-            "VM scalar function memory region이 올바르지 않습니다",
+            "invalid VM scalar function memory region",
             None,
         ));
     }
@@ -1086,14 +1086,14 @@ fn execute_scalar_function_vm_profile(
         .iter()
         .find(|function| function.name == name)
         .ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+            JudeccaError::new("E2002", format!("function not found: {name}"), None)
         })?;
     validate_native_scalar_signature(function)?;
     if arguments.len() != function.params.len() {
         return Err(JudeccaError::new(
             "E2002",
             format!(
-                "VM scalar 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                "VM scalar function argument count mismatch: expected={} actual={}",
                 function.params.len(),
                 arguments.len()
             ),
@@ -1127,7 +1127,7 @@ fn execute_scalar_function_vm_profile(
         _ => {
             return Err(JudeccaError::new(
                 "E2002",
-                "VM scalar 함수가 값 하나를 반환하지 않았습니다",
+                "VM scalar function did not return a single value",
                 None,
             ))
         }
@@ -1328,7 +1328,7 @@ pub fn execute_word_function_with_poll(
         .iter()
         .position(|function| function.name == name)
         .ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+            JudeccaError::new("E2002", format!("function not found: {name}"), None)
         })?;
     execute_word_function_index_with_poll(
         program,
@@ -1356,7 +1356,7 @@ pub fn execute_word_function_with_fuel(
         .iter()
         .position(|function| function.name == name)
         .ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+            JudeccaError::new("E2002", format!("function not found: {name}"), None)
         })?;
     execute_word_function_index_with_fuel(
         program,
@@ -1382,7 +1382,7 @@ pub fn execute_word_function(
         .iter()
         .position(|function| function.name == name)
         .ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+            JudeccaError::new("E2002", format!("function not found: {name}"), None)
         })?;
     execute_word_function_index(program, index, arguments, state, epoch, initial_memory)
 }
@@ -1395,7 +1395,7 @@ fn native_scalar_function_index(
         .functions
         .iter()
         .position(|function| function.name == name)
-        .ok_or_else(|| JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None))
+        .ok_or_else(|| JudeccaError::new("E2002", format!("function not found: {name}"), None))
 }
 
 /// Execute a word/bool/u16/u32/u64 function with an explicit optimizer profile.
@@ -1696,7 +1696,7 @@ pub fn execute_scalar_function(
         let _ = (program, index, arguments, state, epoch, initial_memory);
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -1739,7 +1739,7 @@ pub fn execute_scalar_function_with_fuel(
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -1783,7 +1783,7 @@ pub fn execute_scalar_function_with_poll(
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -1802,18 +1802,18 @@ pub fn execute_word_function_index(
     if initial_memory.region != RegionId(0) {
         return Err(JudeccaError::new(
             "E5001",
-            "native memory region이 올바르지 않습니다",
+            "invalid native memory region",
             None,
         ));
     }
     let function = program.functions.get(index).ok_or_else(|| {
-        JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+        JudeccaError::new("E2002", format!("function index not found: {index}"), None)
     })?;
     if arguments.len() != function.params.len() {
         return Err(JudeccaError::new(
             "E2002",
             format!(
-                "native 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                "native function argument count mismatch: expected={} actual={}",
                 function.params.len(),
                 arguments.len()
             ),
@@ -1839,7 +1839,7 @@ pub fn execute_word_function_index(
         let _ = (program, index, arguments, state, epoch, initial_memory);
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -1859,18 +1859,18 @@ pub fn execute_word_function_index_with_poll(
     if initial_memory.region != RegionId(0) {
         return Err(JudeccaError::new(
             "E5001",
-            "native memory region이 올바르지 않습니다",
+            "invalid native memory region",
             None,
         ));
     }
     let function = program.functions.get(index).ok_or_else(|| {
-        JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+        JudeccaError::new("E2002", format!("function index not found: {index}"), None)
     })?;
     if arguments.len() != function.params.len() {
         return Err(JudeccaError::new(
             "E2002",
             format!(
-                "native 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                "native function argument count mismatch: expected={} actual={}",
                 function.params.len(),
                 arguments.len()
             ),
@@ -1905,7 +1905,7 @@ pub fn execute_word_function_index_with_poll(
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -1947,18 +1947,18 @@ fn execute_word_function_index_with_fuel_mode(
     if initial_memory.region != RegionId(0) {
         return Err(JudeccaError::new(
             "E5001",
-            "native memory region이 올바르지 않습니다",
+            "invalid native memory region",
             None,
         ));
     }
     let function = program.functions.get(index).ok_or_else(|| {
-        JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+        JudeccaError::new("E2002", format!("function index not found: {index}"), None)
     })?;
     if arguments.len() != function.params.len() {
         return Err(JudeccaError::new(
             "E2002",
             format!(
-                "native 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                "native function argument count mismatch: expected={} actual={}",
                 function.params.len(),
                 arguments.len()
             ),
@@ -1995,7 +1995,7 @@ fn execute_word_function_index_with_fuel_mode(
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2054,7 +2054,7 @@ impl NativeCodeCache {
         let _ = (artifact, name, arguments, state, epoch, initial_memory);
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2080,7 +2080,7 @@ impl NativeCodeCache {
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2106,7 +2106,7 @@ impl NativeCodeCache {
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2123,7 +2123,7 @@ impl NativeCodeCache {
         let _ = (artifact, name, arguments, state, epoch, initial_memory);
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2149,7 +2149,7 @@ impl NativeCodeCache {
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2175,7 +2175,7 @@ impl NativeCodeCache {
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2201,7 +2201,7 @@ impl NativeCodeCache {
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2217,7 +2217,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2234,7 +2234,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2251,7 +2251,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2296,7 +2296,7 @@ impl NativeCodeCache {
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2333,7 +2333,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2350,7 +2350,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2367,7 +2367,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2412,7 +2412,7 @@ impl NativeCodeCache {
         );
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2428,7 +2428,7 @@ impl NativeCodeCache {
     ) -> Result<PreparedWordEntry, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2440,7 +2440,7 @@ impl NativeCodeCache {
     ) -> Result<PreparedWordEntry, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2452,7 +2452,7 @@ impl NativeCodeCache {
     ) -> Result<PreparedWordEntry, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2464,7 +2464,7 @@ impl NativeCodeCache {
     ) -> Result<PreparedWordEntry, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2476,7 +2476,7 @@ impl NativeCodeCache {
     ) -> Result<PreparedWordEntry, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2488,7 +2488,7 @@ impl NativeCodeCache {
     ) -> Result<PreparedWordEntry, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2505,7 +2505,7 @@ impl NativeCodeCache {
     ) -> Result<NativeWarmCallResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2529,7 +2529,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2546,7 +2546,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2562,7 +2562,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2579,7 +2579,7 @@ impl NativeCodeCache {
     ) -> Result<NativeFunctionResult, JudeccaError> {
         Err(JudeccaError::new(
             "E9001",
-            "현재 native in-process 실행은 Linux x86-64에서만 지원합니다",
+            "in-process native execution is currently only supported on Linux x86-64",
             None,
         ))
     }
@@ -2680,7 +2680,7 @@ mod platform {
             if bytes.is_empty() {
                 return Err(JudeccaError::new(
                     "E9001",
-                    "native code가 비어 있습니다",
+                    "native code is empty",
                     None,
                 ));
             }
@@ -2688,19 +2688,19 @@ mod platform {
             if page_size <= 0 {
                 return Err(JudeccaError::new(
                     "E9001",
-                    "호스트 page size를 확인할 수 없습니다",
+                    "failed to query host page size",
                     None,
                 ));
             }
             let page_size = usize::try_from(page_size)
-                .map_err(|_| JudeccaError::new("E9001", "호스트 page size가 너무 큽니다", None))?;
+                .map_err(|_| JudeccaError::new("E9001", "host page size is too large", None))?;
             let mapped_len = bytes
                 .len()
                 .checked_add(page_size - 1)
                 .and_then(|length| length.checked_div(page_size))
                 .and_then(|pages| pages.checked_mul(page_size))
                 .ok_or_else(|| {
-                    JudeccaError::new("E9001", "native code mapping 크기 overflow", None)
+                    JudeccaError::new("E9001", "native code mapping size overflow", None)
                 })?;
             let address = unsafe {
                 mmap(
@@ -2715,7 +2715,7 @@ mod platform {
             if address == MAP_FAILED {
                 return Err(JudeccaError::new(
                     "E9001",
-                    "native code RW mapping에 실패했습니다",
+                    "failed to map native code as RW",
                     None,
                 ));
             }
@@ -2728,7 +2728,7 @@ mod platform {
                 }
                 return Err(JudeccaError::new(
                     "E9001",
-                    "native code를 RX로 전환하지 못했습니다",
+                    "failed to switch native code mapping to RX",
                     None,
                 ));
             }
@@ -2797,19 +2797,19 @@ mod platform {
             let (mut optimized_program, _) =
                 optimize_program_with_profile(&compilation_program, profile)?;
             let function = optimized_program.functions.get(index).ok_or_else(|| {
-                JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+                JudeccaError::new("E2002", format!("function index not found: {index}"), None)
             })?;
             if function.dynamic && !allow_dynamic {
                 return Err(JudeccaError::new(
                     "E9001",
-                    "현재 native engine은 dynamic 함수를 명시적 dynamic 경로 없이 실행하지 않습니다",
+                    "native engine does not execute dynamic functions without an explicit dynamic path",
                     None,
                 ));
             }
             if function.dynamic && function.effects.contains(crate::Effects::IO) {
                 return Err(JudeccaError::new(
                     "E7001",
-                    "native dynamic candidate는 native에서 지원하는 IO-free 실행이어야 합니다",
+                    "native dynamic candidate must be a native-supported IO-free execution",
                     None,
                 ));
             }
@@ -2870,7 +2870,7 @@ mod platform {
             if !self.all_word_scalar_params || !self.is_word_return {
                 return Err(JudeccaError::new(
                     "E9001",
-                    "word native API는 word/bool scalar 함수만 지원합니다",
+                    "word native API only supports word/bool scalar functions",
                     None,
                 ));
             }
@@ -2878,7 +2878,7 @@ mod platform {
                 return Err(JudeccaError::new(
                     "E2002",
                     format!(
-                        "native 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                        "native function argument count mismatch: expected={} actual={}",
                         self.parameter_count,
                         arguments.len()
                     ),
@@ -2890,7 +2890,7 @@ mod platform {
                     if *ty == ValueType::Bool && argument > 1 {
                         return Err(JudeccaError::new(
                             "E2002",
-                            "native bool 인수는 0 또는 1이어야 합니다",
+                            "native bool argument must be 0 or 1",
                             None,
                         ));
                     }
@@ -3006,7 +3006,7 @@ mod platform {
                 return Err(JudeccaError::new(
                     "E2002",
                     format!(
-                        "native scalar 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                        "native scalar function argument count mismatch: expected={} actual={}",
                         self.parameter_count,
                         arguments.len()
                     ),
@@ -3297,19 +3297,19 @@ mod platform {
             let program = artifact.program();
             let function = program.functions.get(index).ok_or_else(|| {
                 let code = if dynamic { "E7001" } else { "E2002" };
-                JudeccaError::new(code, format!("함수 인덱스가 없습니다: {index}"), None)
+                JudeccaError::new(code, format!("function index not found: {index}"), None)
             })?;
             if dynamic && !function.dynamic {
                 return Err(JudeccaError::new(
                     "E7001",
-                    "dynamic native 경로에는 [dynamic] 함수가 필요합니다",
+                    "dynamic native path requires a [dynamic] function",
                     None,
                 ));
             }
             if !dynamic && function.dynamic {
                 return Err(JudeccaError::new(
                     "E9001",
-                    "현재 native engine은 dynamic 함수를 명시적 dynamic 경로 없이 실행하지 않습니다",
+                    "native engine does not execute dynamic functions without an explicit dynamic path",
                     None,
                 ));
             }
@@ -3347,7 +3347,7 @@ mod platform {
             let Some(slot) = self.insert_compiled(key, compiled) else {
                 return Err(JudeccaError::new(
                     "E6001",
-                    "native code cache 크기 한도로 prepared entry를 저장할 수 없습니다",
+                    "cannot store prepared entry: native code cache size limit exceeded",
                     None,
                 ));
             };
@@ -3369,7 +3369,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E2002", format!("function not found: {name}"), None)
                 })?;
             self.prepare_artifact_word_index_profile(artifact, index, false, false, false, true)
         }
@@ -3385,7 +3385,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E2002", format!("function not found: {name}"), None)
                 })?;
             self.prepare_artifact_word_index_profile(artifact, index, false, true, false, false)
         }
@@ -3417,7 +3417,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E7001", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E7001", format!("function not found: {name}"), None)
                 })?;
             self.prepare_artifact_word_index_profile(artifact, index, true, false, false, true)
         }
@@ -3433,7 +3433,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E7001", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E7001", format!("function not found: {name}"), None)
                 })?;
             self.prepare_artifact_word_index_profile(artifact, index, true, true, false, false)
         }
@@ -3452,21 +3452,21 @@ mod platform {
             if initial_memory.region != RegionId(0) {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "native memory region이 올바르지 않습니다",
+                    "invalid native memory region",
                     None,
                 ));
             }
             if entry.cache_generation != self.generation {
                 return Err(JudeccaError::new(
                     "E7001",
-                    "만료된 prepared native entry입니다",
+                    "expired prepared native entry",
                     None,
                 ));
             }
             let Some(compiled) = self.entries.get(entry.slot).and_then(Option::as_ref) else {
                 return Err(JudeccaError::new(
                     "E7001",
-                    "존재하지 않는 prepared native entry입니다",
+                    "prepared native entry does not exist",
                     None,
                 ));
             };
@@ -3561,7 +3561,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E2002", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_scalar_function_index_profile(
                 artifact,
@@ -3593,7 +3593,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E2002", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_scalar_function_index_profile(
                 artifact,
@@ -3625,7 +3625,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E2002", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_scalar_function_index_profile(
                 artifact,
@@ -3658,17 +3658,17 @@ mod platform {
             if initial_memory.region != RegionId(0) {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "native scalar memory region이 올바르지 않습니다",
+                    "invalid native scalar memory region",
                     None,
                 ));
             }
             let function = program.functions.get(index).ok_or_else(|| {
-                JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+                JudeccaError::new("E2002", format!("function index not found: {index}"), None)
             })?;
             if function.dynamic {
                 return Err(JudeccaError::new(
                     "E9001",
-                    "wide scalar cache 경로에는 dynamic 함수가 필요하지 않습니다",
+                    "wide scalar cache path does not accept dynamic functions",
                     None,
                 ));
             }
@@ -3676,7 +3676,7 @@ mod platform {
                 return Err(JudeccaError::new(
                     "E2002",
                     format!(
-                        "native scalar 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                        "native scalar function argument count mismatch: expected={} actual={}",
                         function.params.len(),
                         arguments.len()
                     ),
@@ -3745,7 +3745,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E7001", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E7001", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_dynamic_scalar_function_index_profile(
                 artifact,
@@ -3777,7 +3777,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E7001", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E7001", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_dynamic_scalar_function_index_profile(
                 artifact,
@@ -3809,7 +3809,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E7001", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E7001", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_dynamic_scalar_function_index_profile(
                 artifact,
@@ -3866,17 +3866,17 @@ mod platform {
             if initial_memory.region != RegionId(0) {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "native dynamic scalar memory region이 올바르지 않습니다",
+                    "invalid native dynamic scalar memory region",
                     None,
                 ));
             }
             let function = program.functions.get(index).ok_or_else(|| {
-                JudeccaError::new("E7001", format!("함수 인덱스가 없습니다: {index}"), None)
+                JudeccaError::new("E7001", format!("function index not found: {index}"), None)
             })?;
             if !function.dynamic {
                 return Err(JudeccaError::new(
                     "E7001",
-                    "dynamic scalar native 경로에는 [dynamic] 함수가 필요합니다",
+                    "dynamic scalar native path requires a [dynamic] function",
                     None,
                 ));
             }
@@ -3884,7 +3884,7 @@ mod platform {
             if function.effects.contains(Effects::IO) {
                 return Err(JudeccaError::new(
                     "E7001",
-                    "native dynamic scalar candidate는 native에서 지원하는 IO-free 실행이어야 합니다",
+                    "native dynamic scalar candidate must be a native-supported IO-free execution",
                     None,
                 ));
             }
@@ -3892,7 +3892,7 @@ mod platform {
                 return Err(JudeccaError::new(
                     "E2002",
                     format!(
-                        "native scalar 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                        "native scalar function argument count mismatch: expected={} actual={}",
                         function.params.len(),
                         arguments.len()
                     ),
@@ -4023,7 +4023,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E2002", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_word_function_index(
                 artifact,
@@ -4051,7 +4051,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E2002", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_word_function_index_with_fuel(
                 artifact,
@@ -4080,7 +4080,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E2002", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_word_function_index_with_poll(
                 artifact,
@@ -4210,18 +4210,18 @@ mod platform {
             if initial_memory.region != RegionId(0) {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "native memory region이 올바르지 않습니다",
+                    "invalid native memory region",
                     None,
                 ));
             }
             let function = program.functions.get(index).ok_or_else(|| {
-                JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+                JudeccaError::new("E2002", format!("function index not found: {index}"), None)
             })?;
             if arguments.len() != function.params.len() {
                 return Err(JudeccaError::new(
                     "E2002",
                     format!(
-                        "native 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                        "native function argument count mismatch: expected={} actual={}",
                         function.params.len(),
                         arguments.len()
                     ),
@@ -4231,7 +4231,7 @@ mod platform {
             if function.dynamic {
                 return Err(JudeccaError::new(
                     "E9001",
-                    "현재 native engine은 dynamic 함수를 명시적 dynamic 경로 없이 실행하지 않습니다",
+                    "native engine does not execute dynamic functions without an explicit dynamic path",
                     None,
                 ));
             }
@@ -4337,7 +4337,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E7001", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E7001", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_dynamic_word_function_index(
                 artifact,
@@ -4365,7 +4365,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E7001", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E7001", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_dynamic_word_function_index_with_fuel(
                 artifact,
@@ -4394,7 +4394,7 @@ mod platform {
                 .iter()
                 .position(|function| function.name == name)
                 .ok_or_else(|| {
-                    JudeccaError::new("E7001", format!("함수를 찾을 수 없습니다: {name}"), None)
+                    JudeccaError::new("E7001", format!("function not found: {name}"), None)
                 })?;
             self.execute_artifact_dynamic_word_function_index_with_poll(
                 artifact,
@@ -4495,17 +4495,17 @@ mod platform {
             if initial_memory.region != RegionId(0) {
                 return Err(JudeccaError::new(
                     "E5001",
-                    "native memory region이 올바르지 않습니다",
+                    "invalid native memory region",
                     None,
                 ));
             }
             let function = program.functions.get(index).ok_or_else(|| {
-                JudeccaError::new("E7001", format!("함수 인덱스가 없습니다: {index}"), None)
+                JudeccaError::new("E7001", format!("function index not found: {index}"), None)
             })?;
             if !function.dynamic {
                 return Err(JudeccaError::new(
                     "E7001",
-                    "dynamic native 경로에는 [dynamic] 함수가 필요합니다",
+                    "dynamic native path requires a [dynamic] function",
                     None,
                 ));
             }
@@ -4513,7 +4513,7 @@ mod platform {
                 return Err(JudeccaError::new(
                     "E2002",
                     format!(
-                        "native 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                        "native function argument count mismatch: expected={} actual={}",
                         function.params.len(),
                         arguments.len()
                     ),
@@ -4627,22 +4627,22 @@ mod platform {
         match code {
             NATIVE_ARITHMETIC_ERROR_CODE => JudeccaError::new(
                 "E3001",
-                "native 실행 중 정의된 산술·문맥 오류가 발생했습니다",
+                "defined arithmetic or context error during native execution",
                 None,
             ),
             NATIVE_MEMORY_ERROR_CODE => JudeccaError::new(
                 "E3101",
-                "native 실행 중 handle/bounds/region 수명 오류가 발생했습니다",
+                "handle, bounds, or region lifetime error during native execution",
                 None,
             ),
             NATIVE_RESOURCE_ERROR_CODE => JudeccaError::new(
                 "E6001",
-                "native 실행 중 메모리 resource 한도를 초과했습니다",
+                "memory resource limit exceeded during native execution",
                 None,
             ),
             other => JudeccaError::new(
                 "E9001",
-                format!("알 수 없는 native trap code 0x{other:016x}"),
+                format!("unknown native trap code 0x{other:016x}"),
                 None,
             ),
         }
@@ -4661,18 +4661,18 @@ mod platform {
         if initial_memory.region != RegionId(0) {
             return Err(JudeccaError::new(
                 "E5001",
-                "native memory region이 올바르지 않습니다",
+                "invalid native memory region",
                 None,
             ));
         }
         let function = program.functions.get(index).ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+            JudeccaError::new("E2002", format!("function index not found: {index}"), None)
         })?;
         if arguments.len() != function.params.len() {
             return Err(JudeccaError::new(
                 "E2002",
                 format!(
-                    "native 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                    "native function argument count mismatch: expected={} actual={}",
                     function.params.len(),
                     arguments.len()
                 ),
@@ -4697,18 +4697,18 @@ mod platform {
         if initial_memory.region != RegionId(0) {
             return Err(JudeccaError::new(
                 "E5001",
-                "native scalar memory region이 올바르지 않습니다",
+                "invalid native scalar memory region",
                 None,
             ));
         }
         let function = program.functions.get(index).ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+            JudeccaError::new("E2002", format!("function index not found: {index}"), None)
         })?;
         if arguments.len() != function.params.len() {
             return Err(JudeccaError::new(
                 "E2002",
                 format!(
-                    "native scalar 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                    "native scalar function argument count mismatch: expected={} actual={}",
                     function.params.len(),
                     arguments.len()
                 ),
@@ -4734,18 +4734,18 @@ mod platform {
         if initial_memory.region != RegionId(0) {
             return Err(JudeccaError::new(
                 "E5001",
-                "native scalar memory region이 올바르지 않습니다",
+                "invalid native scalar memory region",
                 None,
             ));
         }
         let function = program.functions.get(index).ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+            JudeccaError::new("E2002", format!("function index not found: {index}"), None)
         })?;
         if arguments.len() != function.params.len() {
             return Err(JudeccaError::new(
                 "E2002",
                 format!(
-                    "native scalar 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                    "native scalar function argument count mismatch: expected={} actual={}",
                     function.params.len(),
                     arguments.len()
                 ),
@@ -4771,18 +4771,18 @@ mod platform {
         if initial_memory.region != RegionId(0) {
             return Err(JudeccaError::new(
                 "E5001",
-                "native scalar memory region이 올바르지 않습니다",
+                "invalid native scalar memory region",
                 None,
             ));
         }
         let function = program.functions.get(index).ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+            JudeccaError::new("E2002", format!("function index not found: {index}"), None)
         })?;
         if arguments.len() != function.params.len() {
             return Err(JudeccaError::new(
                 "E2002",
                 format!(
-                    "native scalar 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                    "native scalar function argument count mismatch: expected={} actual={}",
                     function.params.len(),
                     arguments.len()
                 ),
@@ -4808,18 +4808,18 @@ mod platform {
         if initial_memory.region != RegionId(0) {
             return Err(JudeccaError::new(
                 "E5001",
-                "native memory region이 올바르지 않습니다",
+                "invalid native memory region",
                 None,
             ));
         }
         let function = program.functions.get(index).ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+            JudeccaError::new("E2002", format!("function index not found: {index}"), None)
         })?;
         if arguments.len() != function.params.len() {
             return Err(JudeccaError::new(
                 "E2002",
                 format!(
-                    "native 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                    "native function argument count mismatch: expected={} actual={}",
                     function.params.len(),
                     arguments.len()
                 ),
@@ -4846,18 +4846,18 @@ mod platform {
         if initial_memory.region != RegionId(0) {
             return Err(JudeccaError::new(
                 "E5001",
-                "native memory region이 올바르지 않습니다",
+                "invalid native memory region",
                 None,
             ));
         }
         let function = program.functions.get(index).ok_or_else(|| {
-            JudeccaError::new("E2002", format!("함수 인덱스가 없습니다: {index}"), None)
+            JudeccaError::new("E2002", format!("function index not found: {index}"), None)
         })?;
         if arguments.len() != function.params.len() {
             return Err(JudeccaError::new(
                 "E2002",
                 format!(
-                    "native 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                    "native function argument count mismatch: expected={} actual={}",
                     function.params.len(),
                     arguments.len()
                 ),
@@ -4939,9 +4939,9 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn ssa_branch_on_non_empty_stack_does_not_duplicate_values() {
-        // 회귀(BRCG3): 스택이 비지 않은 상태에서 ?{…}:{…} 를 평가하면 SSA
-        // 빌더가 saved_stack 위에 then 스택 전체를 다시 쌓아 바깥 분기에서
-        // E2001 이 나던 버그.
+        // Regression (BRCG3): evaluating ?{...}:{...} with a non-empty stack caused the SSA
+        // builder to push the entire then-stack on top of saved_stack, triggering
+        // E2001 in the outer branch.
         let source = "%u8; \
             :pick<x:word> -> word { x 0 > ?{ x x 1 > ?{ 1 }:{ 2 } + }:{ x }; }; \
             :keep<x:word> -> word { x 3 x 2 > ?{ 4 }:{ 5 } + +; }; \
@@ -4950,7 +4950,7 @@ mod tests {
         let signatures = crate::typecheck(&parsed).unwrap();
         let ssa = crate::build_ssa(&parsed, &signatures).unwrap();
         crate::verify_ssa(&ssa).unwrap();
-        // keep: 분기 앞 스택 [x, 3] + 분기 결과 1개 → phi 3개(앞 2개는 같은 값).
+        // keep: pre-branch stack [x, 3] + 1 branch result -> 3 phis (first 2 hold the same value).
         let keep = ssa.functions.iter().find(|f| f.name == "keep").unwrap();
         let phis = keep
             .instructions
@@ -6103,7 +6103,7 @@ mod tests {
         let empty = RegionSnapshot::empty(crate::memory::RegionId(0));
         let mut cache = NativeCodeCache::new(1 << 20);
 
-        // 1) 정적 함수 poll/fuel 경로 및 경계값 일치 검증
+        // 1) Verify static function poll/fuel paths and boundary value consistency
         let acc_poll = cache
             .prepare_artifact_word_function_with_poll(&artifact, "acc")
             .unwrap();
@@ -6138,7 +6138,7 @@ mod tests {
         assert_eq!(warm_fuel.value, ref_fuel.value);
         assert_eq!(warm_fuel.fuel_remaining, ref_fuel.fuel_remaining);
 
-        // 2) 출력 및 메모리 할당 후 재사용 컨텍스트 초기화 검증
+        // 2) Verify reused context reset after output and memory allocation
         let io_entry = cache
             .prepare_artifact_word_function_with_poll(&artifact, "io_mem")
             .unwrap();
@@ -6160,7 +6160,7 @@ mod tests {
         assert!(cache.last_output().is_empty());
         assert_eq!(cache.last_memory_snapshot().active_objects(), 0);
 
-        // 3) clear / clear_dynamic 시 기존 핸들 무효화 검증
+        // 3) Verify existing handle invalidation on clear / clear_dynamic
         assert_eq!(cache.clear_dynamic(), 0);
         let still_valid = cache
             .execute_prepared_word(&acc_poll, &[10], 0, 0, &empty, 0, Some(100))

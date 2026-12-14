@@ -69,21 +69,21 @@ pub fn write_elf_relocatable(function: &MachineFunction) -> Result<Vec<u8>, Jude
     {
         return Err(JudeccaError::new(
             "E9001",
-            "ELF symbol name에 NUL 문자를 사용할 수 없습니다",
+            "ELF symbol name cannot contain NUL characters",
             None,
         ));
     }
     if function.uses_runtime {
         return Err(JudeccaError::new(
             "E9001",
-            "native runtime function은 freestanding ELF object로 출력할 수 없습니다",
+            "native runtime function cannot be emitted as a freestanding ELF object",
             None,
         ));
     }
     if function.external_symbols.iter().any(String::is_empty) {
         return Err(JudeccaError::new(
             "E9001",
-            "external ELF symbol 이름이 비어 있습니다",
+            "external ELF symbol name is empty",
             None,
         ));
     }
@@ -272,7 +272,7 @@ fn make_freestanding_exit_wrapper_inner(
     {
         return Err(JudeccaError::new(
             "E9001",
-            "native runtime function은 freestanding ELF 실행에서 사용할 수 없습니다",
+            "native runtime function cannot be used in freestanding ELF execution",
             None,
         ));
     }
@@ -280,7 +280,7 @@ fn make_freestanding_exit_wrapper_inner(
     if function.uses_context != initial_state.is_some() {
         return Err(JudeccaError::new(
             "E9001",
-            "native context 함수에는 초기 state가 필요하고 pure 함수에는 state를 줄 수 없습니다",
+            "native context function requires an initial state, while a pure function cannot take state",
             None,
         ));
     }
@@ -289,7 +289,7 @@ fn make_freestanding_exit_wrapper_inner(
         return Err(JudeccaError::new(
             "E9001",
             format!(
-                "freestanding exit wrapper argument 수가 다릅니다: expected={} actual={}",
+                "freestanding exit wrapper argument count mismatch: expected={} actual={}",
                 function.params.len(),
                 arguments.len()
             ),
@@ -336,7 +336,7 @@ fn make_freestanding_exit_wrapper_inner(
             .max()
             .unwrap_or(0);
         Some(max_label.checked_add(1).ok_or_else(|| {
-            JudeccaError::new("E9001", "native wrapper label 수가 너무 많습니다", None)
+            JudeccaError::new("E9001", "too many native wrapper labels", None)
         })?)
     } else {
         None
@@ -414,7 +414,7 @@ pub fn link_object_with_system_ld(
         .arg(object_path)
         .output()
         .map_err(|error| {
-            JudeccaError::new("E9001", format!("system ld 실행 실패: {}", error), None)
+            JudeccaError::new("E9001", format!("failed to execute system ld: {}", error), None)
         })?;
     if output.status.success() {
         return Ok(());
@@ -424,7 +424,7 @@ pub fn link_object_with_system_ld(
     Err(JudeccaError::new(
         "E9001",
         format!(
-            "system ld가 object를 링크하지 못했습니다: {}{}",
+            "system ld failed to link object: {}{}",
             stdout, stderr
         ),
         None,
@@ -510,14 +510,14 @@ fn put_u64(output: &mut [u8], offset: usize, value: u64) {
 
 fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, JudeccaError> {
     if offset + 2 > bytes.len() {
-        return Err(JudeccaError::new("E4003", "ELF 파일이 잘렸습니다", None));
+        return Err(JudeccaError::new("E4003", "truncated ELF file", None));
     }
     Ok(u16::from_le_bytes([bytes[offset], bytes[offset + 1]]))
 }
 
 fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, JudeccaError> {
     if offset + 4 > bytes.len() {
-        return Err(JudeccaError::new("E4003", "ELF 파일이 잘렸습니다", None));
+        return Err(JudeccaError::new("E4003", "truncated ELF file", None));
     }
     Ok(u32::from_le_bytes([
         bytes[offset],
@@ -529,7 +529,7 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, JudeccaError> {
 
 fn read_u64_le(bytes: &[u8], offset: usize) -> Result<u64, JudeccaError> {
     if offset + 8 > bytes.len() {
-        return Err(JudeccaError::new("E4003", "ELF 파일이 잘렸습니다", None));
+        return Err(JudeccaError::new("E4003", "truncated ELF file", None));
     }
     Ok(u64::from_le_bytes([
         bytes[offset],

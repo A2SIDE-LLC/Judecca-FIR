@@ -73,7 +73,7 @@ fn write_dynamic_trace(path: &Path, record: &DynamicTraceRecord) -> Result<(), J
 fn parse_u64(value: &str, what: &str) -> Result<u64, JudeccaError> {
     value
         .parse::<u64>()
-        .map_err(|_| JudeccaError::new("E1001", format!("{} 값이 아닙니다: {}", what, value), None))
+        .map_err(|_| JudeccaError::new("E1001", format!("invalid {} value: {}", what, value), None))
 }
 
 fn prepare_session_commit(session: &mut SessionState) -> Result<u64, JudeccaError> {
@@ -81,11 +81,11 @@ fn prepare_session_commit(session: &mut SessionState) -> Result<u64, JudeccaErro
     session.revision = session
         .revision
         .checked_add(1)
-        .ok_or_else(|| JudeccaError::new("E4001", "session revision이 overflow되었습니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E4001", "session revision overflowed", None))?;
     session.run_id = session
         .run_id
         .checked_add(1)
-        .ok_or_else(|| JudeccaError::new("E4001", "session run ID가 overflow되었습니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E4001", "session run ID overflowed", None))?;
     Ok(expected_revision)
 }
 
@@ -181,7 +181,7 @@ fn command_transpile(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
         other => {
             return Err(JudeccaError::new(
                 "E1001",
-                format!("지원하지 않는 transpile 대상: {other} (jds | jai | jud | j9 | j9-stealth)"),
+                format!("unsupported transpile target: {other} (jds | jai | jud | j9 | j9-stealth)"),
                 None,
             ))
         }
@@ -338,12 +338,12 @@ fn remap_layout_code(code: &mut [Instr], old_to_new: &[usize]) -> Result<(), Jud
                 let new_index = old_to_new.get(old_index).copied().ok_or_else(|| {
                     JudeccaError::new(
                         "E8001",
-                        format!("layout seed가 잘못된 call index를 만났습니다: {old_index}"),
+                        format!("layout seed encountered invalid call index: {old_index}"),
                         None,
                     )
                 })?;
                 *index = u16::try_from(new_index).map_err(|_| {
-                    JudeccaError::new("E8001", "layout 함수 index가 u16 범위를 넘었습니다", None)
+                    JudeccaError::new("E8001", "layout function index exceeded u16 range", None)
                 })?;
             }
             Instr::Snapshot(body) => remap_layout_code(body, old_to_new)?,
@@ -422,13 +422,13 @@ fn command_forge_seal(args: &[String]) -> Result<(), JudeccaError> {
     let real_path = args
         .first()
         .map(PathBuf::from)
-        .ok_or_else(|| JudeccaError::new("E1001", "forge-seal에는 원본 소스 경로가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "forge-seal requires an input source path", None))?;
     let decoy_path = flag_value(args, "--decoy")
         .map(PathBuf::from)
-        .ok_or_else(|| JudeccaError::new("E1001", "forge-seal에는 --decoy <PATH>가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "forge-seal requires --decoy <PATH>", None))?;
     let out_path = flag_value(args, "-o")
         .map(PathBuf::from)
-        .ok_or_else(|| JudeccaError::new("E1001", "forge-seal에는 -o <OUT.j9>가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "forge-seal requires -o <OUT.j9>", None))?;
     let real_src = read_text(&real_path)?;
     let decoy_src = read_text(&decoy_path)?;
     let sealed = judecca::fir_forge::seal_fir_dual_ghost(&real_src, &decoy_src);
@@ -448,7 +448,7 @@ fn command_fir_keygen(args: &[String]) -> Result<(), JudeccaError> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("fir.key"));
     judecca::fir_shield::generate_fir_key_file(&out)?;
-    println!("FIR 서버 키 생성 완료 (48바이트, 0600): {}", out.display());
+    println!("FIR server key generated (48 bytes, 0600): {}", out.display());
     Ok(())
 }
 
@@ -456,7 +456,7 @@ fn command_fir_lease(args: &[String]) -> Result<(), JudeccaError> {
     let key_path = flag_value(args, "--fir-key")
         .or_else(|| flag_value(args, "--key"))
         .map(PathBuf::from)
-        .ok_or_else(|| JudeccaError::new("E1001", "fir-lease에는 --fir-key <PATH>가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "fir-lease requires --fir-key <PATH>", None))?;
     let expires_at = if let Some(raw) = flag_value(args, "--expires-at") {
         parse_u64(&raw, "expires-at")?
     } else if let Some(ttl_raw) = flag_value(args, "--ttl") {
@@ -490,7 +490,7 @@ fn command_build_fir(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
     let out_path = flag_value(args, "-o")
         .or_else(|| flag_value(args, "--output"))
         .map(PathBuf::from)
-        .ok_or_else(|| JudeccaError::new("E1001", "--fir 빌드에는 -o <경로>가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "--fir build requires -o <PATH>", None))?;
     let mut call_args = Vec::new();
     for a in flag_values(args, "--argument") {
         call_args.push(parse_u64(&a, "argument")?);
@@ -558,7 +558,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if target_name != "bytecode" && target_name != "x86_64-linux" {
             return Err(JudeccaError::new(
                 "E1001",
-                format!("지원하지 않는 target {}", target_name),
+                format!("unsupported target {}", target_name),
                 None,
             ));
         }
@@ -566,33 +566,33 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
     if emit != "bytecode" && emit != "object" && emit != "exe" {
         return Err(JudeccaError::new(
             "E1001",
-            format!("지원하지 않는 emit 형식 {}", emit),
+            format!("unsupported emit format {}", emit),
             None,
         ));
     }
     if target.as_deref() == Some("x86_64-linux") && emit != "object" && emit != "exe" {
         return Err(JudeccaError::new(
             "E1001",
-            "현재 native build는 --emit object 또는 --emit exe만 지원합니다",
+            "native build currently only supports --emit object or --emit exe",
             None,
         ));
     }
     if (emit == "object" || emit == "exe") && target.as_deref() != Some("x86_64-linux") {
         return Err(JudeccaError::new(
             "E1001",
-            "--emit object/exe에는 --target x86_64-linux가 필요합니다",
+            "--emit object/exe requires --target x86_64-linux",
             None,
         ));
     }
     if emit == "bytecode" && has_flag(args, "--function") {
         return Err(JudeccaError::new(
             "E1001",
-            "--function은 --emit object 또는 --emit exe에서만 사용할 수 있습니다",
+            "--function can only be used with --emit object or --emit exe",
             None,
         ));
     }
     let output = flag_value(args, "-o")
-        .ok_or_else(|| JudeccaError::new("E1001", "build에는 -o 출력 경로가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "build requires an -o output path", None))?;
     let mut program = if let Some(cache_path) = flag_value(args, "--incremental-cache") {
         let build = compile_path_incremental(path, Path::new(&cache_path))?;
         println!(
@@ -632,7 +632,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
         let function_name = flag_value(args, "--function").ok_or_else(|| {
             JudeccaError::new(
                 "E1001",
-                "--emit object/exe에는 --function이 필요합니다",
+                "--emit object/exe requires --function",
                 None,
             )
         })?;
@@ -643,7 +643,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
             .ok_or_else(|| {
                 JudeccaError::new(
                     "E1001",
-                    format!("프로그램에 함수 {}가 없습니다", function_name),
+                    format!("function {} not found in program", function_name),
                     None,
                 )
             })?;
@@ -667,7 +667,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
                 return Err(JudeccaError::new(
                     "E1001",
                     format!(
-                        "현재 --emit exe에는 함수 매개변수 {}개에 대응하는 --argument가 필요합니다",
+                        "--emit exe requires --argument values matching {} function parameter(s)",
                         machine.params.len()
                     ),
                     None,
@@ -679,7 +679,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
                 let parameter_type = function.params.get(index).copied().ok_or_else(|| {
                     JudeccaError::new(
                         "E1001",
-                        "freestanding exe argument 수가 함수 매개변수 수를 초과했습니다",
+                        "freestanding exe argument count exceeds function parameter count",
                         None,
                     )
                 })?;
@@ -692,7 +692,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
                     _ => {
                         return Err(JudeccaError::new(
                             "E9001",
-                            "freestanding exe는 scalar 함수만 지원합니다",
+                            "freestanding exe only supports scalar functions",
                             None,
                         ))
                     }
@@ -701,7 +701,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
                     return Err(JudeccaError::new(
                         "E1001",
                         format!(
-                            "freestanding {:?} argument는 0..{} 범위입니다",
+                            "freestanding {:?} argument must be in range 0..{}",
                             parameter_type, max
                         ),
                         None,
@@ -713,7 +713,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
                 return Err(JudeccaError::new(
                     "E1001",
                     format!(
-                        "freestanding exe argument 수가 함수 매개변수 수와 다릅니다: expected={} actual={}",
+                        "freestanding exe argument count mismatch: expected={} actual={}",
                         machine.params.len(),
                         arguments.len()
                     ),
@@ -725,7 +725,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
                 if value > 255 {
                     return Err(JudeccaError::new(
                         "E1001",
-                        "native initial-state는 0..255 범위입니다",
+                        "native initial-state must be in range 0..255",
                         None,
                     ));
                 }
@@ -736,7 +736,7 @@ fn command_build(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
             if initial_state.is_some() && !machine.uses_context {
                 return Err(JudeccaError::new(
                     "E1001",
-                    "pure native 함수에는 --initial-state를 사용할 수 없습니다",
+                    "--initial-state cannot be used with a pure native function",
                     None,
                 ));
             }
@@ -789,7 +789,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
     if engine != "vm" && engine != "native" {
         return Err(JudeccaError::new(
             "E1001",
-            format!("지원하지 않는 실행 engine {}", engine),
+            format!("unsupported execution engine {}", engine),
             None,
         ));
     }
@@ -797,14 +797,14 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
     if jit != "off" && jit != "auto" {
         return Err(JudeccaError::new(
             "E1001",
-            format!("지원하지 않는 --jit 모드: {jit}"),
+            format!("unsupported --jit mode: {jit}"),
             None,
         ));
     }
     if engine == "vm" && jit == "auto" {
         return Err(JudeccaError::new(
             "E1001",
-            "--jit auto는 --engine native과 함께 사용해야 합니다",
+            "--jit auto must be used with --engine native",
             None,
         ));
     }
@@ -821,7 +821,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
     if initial_state > 255 {
         return Err(JudeccaError::new(
             "E1001",
-            "u8 initial-state는 0..255 범위입니다",
+            "u8 initial-state must be in range 0..255",
             None,
         ));
     }
@@ -829,7 +829,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
     if session_path.is_some() && has_flag(args, "--initial-state") {
         return Err(JudeccaError::new(
             "E4001",
-            "--session과 --initial-state를 함께 사용할 수 없습니다",
+            "--session cannot be combined with --initial-state",
             None,
         ));
     }
@@ -843,7 +843,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if session.program_digest != program.digest {
             return Err(JudeccaError::new(
                 "E4001",
-                "session의 program 의미가 현재 프로그램과 다릅니다",
+                "session program semantics do not match the current program",
                 None,
             ));
         }
@@ -875,14 +875,14 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if native_record_path.is_some() && native_record_level != TraceLevel::Events {
             return Err(JudeccaError::new(
                 "E1001",
-                "현재 native 기록은 --record-level events만 지원합니다",
+                "native recording currently only supports --record-level events",
                 None,
             ));
         }
         if native_record_path.is_none() && native_record_level != TraceLevel::Off {
             return Err(JudeccaError::new(
                 "E1001",
-                "--record-level events에는 --record 경로가 필요합니다",
+                "--record-level events requires a --record path",
                 None,
             ));
         }
@@ -892,7 +892,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if has_flag(args, "--fuel") && native_fuel.is_none() {
             return Err(JudeccaError::new(
                 "E1001",
-                "--fuel에는 정수 한도가 필요합니다",
+                "--fuel requires an integer limit",
                 None,
             ));
         }
@@ -908,28 +908,28 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if meter != "fuel" && meter != "poll" {
             return Err(JudeccaError::new(
                 "E1001",
-                format!("지원하지 않는 native meter: {meter}"),
+                format!("unsupported native meter: {meter}"),
                 None,
             ));
         }
         if native_fuel.is_some() && native_poll.is_some() {
             return Err(JudeccaError::new(
                 "E1001",
-                "--fuel과 --poll은 함께 사용할 수 없습니다",
+                "--fuel and --poll cannot be used together",
                 None,
             ));
         }
         if meter == "poll" && native_poll.is_none() {
             return Err(JudeccaError::new(
                 "E1001",
-                "--meter poll에는 --poll 정수 한도가 필요합니다",
+                "--meter poll requires an integer --poll limit",
                 None,
             ));
         }
         if meter == "fuel" && native_poll.is_some() {
             return Err(JudeccaError::new(
                 "E1001",
-                "--meter fuel에서는 --poll을 사용할 수 없습니다",
+                "--poll cannot be used with --meter fuel",
                 None,
             ));
         }
@@ -939,14 +939,14 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         {
             return Err(JudeccaError::new(
                 "E1001",
-                "--meter fuel에는 --fuel 정수 한도가 필요합니다",
+                "--meter fuel requires an integer --fuel limit",
                 None,
             ));
         }
         if native_poll.is_some() && native_record_path.is_some() {
             return Err(JudeccaError::new(
                 "E1001",
-                "현재 native poll 실행은 trace 기록과 함께 사용할 수 없습니다",
+                "native poll execution cannot currently be combined with trace recording",
                 None,
             ));
         }
@@ -957,7 +957,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if function_name.is_none() && !raw_arguments.is_empty() {
             return Err(JudeccaError::new(
                 "E1001",
-                "최상위 native main에는 --argument를 사용할 수 없습니다",
+                "--argument cannot be used with top-level native main",
                 None,
             ));
         }
@@ -969,7 +969,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
                     .iter()
                     .find(|function| function.name == name)
                     .ok_or_else(|| {
-                        JudeccaError::new("E2002", format!("함수를 찾을 수 없습니다: {name}"), None)
+                        JudeccaError::new("E2002", format!("function not found: {name}"), None)
                     })
             })
             .transpose()?;
@@ -989,7 +989,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
                 return Err(JudeccaError::new(
                     "E2002",
                     format!(
-                        "native scalar 함수 인수 개수가 맞지 않습니다: expected={} actual={}",
+                        "native scalar function argument count mismatch: expected={} actual={}",
                         function.params.len(),
                         raw_arguments.len()
                     ),
@@ -1005,14 +1005,14 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
                     ValueType::U64 => u64::MAX,
                     _ => return Err(JudeccaError::new(
                         "E9001",
-                        "typed scalar native 함수에는 word/bool/u16/u32/u64만 사용할 수 있습니다",
+                        "typed scalar native functions only support word/bool/u16/u32/u64",
                         None,
                     )),
                 };
                 if argument > max {
                     return Err(JudeccaError::new(
                         "E2002",
-                        format!("typed scalar 인수가 범위를 벗어났습니다: max={max}"),
+                        format!("typed scalar argument out of range: max={max}"),
                         None,
                     ));
                 }
@@ -1208,7 +1208,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
             if argument > u64::from(judecca::Word::MAX) {
                 return Err(JudeccaError::new(
                     "E1001",
-                    "현재 native engine argument는 0..255 범위입니다",
+                    "native engine argument must currently be in range 0..255",
                     None,
                 ));
             }
@@ -1512,28 +1512,28 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
     if meter != "fuel" && meter != "poll" {
         return Err(JudeccaError::new(
             "E1001",
-            format!("지원하지 않는 VM meter: {meter}"),
+            format!("unsupported VM meter: {meter}"),
             None,
         ));
     }
     if has_flag(args, "--fuel") && vm_poll.is_some() {
         return Err(JudeccaError::new(
             "E1001",
-            "--fuel과 --poll은 함께 사용할 수 없습니다",
+            "--fuel and --poll cannot be used together",
             None,
         ));
     }
     if meter == "poll" && vm_poll.is_none() {
         return Err(JudeccaError::new(
             "E1001",
-            "--meter poll에는 --poll 정수 한도가 필요합니다",
+            "--meter poll requires an integer --poll limit",
             None,
         ));
     }
     if meter == "fuel" && vm_poll.is_some() {
         return Err(JudeccaError::new(
             "E1001",
-            "--meter fuel에서는 --poll을 사용할 수 없습니다",
+            "--poll cannot be used with --meter fuel",
             None,
         ));
     }
@@ -1544,7 +1544,7 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
     if vm_poll.is_some() && (has_flag(args, "--record") || level != TraceLevel::Off) {
         return Err(JudeccaError::new(
             "E1001",
-            "현재 VM poll 실행은 trace 기록과 함께 사용할 수 없습니다",
+            "VM poll execution cannot currently be combined with trace recording",
             None,
         ));
     }
@@ -1596,18 +1596,18 @@ fn command_run(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
 
 fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
     let slot = flag_value(args, "--slot")
-        .ok_or_else(|| JudeccaError::new("E1001", "patch에는 --slot이 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "patch requires --slot", None))?;
     let candidate_path = flag_value(args, "--candidate")
         .map(PathBuf::from)
-        .ok_or_else(|| JudeccaError::new("E1001", "patch에는 --candidate가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "patch requires --candidate", None))?;
     let record_path = flag_value(args, "--record")
         .map(PathBuf::from)
-        .ok_or_else(|| JudeccaError::new("E1001", "patch에는 --record가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "patch requires --record", None))?;
     let engine = flag_value(args, "--engine").unwrap_or_else(|| "vm".to_owned());
     if engine != "vm" && engine != "native" {
         return Err(JudeccaError::new(
             "E1001",
-            format!("지원하지 않는 patch engine {}", engine),
+            format!("unsupported patch engine {}", engine),
             None,
         ));
     }
@@ -1623,7 +1623,7 @@ fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
     {
         return Err(JudeccaError::new(
             "E4001",
-            "--session과 --initial-state/--initial-epoch를 함께 사용할 수 없습니다",
+            "--session cannot be combined with --initial-state/--initial-epoch",
             None,
         ));
     }
@@ -1636,7 +1636,7 @@ fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if session.program_digest != program.digest {
             return Err(JudeccaError::new(
                 "E4001",
-                "session의 program 의미가 현재 프로그램과 다릅니다",
+                "session program semantics do not match the current program",
                 None,
             ));
         }
@@ -1648,14 +1648,14 @@ fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         .ok_or_else(|| {
             JudeccaError::new(
                 "E7001",
-                format!("dynamic slot을 찾을 수 없습니다: {slot}"),
+                format!("dynamic slot not found: {slot}"),
                 None,
             )
         })?;
     if !function.dynamic {
         return Err(JudeccaError::new(
             "E7001",
-            format!("함수 {}는 [dynamic] slot이 아닙니다", slot),
+            format!("function {} is not a [dynamic] slot", slot),
             None,
         ));
     }
@@ -1677,7 +1677,7 @@ fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
     {
         return Err(JudeccaError::new(
             "E9001",
-            "CLI patch는 단일 scalar(word/bool/u16/u32/u64) 반환 slot만 지원합니다",
+            "CLI patch only supports slots returning a single scalar (word/bool/u16/u32/u64)",
             None,
         ));
     }
@@ -1690,7 +1690,7 @@ fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         return Err(JudeccaError::new(
             "E2002",
             format!(
-                "patch 인수 개수가 맞지 않습니다: expected={} actual={}",
+                "patch argument count mismatch: expected={} actual={}",
                 function.params.len(),
                 arguments.len()
             ),
@@ -1710,7 +1710,7 @@ fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
             return Err(JudeccaError::new(
                 "E2002",
                 format!(
-                    "patch 인수가 {} 범위를 벗어났습니다: max={max}",
+                    "patch argument out of {} range: max={max}",
                     cli_value_type_name(*ty)
                 ),
                 None,
@@ -1728,7 +1728,7 @@ fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if state > u64::from(judecca::Word::MAX) {
             return Err(JudeccaError::new(
                 "E1001",
-                "u8 initial-state는 0..255 범위입니다",
+                "u8 initial-state must be in range 0..255",
                 None,
             ));
         }
@@ -1774,7 +1774,7 @@ fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if let Some(path) = &session_path {
             let mut value = session
                 .take()
-                .ok_or_else(|| JudeccaError::new("E4002", "session 상태가 없습니다", None))?;
+                .ok_or_else(|| JudeccaError::new("E4002", "missing session state", None))?;
             value.state = result.state;
             value.epoch = result.epoch;
             value.output = result.output.clone();
@@ -1828,7 +1828,7 @@ fn command_patch(target: &Path, args: &[String]) -> Result<(), JudeccaError> {
         if let Some(path) = &session_path {
             let mut value = session
                 .take()
-                .ok_or_else(|| JudeccaError::new("E4002", "session 상태가 없습니다", None))?;
+                .ok_or_else(|| JudeccaError::new("E4002", "missing session state", None))?;
             value.state = result.state;
             value.epoch = result.epoch;
             value.output = result.output.clone();
@@ -1875,7 +1875,7 @@ fn command_replay(path: &Path, args: &[String]) -> Result<(), JudeccaError> {
     if mode != "artifact" {
         return Err(JudeccaError::new(
             "E1001",
-            "지원하는 replay mode는 artifact 또는 dynamic입니다",
+            "supported replay modes are artifact or dynamic",
             None,
         ));
     }
@@ -1903,11 +1903,11 @@ fn command_session(args: &[String]) -> Result<(), JudeccaError> {
     let path = args
         .get(2)
         .map(PathBuf::from)
-        .ok_or_else(|| JudeccaError::new("E1001", "session 경로가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "session path is required", None))?;
     match action {
         "init" => {
             let program_path = flag_value(args, "--program")
-                .ok_or_else(|| JudeccaError::new("E1001", "--program이 필요합니다", None))?;
+                .ok_or_else(|| JudeccaError::new("E1001", "--program is required", None))?;
             let program = load_program(Path::new(&program_path))?;
             let state = flag_value(args, "--state")
                 .map(|value| parse_u64(&value, "state"))
@@ -1916,7 +1916,7 @@ fn command_session(args: &[String]) -> Result<(), JudeccaError> {
             if state > 255 {
                 return Err(JudeccaError::new(
                     "E1001",
-                    "u8 state는 0..255 범위입니다",
+                    "u8 state must be in range 0..255",
                     None,
                 ));
             }
@@ -1951,7 +1951,7 @@ fn command_session(args: &[String]) -> Result<(), JudeccaError> {
         }
         "reset" => {
             let program_path = flag_value(args, "--program").ok_or_else(|| {
-                JudeccaError::new("E1001", "reset에는 --program이 필요합니다", None)
+                JudeccaError::new("E1001", "reset requires --program", None)
             })?;
             let program = load_program(Path::new(&program_path))?;
             let state = flag_value(args, "--state")
@@ -1961,7 +1961,7 @@ fn command_session(args: &[String]) -> Result<(), JudeccaError> {
             if state > 255 {
                 return Err(JudeccaError::new(
                     "E1001",
-                    "u8 state는 0..255 범위입니다",
+                    "u8 state must be in range 0..255",
                     None,
                 ));
             }
@@ -1971,7 +1971,7 @@ fn command_session(args: &[String]) -> Result<(), JudeccaError> {
         _ => {
             return Err(JudeccaError::new(
                 "E1001",
-                "session action은 init/show/reset 중 하나입니다",
+                "session action must be one of init/show/reset",
                 None,
             ))
         }
@@ -2097,7 +2097,7 @@ fn command_test() -> Result<(), JudeccaError> {
         {
             return Err(JudeccaError::new(
                 "E8001",
-                format!("{} smoke test 실패", name),
+                format!("{} smoke test failed", name),
                 None,
             ));
         }
@@ -2108,7 +2108,7 @@ fn command_test() -> Result<(), JudeccaError> {
     if invalid_run.error.as_ref().map(|error| error.code.as_str()) != Some("E3001") {
         return Err(JudeccaError::new(
             "E8001",
-            "runtime error smoke test 실패",
+            "runtime error smoke test failed",
             None,
         ));
     }
@@ -2127,7 +2127,7 @@ fn command_test() -> Result<(), JudeccaError> {
     if run.output != oracle.output || run.state != oracle.state || run.epoch != oracle.epoch {
         return Err(JudeccaError::new(
             "E8001",
-            "VM/oracle 차등 테스트 실패",
+            "VM/oracle differential test failed",
             None,
         ));
     }
@@ -2139,11 +2139,11 @@ fn command_bench(args: &[String]) -> Result<(), JudeccaError> {
     let manifest = flag_value(args, "--manifest")
         .map(PathBuf::from)
         .ok_or_else(|| {
-            JudeccaError::new("E1001", "bench에는 --manifest 경로가 필요합니다", None)
+            JudeccaError::new("E1001", "bench requires a --manifest path", None)
         })?;
     let output = flag_value(args, "--output")
         .map(PathBuf::from)
-        .ok_or_else(|| JudeccaError::new("E1001", "bench에는 --output 경로가 필요합니다", None))?;
+        .ok_or_else(|| JudeccaError::new("E1001", "bench requires an --output path", None))?;
     bench::run(&manifest, &output)
 }
 
@@ -2160,12 +2160,12 @@ fn dispatch(args: &[String]) -> Result<(), JudeccaError> {
         Some("check") => args
             .get(1)
             .map(PathBuf::from)
-            .ok_or_else(|| JudeccaError::new("E1001", "check 대상이 필요합니다", None))
+            .ok_or_else(|| JudeccaError::new("E1001", "check requires a target path", None))
             .and_then(|path| command_check(&path, &args[2..])),
         Some("fmt") => args
             .get(1)
             .map(PathBuf::from)
-            .ok_or_else(|| JudeccaError::new("E1001", "fmt 대상이 필요합니다", None))
+            .ok_or_else(|| JudeccaError::new("E1001", "fmt requires a target path", None))
             .and_then(|path| command_fmt(&path, &args[2..])),
         Some("forge-info") => command_forge_info(),
         Some("forge-keygen") => command_forge_keygen(&args[1..]),
@@ -2176,28 +2176,28 @@ fn dispatch(args: &[String]) -> Result<(), JudeccaError> {
         Some("build") => args
             .get(1)
             .map(PathBuf::from)
-            .ok_or_else(|| JudeccaError::new("E1001", "build 대상이 필요합니다", None))
+            .ok_or_else(|| JudeccaError::new("E1001", "build requires a target path", None))
             .and_then(|path| command_build(&path, &args[2..])),
         Some("run") => args
             .get(1)
             .map(PathBuf::from)
-            .ok_or_else(|| JudeccaError::new("E1001", "run 대상이 필요합니다", None))
+            .ok_or_else(|| JudeccaError::new("E1001", "run requires a target path", None))
             .and_then(|path| command_run(&path, &args[2..])),
         Some("patch") => args
             .get(1)
             .map(PathBuf::from)
-            .ok_or_else(|| JudeccaError::new("E1001", "patch 대상이 필요합니다", None))
+            .ok_or_else(|| JudeccaError::new("E1001", "patch requires a target path", None))
             .and_then(|path| command_patch(&path, &args[2..])),
         Some("replay") => args
             .get(1)
             .map(PathBuf::from)
-            .ok_or_else(|| JudeccaError::new("E1001", "replay 대상이 필요합니다", None))
+            .ok_or_else(|| JudeccaError::new("E1001", "replay requires a target path", None))
             .and_then(|path| command_replay(&path, &args[2..])),
         Some("session") => command_session(args),
         Some("verify") => args
             .get(1)
             .map(PathBuf::from)
-            .ok_or_else(|| JudeccaError::new("E1001", "verify 대상이 필요합니다", None))
+            .ok_or_else(|| JudeccaError::new("E1001", "verify requires a target path", None))
             .and_then(|path| command_verify(&path, &args[2..])),
         Some("test") => command_test(),
         Some("bench") => command_bench(&args[1..]),
@@ -2205,11 +2205,11 @@ fn dispatch(args: &[String]) -> Result<(), JudeccaError> {
         Some("transpile") => args
             .get(1)
             .map(PathBuf::from)
-            .ok_or_else(|| JudeccaError::new("E1001", "transpile 대상 소스 경로가 필요합니다", None))
+            .ok_or_else(|| JudeccaError::new("E1001", "transpile requires a source path", None))
             .and_then(|path| command_transpile(&path, &args[2..])),
         Some(other) => Err(JudeccaError::new(
             "E1001",
-            format!("알 수 없는 명령 {}", other),
+            format!("unknown command {}", other),
             None,
         )),
     }

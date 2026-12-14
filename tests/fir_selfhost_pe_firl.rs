@@ -225,7 +225,7 @@ fn fir_selfhost_elf_pe64_and_firl_lease_end_to_end() {
             "--bind",
             "127.0.0.1:0",
             "--key-hex",
-            lease_key_hex,
+            &lease_key_hex,
             "--max-requests",
             "1",
         ])

@@ -179,9 +179,9 @@ fn locals(body: &str) -> usize {
     set.len()
 }
 
-/// G7 진단(BRCG4): compiler-self/*.jud 의 모든 함수를 분리 컴파일 유닛으로 컴파일하고
-/// 실패 시 셀프호스트가 돌려주는 실제 실패 이유 코드를 출력한다.
-/// 실행: cargo test --release --test self_host_bootstrap_probe -- --ignored --nocapture
+/// G7 diagnostic (BRCG4): compiles every function in compiler-self/*.jud as a separate compilation unit
+/// and prints the actual failure reason code returned by the self-hosted compiler on failure.
+/// Run: cargo test --release --test self_host_bootstrap_probe -- --ignored --nocapture
 #[test]
 #[ignore]
 fn probe() {

@@ -44,7 +44,7 @@ fn vm_call_word_1(
     let mut store = RegionStore::new(RegionId(0));
     let handle = store
         .alloc(input.to_vec())
-        .map_err(|e| JudeccaError::new("E5001", format!("{fn_name} 메모리 할당 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("{fn_name} memory allocation failed: {e}"), None))?;
     let res = run_function_with_memory(
         facade,
         fn_name,
@@ -56,11 +56,11 @@ fn vm_call_word_1(
         &store.snapshot(),
     );
     if let Some(err) = res.error {
-        return Err(JudeccaError::new("E5001", format!("{fn_name} 실행 오류: {err}"), None));
+        return Err(JudeccaError::new("E5001", format!("{fn_name} execution error: {err}"), None));
     }
     match res.values.first() {
         Some(Value::Word(w)) => Ok(*w),
-        other => Err(JudeccaError::new("E5001", format!("{fn_name} 반환값 오류: {other:?}"), None)),
+        other => Err(JudeccaError::new("E5001", format!("{fn_name} invalid return value: {other:?}"), None)),
     }
 }
 
@@ -72,7 +72,7 @@ fn vm_call_bytes_1(
     let mut store = RegionStore::new(RegionId(0));
     let handle = store
         .alloc(input.to_vec())
-        .map_err(|e| JudeccaError::new("E5001", format!("{fn_name} 메모리 할당 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("{fn_name} memory allocation failed: {e}"), None))?;
     let res = run_function_with_memory(
         facade,
         fn_name,
@@ -84,19 +84,19 @@ fn vm_call_bytes_1(
         &store.snapshot(),
     );
     if let Some(err) = res.error {
-        return Err(JudeccaError::new("E5001", format!("{fn_name} 실행 오류: {err}"), None));
+        return Err(JudeccaError::new("E5001", format!("{fn_name} execution error: {err}"), None));
     }
     let out_raw = match res.values.first() {
         Some(Value::Bytes(raw)) => *raw,
         other => {
-            return Err(JudeccaError::new("E5001", format!("{fn_name} 반환값 오류: {other:?}"), None));
+            return Err(JudeccaError::new("E5001", format!("{fn_name} invalid return value: {other:?}"), None));
         }
     };
     let mem = RegionStore::from_snapshot(res.memory, DEFAULT_MAX_OBJECTS, MAX_LOGICAL_HEAP)
-        .map_err(|e| JudeccaError::new("E5001", format!("{fn_name} 메모리 복원 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("{fn_name} memory restore failed: {e}"), None))?;
     Ok(mem
         .as_slice(TypedHandle::<u8>::from_raw(out_raw))
-        .map_err(|e| JudeccaError::new("E5001", format!("{fn_name} 결과 읽기 실패: {e}"), None))?
+        .map_err(|e| JudeccaError::new("E5001", format!("{fn_name} failed to read result: {e}"), None))?
         .to_vec())
 }
 
@@ -116,7 +116,7 @@ fn load_module_units(
         if let Some(name) = cur_name.take() {
             let proto_bytes = vm_call_bytes_1(facade, "extract_fn_proto", cur_fn.as_bytes())?;
             let proto = String::from_utf8(proto_bytes)
-                .map_err(|e| JudeccaError::new("E5001", format!("proto UTF-8 오류: {e}"), None))?;
+                .map_err(|e| JudeccaError::new("E5001", format!("proto UTF-8 error: {e}"), None))?;
             defs.push(FnDef {
                 name,
                 proto,
@@ -167,7 +167,7 @@ fn assemble_unit_source(
     let body = &defs[idx].body;
     let callees_bytes = vm_call_bytes_1(facade, "extract_fn_callees", body.as_bytes())?;
     let callees_text = String::from_utf8(callees_bytes)
-        .map_err(|e| JudeccaError::new("E5001", format!("callees UTF-8 오류: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("callees UTF-8 error: {e}"), None))?;
     let mut seen = HashSet::new();
     seen.insert(idx);
 
@@ -190,9 +190,9 @@ fn sha256_hex(path: &Path) -> Result<String, JudeccaError> {
     let out = Command::new("sha256sum")
         .arg(path)
         .output()
-        .map_err(|e| JudeccaError::new("E5001", format!("sha256sum 실행 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("failed to run sha256sum: {e}"), None))?;
     if !out.status.success() {
-        return Err(JudeccaError::new("E5001", "sha256sum 실패", None));
+        return Err(JudeccaError::new("E5001", "sha256sum failed", None));
     }
     Ok(String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
@@ -210,7 +210,7 @@ fn vm_compile_entry(
     let mut store = RegionStore::new(RegionId(0));
     let handle = store
         .alloc(unit_src.as_bytes().to_vec())
-        .map_err(|e| JudeccaError::new("E5001", format!("유닛 메모리 할당 실패({unit_name}): {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("unit memory allocation failed ({unit_name}): {e}"), None))?;
     let res = run_function_with_memory(
         facade,
         entry_fn,
@@ -224,7 +224,7 @@ fn vm_compile_entry(
     if let Some(err) = res.error {
         return Err(JudeccaError::new(
             "E5001",
-            format!("B0 VM 컴파일 오류({unit_name}): {err}"),
+            format!("B0 VM compilation error ({unit_name}): {err}"),
             None,
         ));
     }
@@ -233,21 +233,21 @@ fn vm_compile_entry(
         other => {
             return Err(JudeccaError::new(
                 "E5001",
-                format!("B0 VM 반환값 오류({unit_name}): {other:?}"),
+                format!("B0 VM invalid return value ({unit_name}): {other:?}"),
                 None,
             ));
         }
     };
     let mem = RegionStore::from_snapshot(res.memory, DEFAULT_MAX_OBJECTS, MAX_LOGICAL_HEAP)
-        .map_err(|e| JudeccaError::new("E5001", format!("메모리 복원 실패({unit_name}): {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("memory restore failed ({unit_name}): {e}"), None))?;
     let bytes = mem
         .as_slice(TypedHandle::<u8>::from_raw(out_raw))
-        .map_err(|e| JudeccaError::new("E5001", format!("결과 읽기 실패({unit_name}): {e}"), None))?
+        .map_err(|e| JudeccaError::new("E5001", format!("failed to read result ({unit_name}): {e}"), None))?
         .to_vec();
     if bytes.is_empty() {
         return Err(JudeccaError::new(
             "E5001",
-            format!("B0 VM 빈 오브젝트 반환({unit_name})"),
+            format!("B0 VM returned empty object ({unit_name})"),
             None,
         ));
     }
@@ -265,12 +265,12 @@ fn vm_compile_unit(
 fn run_cmd(cmd: &mut Command, label: &str) -> Result<(), JudeccaError> {
     let out = cmd
         .output()
-        .map_err(|e| JudeccaError::new("E5001", format!("{label} 실행 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("{label} execution failed: {e}"), None))?;
     if !out.status.success() {
         return Err(JudeccaError::new(
             "E5001",
             format!(
-                "{label} 실패: {}{}",
+                "{label} failed: {}{}",
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
             ),
@@ -282,7 +282,7 @@ fn run_cmd(cmd: &mut Command, label: &str) -> Result<(), JudeccaError> {
 
 fn command_bootstrap(self_dir: &Path, out_dir: &Path, driver_c: &Path) -> Result<(), JudeccaError> {
     fs::create_dir_all(out_dir)
-        .map_err(|e| JudeccaError::new("E5001", format!("출력 디렉터리 생성 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("failed to create output directory: {e}"), None))?;
 
     // 1. Compile host driver once -> driver.o
     let driver_o = out_dir.join("driver.o");
@@ -303,7 +303,7 @@ fn command_bootstrap(self_dir: &Path, out_dir: &Path, driver_c: &Path) -> Result
     for m in MODULES {
         let p = self_dir.join(format!("{m}.jud"));
         let src = fs::read_to_string(&p)
-            .map_err(|e| JudeccaError::new("E5001", format!("{} 읽기 실패: {e}", p.display()), None))?;
+            .map_err(|e| JudeccaError::new("E5001", format!("failed to read {}: {e}", p.display()), None))?;
         load_module_units(&facade, &src, &mut records, &mut defs)?;
     }
     let name_to_idx: HashMap<String, usize> = defs
@@ -316,7 +316,7 @@ fn command_bootstrap(self_dir: &Path, out_dir: &Path, driver_c: &Path) -> Result
     let b1_dir = out_dir.join("b1");
     let b1_units_dir = b1_dir.join("units");
     fs::create_dir_all(&b1_units_dir)
-        .map_err(|e| JudeccaError::new("E5001", format!("b1/units 생성 실패: {e}"), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("failed to create b1/units: {e}"), None))?;
 
     let mut b1_unit_paths = Vec::with_capacity(defs.len());
     for i in 0..defs.len() {
@@ -324,7 +324,7 @@ fn command_bootstrap(self_dir: &Path, out_dir: &Path, driver_c: &Path) -> Result
         let obj = vm_compile_unit(&facade, &unit_src, &defs[i].name)?;
         let opath = b1_units_dir.join(format!("{:04}_{}.o", i, defs[i].name));
         fs::write(&opath, &obj)
-            .map_err(|e| JudeccaError::new("E5001", format!("{} 쓰기 실패: {e}", opath.display()), None))?;
+            .map_err(|e| JudeccaError::new("E5001", format!("failed to write {}: {e}", opath.display()), None))?;
         b1_unit_paths.push(opath);
     }
 
@@ -386,7 +386,7 @@ fn command_bootstrap(self_dir: &Path, out_dir: &Path, driver_c: &Path) -> Result
         return Err(JudeccaError::new(
             "E5001",
             format!(
-                "부트스트랩 오브젝트 불일치: B1.o={}B, B2.o={}B, B3.o={}B",
+                "bootstrap object mismatch: B1.o={}B, B2.o={}B, B3.o={}B",
                 b1_o_bytes.len(),
                 b2_o_bytes.len(),
                 b3_o_bytes.len()
@@ -402,7 +402,7 @@ fn command_bootstrap(self_dir: &Path, out_dir: &Path, driver_c: &Path) -> Result
         return Err(JudeccaError::new(
             "E5001",
             format!(
-                "부트스트랩 독립 실행 파일 불일치: B1={}B, B2={}B, B3={}B",
+                "bootstrap standalone executable mismatch: B1={}B, B2={}B, B3={}B",
                 b1_exe_bytes.len(),
                 b2_exe_bytes.len(),
                 b3_exe_bytes.len()
@@ -432,17 +432,17 @@ fn command_compile_single(
 ) -> Result<(), JudeccaError> {
     let facade = compile_path(compiler_jud)?;
     let src = fs::read_to_string(in_path)
-        .map_err(|e| JudeccaError::new("E5001", format!("{} 읽기 실패: {e}", in_path.display()), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("failed to read {}: {e}", in_path.display()), None))?;
     let obj = vm_compile_entry(&facade, entry_fn, &src, &in_path.display().to_string())?;
     fs::write(out_path, &obj)
-        .map_err(|e| JudeccaError::new("E5001", format!("{} 쓰기 실패: {e}", out_path.display()), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("failed to write {}: {e}", out_path.display()), None))?;
     Ok(())
 }
 
 fn command_compile_batch(manifest_path: &Path, compiler_jud: &Path) -> Result<(), JudeccaError> {
     let facade = compile_path(compiler_jud)?;
     let text = fs::read_to_string(manifest_path)
-        .map_err(|e| JudeccaError::new("E5001", format!("{} 읽기 실패: {e}", manifest_path.display()), None))?;
+        .map_err(|e| JudeccaError::new("E5001", format!("failed to read {}: {e}", manifest_path.display()), None))?;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -554,7 +554,7 @@ pub fn command_selfc(args: &[String]) -> Result<(), JudeccaError> {
                 } else {
                     return Err(JudeccaError::new(
                         "E1001",
-                        format!("알 수 없는 selfc 옵션: {}", args[i]),
+                        format!("unknown selfc option: {}", args[i]),
                         None,
                     ));
                 }
@@ -579,7 +579,7 @@ pub fn command_selfc(args: &[String]) -> Result<(), JudeccaError> {
                 } else {
                     return Err(JudeccaError::new(
                         "E1001",
-                        format!("알 수 없는 selfc 옵션: {}", args[i]),
+                        format!("unknown selfc option: {}", args[i]),
                         None,
                     ));
                 }
@@ -643,7 +643,7 @@ pub fn command_selfc(args: &[String]) -> Result<(), JudeccaError> {
         }
         _ => Err(JudeccaError::new(
             "E1001",
-            "사용법: judecca selfc <bootstrap|compile-unit|compile-program> ...",
+            "usage: judecca selfc <bootstrap|compile-unit|compile-program> ...",
             None,
         )),
     }

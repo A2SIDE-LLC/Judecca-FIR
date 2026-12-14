@@ -256,7 +256,7 @@ enum JdsTok {
 
 fn decode_escape(bytes: &[u8], i: &mut usize, line: usize) -> Result<u8, JudeccaError> {
     if *i >= bytes.len() {
-        return Err(JudeccaError::new("E1001", format!("JDS 줄 {line}: 이스케이프 시퀀스가 끝나지 않았습니다"), None));
+        return Err(JudeccaError::new("E1001", format!("JDS line {line}: unterminated escape sequence"), None));
     }
     let ch = bytes[*i];
     *i += 1;
@@ -270,18 +270,18 @@ fn decode_escape(bytes: &[u8], i: &mut usize, line: usize) -> Result<u8, Judecca
         b'\'' => Ok(b'\''),
         b'x' => {
             if *i + 2 > bytes.len() {
-                return Err(JudeccaError::new("E1001", format!("JDS 줄 {line}: \\xNN 16진수 이스케이프 오류"), None));
+                return Err(JudeccaError::new("E1001", format!("JDS line {line}: invalid \\xNN hex escape"), None));
             }
             let hex = std::str::from_utf8(&bytes[*i..*i + 2]).unwrap_or("");
             let v = u8::from_str_radix(hex, 16).map_err(|_| {
-                JudeccaError::new("E1001", format!("JDS 줄 {line}: 잘못된 \\x{hex} 이스케이프"), None)
+                JudeccaError::new("E1001", format!("JDS line {line}: invalid \\x{hex} escape"), None)
             })?;
             *i += 2;
             Ok(v)
         }
         other => Err(JudeccaError::new(
             "E1001",
-            format!("JDS 줄 {line}: 지원하지 않는 이스케이프 '\\{}'", other as char),
+            format!("JDS line {line}: unsupported escape '\\{}'", other as char),
             None,
         )),
     }
@@ -309,7 +309,7 @@ fn lex_string_bytes(bytes: &[u8], i: &mut usize, line: &mut usize) -> Result<Vec
     }
     Err(JudeccaError::new(
         "E1001",
-        format!("JDS 줄 {}: 문자열 리터럴이 닫히지 않았습니다", *line),
+        format!("JDS line {}: unterminated string literal", *line),
         None,
     ))
 }
@@ -353,7 +353,7 @@ fn lex_jds(src: &str) -> Result<Vec<(JdsTok, usize)>, JudeccaError> {
             if !closed {
                 return Err(JudeccaError::new(
                     "E1001",
-                    format!("JDS 줄 {line}: 블록 주석 /* ... */ 이 닫히지 않았습니다"),
+                    format!("JDS line {line}: unterminated block comment /* ... */"),
                     None,
                 ));
             }
@@ -380,7 +380,7 @@ fn lex_jds(src: &str) -> Result<Vec<(JdsTok, usize)>, JudeccaError> {
             let start_line = line;
             i += 1;
             if i >= bytes.len() {
-                return Err(JudeccaError::new("E1001", format!("JDS 줄 {line}: 문자 리터럴이 닫히지 않았습니다"), None));
+                return Err(JudeccaError::new("E1001", format!("JDS line {line}: unterminated char literal"), None));
             }
             let val = if bytes[i] == b'\\' {
                 i += 1;
@@ -391,7 +391,7 @@ fn lex_jds(src: &str) -> Result<Vec<(JdsTok, usize)>, JudeccaError> {
                 c
             };
             if i >= bytes.len() || bytes[i] != b'\'' {
-                return Err(JudeccaError::new("E1001", format!("JDS 줄 {line}: 문자 리터럴에 닫는 ' 가 필요합니다"), None));
+                return Err(JudeccaError::new("E1001", format!("JDS line {line}: expected closing ' in char literal"), None));
             }
             i += 1;
             out.push((JdsTok::Number(val as u64), start_line));
@@ -408,7 +408,7 @@ fn lex_jds(src: &str) -> Result<Vec<(JdsTok, usize)>, JudeccaError> {
                     i += 1;
                 }
                 let v = u64::from_str_radix(&clean, 16).map_err(|_| {
-                    JudeccaError::new("E1001", format!("JDS 줄 {line}: 잘못된 16진수 리터럴"), None)
+                    JudeccaError::new("E1001", format!("JDS line {line}: invalid hex literal"), None)
                 })?;
                 out.push((JdsTok::Number(v), line));
             } else if b == b'0' && i + 1 < bytes.len() && (bytes[i + 1] == b'b' || bytes[i + 1] == b'B') {
@@ -421,7 +421,7 @@ fn lex_jds(src: &str) -> Result<Vec<(JdsTok, usize)>, JudeccaError> {
                     i += 1;
                 }
                 let v = u64::from_str_radix(&clean, 2).map_err(|_| {
-                    JudeccaError::new("E1001", format!("JDS 줄 {line}: 잘못된 2진수 리터럴"), None)
+                    JudeccaError::new("E1001", format!("JDS line {line}: invalid binary literal"), None)
                 })?;
                 out.push((JdsTok::Number(v), line));
             } else {
@@ -433,7 +433,7 @@ fn lex_jds(src: &str) -> Result<Vec<(JdsTok, usize)>, JudeccaError> {
                     i += 1;
                 }
                 let v = clean.parse::<u64>().map_err(|_| {
-                    JudeccaError::new("E1001", format!("JDS 줄 {line}: 잘못된 숫자 리터럴"), None)
+                    JudeccaError::new("E1001", format!("JDS line {line}: invalid numeric literal"), None)
                 })?;
                 out.push((JdsTok::Number(v), line));
             }
@@ -530,7 +530,7 @@ fn lex_jds(src: &str) -> Result<Vec<(JdsTok, usize)>, JudeccaError> {
             _ => {
                 return Err(JudeccaError::new(
                     "E1001",
-                    format!("JDS 줄 {line}: 지원하지 않는 문자 '{}'", b as char),
+                    format!("JDS line {line}: unsupported character '{}'", b as char),
                     None,
                 ))
             }
@@ -682,14 +682,14 @@ impl JdsParser {
         t
     }
     fn err(&self, msg: impl Into<String>) -> JudeccaError {
-        JudeccaError::new("E1001", format!("JDS 줄 {}: {}", self.line(), msg.into()), None)
+        JudeccaError::new("E1001", format!("JDS line {}: {}", self.line(), msg.into()), None)
     }
     fn expect(&mut self, expected: JdsTok, msg: &str) -> Result<(), JudeccaError> {
         if *self.peek() == expected {
             self.bump();
             Ok(())
         } else {
-            Err(self.err(format!("{msg} (현재 토큰: {:?})", self.peek())))
+            Err(self.err(format!("{msg} (current token: {:?})", self.peek())))
         }
     }
     fn expect_ident(&mut self, msg: &str) -> Result<String, JudeccaError> {
@@ -700,7 +700,7 @@ impl JdsParser {
             JdsTok::In => Ok("in".to_owned()),
             JdsTok::Step => Ok("step".to_owned()),
             JdsTok::Struct => Ok("record".to_owned()),
-            other => Err(self.err(format!("{msg} (현재 토큰: {other:?})"))),
+            other => Err(self.err(format!("{msg} (current token: {other:?})"))),
         }
     }
 
@@ -721,34 +721,34 @@ impl JdsParser {
                 return Err(self.err(format!("unsupported word width `{w}` (supported: u8, u64)")));
             }
             word_width = w;
-            self.expect(JdsTok::Semi, ";가 필요합니다")?;
+            self.expect(JdsTok::Semi, "expected ;")?;
         }
         while *self.peek() != JdsTok::Eof {
             match self.peek() {
                 JdsTok::Import => {
                     self.bump();
-                    let module = self.expect_ident("import 모듈 이름이 필요합니다")?;
-                    self.expect(JdsTok::Semi, "import 뒤에 ;가 필요합니다")?;
+                    let module = self.expect_ident("expected import module name")?;
+                    self.expect(JdsTok::Semi, "expected ; after import")?;
                     imports.push(module);
                 }
                 JdsTok::TypeKw => {
                     self.bump();
-                    let alias = self.expect_ident("type 별칭 이름이 필요합니다")?;
-                    self.expect(JdsTok::Assign, "type 뒤에 =가 필요합니다")?;
-                    let target = self.expect_ident("type 대상 타입이 필요합니다")?;
-                    self.expect(JdsTok::Semi, "type 선언 뒤에 ;가 필요합니다")?;
+                    let alias = self.expect_ident("expected type alias name")?;
+                    self.expect(JdsTok::Assign, "expected = after type")?;
+                    let target = self.expect_ident("expected target type")?;
+                    self.expect(JdsTok::Semi, "expected ; after type declaration")?;
                     type_aliases.push((alias, target));
                 }
                 JdsTok::Const => {
                     self.bump();
-                    let name = self.expect_ident("const 이름이 필요합니다")?;
+                    let name = self.expect_ident("expected const name")?;
                     if *self.peek() == JdsTok::Colon {
                         self.bump();
-                        let _ty = self.expect_ident("const 타입이 필요합니다")?;
+                        let _ty = self.expect_ident("expected const type")?;
                     }
-                    self.expect(JdsTok::Assign, "const 뒤에 =가 필요합니다")?;
+                    self.expect(JdsTok::Assign, "expected = after const")?;
                     let expr = self.parse_expr()?;
-                    self.expect(JdsTok::Semi, "const 선언 뒤에 ;가 필요합니다")?;
+                    self.expect(JdsTok::Semi, "expected ; after const declaration")?;
                     consts.push((name, expr));
                 }
                 JdsTok::Enum => {
@@ -779,12 +779,12 @@ impl JdsParser {
     }
 
     fn parse_enum(&mut self) -> Result<JdsEnum, JudeccaError> {
-        self.expect(JdsTok::Enum, "enum이 필요합니다")?;
-        let name = self.expect_ident("enum 이름이 필요합니다")?;
-        self.expect(JdsTok::LBrace, "{가 필요합니다")?;
+        self.expect(JdsTok::Enum, "expected enum")?;
+        let name = self.expect_ident("expected enum name")?;
+        self.expect(JdsTok::LBrace, "expected {")?;
         let mut variants = Vec::new();
         while *self.peek() != JdsTok::RBrace && *self.peek() != JdsTok::Eof {
-            let vname = self.expect_ident("enum 항목 이름이 필요합니다")?;
+            let vname = self.expect_ident("expected enum variant name")?;
             let val = if *self.peek() == JdsTok::Assign {
                 self.bump();
                 Some(self.parse_expr()?)
@@ -798,7 +798,7 @@ impl JdsParser {
                 break;
             }
         }
-        self.expect(JdsTok::RBrace, "}가 필요합니다")?;
+        self.expect(JdsTok::RBrace, "expected }")?;
         if *self.peek() == JdsTok::Semi {
             self.bump();
         }
@@ -806,14 +806,14 @@ impl JdsParser {
     }
 
     fn parse_struct(&mut self) -> Result<JdsStruct, JudeccaError> {
-        self.expect(JdsTok::Struct, "struct/record가 필요합니다")?;
-        let name = self.expect_ident("struct 이름이 필요합니다")?;
-        self.expect(JdsTok::LBrace, "{가 필요합니다")?;
+        self.expect(JdsTok::Struct, "expected struct/record")?;
+        let name = self.expect_ident("expected struct name")?;
+        self.expect(JdsTok::LBrace, "expected {")?;
         let mut fields = Vec::new();
         while *self.peek() != JdsTok::RBrace && *self.peek() != JdsTok::Eof {
-            let fname = self.expect_ident("필드 이름이 필요합니다")?;
-            self.expect(JdsTok::Colon, ":가 필요합니다")?;
-            let fty = self.expect_ident("필드 타입이 필요합니다")?;
+            let fname = self.expect_ident("expected field name")?;
+            self.expect(JdsTok::Colon, "expected :")?;
+            let fty = self.expect_ident("expected field type")?;
             fields.push((fname, fty));
             if matches!(self.peek(), JdsTok::Comma | JdsTok::Semi) {
                 self.bump();
@@ -821,7 +821,7 @@ impl JdsParser {
                 break;
             }
         }
-        self.expect(JdsTok::RBrace, "}가 필요합니다")?;
+        self.expect(JdsTok::RBrace, "expected }")?;
         if *self.peek() == JdsTok::Semi {
             self.bump();
         }
@@ -829,9 +829,9 @@ impl JdsParser {
     }
 
     fn parse_impl(&mut self) -> Result<Vec<JdsFn>, JudeccaError> {
-        self.expect(JdsTok::Impl, "impl이 필요합니다")?;
-        let ty_name = self.expect_ident("impl 대상 타입 이름이 필요합니다")?;
-        self.expect(JdsTok::LBrace, "impl 뒤에 {가 필요합니다")?;
+        self.expect(JdsTok::Impl, "expected impl")?;
+        let ty_name = self.expect_ident("expected impl target type name")?;
+        self.expect(JdsTok::LBrace, "expected { after impl")?;
         let mut methods = Vec::new();
         while *self.peek() != JdsTok::RBrace && *self.peek() != JdsTok::Eof {
             let is_dyn = if *self.peek() == JdsTok::Dynamic {
@@ -844,7 +844,7 @@ impl JdsParser {
             f.name = format!("{ty_name}__{}", f.name);
             methods.push(f);
         }
-        self.expect(JdsTok::RBrace, "impl 뒤에 }가 필요합니다")?;
+        self.expect(JdsTok::RBrace, "expected } after impl")?;
         Ok(methods)
     }
 
@@ -853,19 +853,19 @@ impl JdsParser {
     }
 
     fn parse_fn_with_self(&mut self, dynamic: bool, self_ty: Option<&str>) -> Result<JdsFn, JudeccaError> {
-        self.expect(JdsTok::Fn, "fn이 필요합니다")?;
-        let name = self.expect_ident("함수 이름이 필요합니다")?;
-        self.expect(JdsTok::LParen, "(가 필요합니다")?;
+        self.expect(JdsTok::Fn, "expected fn")?;
+        let name = self.expect_ident("expected function name")?;
+        self.expect(JdsTok::LParen, "expected (")?;
         let mut params = Vec::new();
         while *self.peek() != JdsTok::RParen {
-            let pname = self.expect_ident("매개변수 이름이 필요합니다")?;
+            let pname = self.expect_ident("expected parameter name")?;
             let pty = if pname == "self" && *self.peek() != JdsTok::Colon {
                 self_ty
-                    .ok_or_else(|| self.err("self 매개변수는 impl 블록 안에서만 사용할 수 있습니다"))?
+                    .ok_or_else(|| self.err("self parameter can only be used inside an impl block"))?
                     .to_owned()
             } else {
-                self.expect(JdsTok::Colon, ":가 필요합니다")?;
-                self.expect_ident("매개변수 타입이 필요합니다")?
+                self.expect(JdsTok::Colon, "expected :")?;
+                self.expect_ident("expected parameter type")?
             };
             params.push((pname, pty));
             if *self.peek() == JdsTok::Comma {
@@ -874,10 +874,10 @@ impl JdsParser {
                 break;
             }
         }
-        self.expect(JdsTok::RParen, ")가 필요합니다")?;
+        self.expect(JdsTok::RParen, "expected )")?;
         let ret_ty = if *self.peek() == JdsTok::Arrow {
             self.bump();
-            self.expect_ident("반환 타입이 필요합니다")?
+            self.expect_ident("expected return type")?
         } else {
             "void".to_owned()
         };
@@ -886,7 +886,7 @@ impl JdsParser {
     }
 
     fn parse_block(&mut self) -> Result<JdsBlock, JudeccaError> {
-        self.expect(JdsTok::LBrace, "{가 필요합니다")?;
+        self.expect(JdsTok::LBrace, "expected {")?;
         let mut stmts = Vec::new();
         let mut tail = None;
         while *self.peek() != JdsTok::RBrace && *self.peek() != JdsTok::Eof {
@@ -897,18 +897,18 @@ impl JdsParser {
                 _ => {
                     if matches!(self.peek(), JdsTok::Ident(_)) {
                         if let Some(op) = compound_assign_op(self.peek_at(1)) {
-                            let name = self.expect_ident("변수 이름")?;
+                            let name = self.expect_ident("variable name")?;
                             self.bump();
                             let rhs = self.parse_expr()?;
-                            self.expect(JdsTok::Semi, "대입 뒤에 ;가 필요합니다")?;
+                            self.expect(JdsTok::Semi, "expected ; after assignment")?;
                             stmts.push(JdsStmt::CompoundAssign(name, op, rhs));
                             continue;
                         }
                         if *self.peek_at(1) == JdsTok::Assign {
-                            let name = self.expect_ident("변수 이름")?;
+                            let name = self.expect_ident("variable name")?;
                             self.bump();
                             let rhs = self.parse_expr()?;
-                            self.expect(JdsTok::Semi, "대입 뒤에 ;가 필요합니다")?;
+                            self.expect(JdsTok::Semi, "expected ; after assignment")?;
                             stmts.push(JdsStmt::Assign(name, rhs));
                             continue;
                         }
@@ -918,7 +918,7 @@ impl JdsParser {
                         if let JdsExpr::Index(target, index) = expr {
                             self.bump();
                             let val = self.parse_expr()?;
-                            self.expect(JdsTok::Semi, "인덱스 대입 뒤에 ;가 필요합니다")?;
+                            self.expect(JdsTok::Semi, "expected ; after index assignment")?;
                             stmts.push(JdsStmt::IndexAssign(*target, *index, val));
                             continue;
                         }
@@ -931,12 +931,12 @@ impl JdsParser {
                     } else if matches!(expr, JdsExpr::If { .. } | JdsExpr::Match { .. } | JdsExpr::Snapshot(_)) {
                         stmts.push(JdsStmt::Expr(expr));
                     } else {
-                        return Err(self.err("문장 끝에 ; 또는 }가 필요합니다"));
+                        return Err(self.err("expected ; or } at end of statement"));
                     }
                 }
             }
         }
-        self.expect(JdsTok::RBrace, "}가 필요합니다")?;
+        self.expect(JdsTok::RBrace, "expected }")?;
         Ok(JdsBlock { stmts, tail })
     }
 
@@ -950,25 +950,25 @@ impl JdsParser {
                 // Tuple destructuring: `let (a, b) = expr;`
                 if *self.peek() == JdsTok::LParen {
                     self.bump();
-                    let a = self.expect_ident("튜플 첫 번째 변수 이름이 필요합니다")?;
-                    self.expect(JdsTok::Comma, "튜플 구조분해에 ,가 필요합니다")?;
-                    let b = self.expect_ident("튜플 두 번째 변수 이름이 필요합니다")?;
-                    self.expect(JdsTok::RParen, ")가 필요합니다")?;
-                    self.expect(JdsTok::Assign, "=가 필요합니다")?;
+                    let a = self.expect_ident("expected first tuple variable name")?;
+                    self.expect(JdsTok::Comma, "expected , in tuple destructuring")?;
+                    let b = self.expect_ident("expected second tuple variable name")?;
+                    self.expect(JdsTok::RParen, "expected )")?;
+                    self.expect(JdsTok::Assign, "expected =")?;
                     let expr = self.parse_expr()?;
-                    self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                    self.expect(JdsTok::Semi, "expected ;")?;
                     return Ok(JdsStmt::LetTupleDestruct(a, b, expr));
                 }
-                let name = self.expect_ident("변수 이름이 필요합니다")?;
+                let name = self.expect_ident("expected variable name")?;
                 // Struct destructuring: `let Point { x, y: py } = expr;`
                 if *self.peek() == JdsTok::LBrace && self.known_structs.contains(&name) {
                     self.bump();
                     let mut bindings = Vec::new();
                     while *self.peek() != JdsTok::RBrace && *self.peek() != JdsTok::Eof {
-                        let fname = self.expect_ident("구조체 필드 이름이 필요합니다")?;
+                        let fname = self.expect_ident("expected struct field name")?;
                         let bind = if *self.peek() == JdsTok::Colon {
                             self.bump();
-                            self.expect_ident("바인딩 변수 이름이 필요합니다")?
+                            self.expect_ident("expected binding variable name")?
                         } else {
                             fname.clone()
                         };
@@ -979,43 +979,43 @@ impl JdsParser {
                             break;
                         }
                     }
-                    self.expect(JdsTok::RBrace, "}가 필요합니다")?;
-                    self.expect(JdsTok::Assign, "=가 필요합니다")?;
+                    self.expect(JdsTok::RBrace, "expected }")?;
+                    self.expect(JdsTok::Assign, "expected =")?;
                     let expr = self.parse_expr()?;
-                    self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                    self.expect(JdsTok::Semi, "expected ;")?;
                     return Ok(JdsStmt::LetStructDestruct(name, bindings, expr));
                 }
                 let ty = if *self.peek() == JdsTok::Colon {
                     self.bump();
-                    Some(self.expect_ident("변수 타입이 필요합니다")?)
+                    Some(self.expect_ident("expected variable type")?)
                 } else {
                     None
                 };
-                self.expect(JdsTok::Assign, "=가 필요합니다")?;
+                self.expect(JdsTok::Assign, "expected =")?;
                 let expr = self.parse_expr()?;
-                self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                self.expect(JdsTok::Semi, "expected ;")?;
                 Ok(JdsStmt::Let(name, ty, expr))
             }
             JdsTok::Assert => {
                 self.bump();
-                self.expect(JdsTok::LParen, "assert(가 필요합니다")?;
+                self.expect(JdsTok::LParen, "expected assert(")?;
                 let cond = self.parse_expr()?;
-                self.expect(JdsTok::RParen, ")가 필요합니다")?;
-                self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                self.expect(JdsTok::RParen, "expected )")?;
+                self.expect(JdsTok::Semi, "expected ;")?;
                 Ok(JdsStmt::Assert(cond))
             }
             JdsTok::Print => {
                 self.bump();
-                self.expect(JdsTok::LParen, "print(가 필요합니다")?;
+                self.expect(JdsTok::LParen, "expected print(")?;
                 let expr = self.parse_expr()?;
-                self.expect(JdsTok::RParen, ")가 필요합니다")?;
-                self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                self.expect(JdsTok::RParen, "expected )")?;
+                self.expect(JdsTok::Semi, "expected ;")?;
                 Ok(JdsStmt::Print(expr))
             }
             JdsTok::Return => {
                 self.bump();
                 let expr = self.parse_expr()?;
-                self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                self.expect(JdsTok::Semi, "expected ;")?;
                 Ok(JdsStmt::Return(expr))
             }
             JdsTok::Repeat => {
@@ -1026,7 +1026,7 @@ impl JdsParser {
                 }
                 let count = self.parse_expr()?;
                 if has_paren {
-                    self.expect(JdsTok::RParen, ")가 필요합니다")?;
+                    self.expect(JdsTok::RParen, "expected )")?;
                 }
                 let blk = self.parse_block()?;
                 if *self.peek() == JdsTok::Semi {
@@ -1036,14 +1036,14 @@ impl JdsParser {
             }
             JdsTok::For => {
                 self.bump();
-                let var = self.expect_ident("for 루프 변수 이름이 필요합니다")?;
-                self.expect(JdsTok::In, "for 변수 뒤에 in이 필요합니다")?;
+                let var = self.expect_ident("expected for loop variable name")?;
+                self.expect(JdsTok::In, "expected in after for variable")?;
                 let start = self.parse_expr()?;
                 let inclusive = match self.bump() {
                     JdsTok::DotDot => false,
                     JdsTok::DotDotEq => true,
                     other => {
-                        return Err(self.err(format!("for 범위에 .. 또는 ..=가 필요합니다 (현재: {other:?})")))
+                        return Err(self.err(format!("expected .. or ..= in for range (got: {other:?})")))
                     }
                 };
                 let end = self.parse_expr()?;
@@ -1062,7 +1062,7 @@ impl JdsParser {
             JdsTok::While => {
                 self.bump();
                 let cond = self.parse_expr()?;
-                self.expect(JdsTok::Max, "JDS while은 결정적 종료를 위해 `while cond max N { ... }` 형식이어야 합니다")?;
+                self.expect(JdsTok::Max, "JDS while must use `while cond max N { ... }` for deterministic termination")?;
                 let max_iters = self.parse_expr()?;
                 let body = self.parse_block()?;
                 if *self.peek() == JdsTok::Semi {
@@ -1071,18 +1071,18 @@ impl JdsParser {
                 Ok(JdsStmt::While { cond, max_iters, body })
             }
             JdsTok::Ident(_) if compound_assign_op(self.peek_at(1)).is_some() => {
-                let name = self.expect_ident("변수 이름")?;
+                let name = self.expect_ident("variable name")?;
                 let op = compound_assign_op(self.peek()).unwrap();
                 self.bump();
                 let expr = self.parse_expr()?;
-                self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                self.expect(JdsTok::Semi, "expected ;")?;
                 Ok(JdsStmt::CompoundAssign(name, op, expr))
             }
             JdsTok::Ident(_) if *self.peek_at(1) == JdsTok::Assign => {
-                let name = self.expect_ident("변수 이름")?;
+                let name = self.expect_ident("variable name")?;
                 self.bump();
                 let expr = self.parse_expr()?;
-                self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                self.expect(JdsTok::Semi, "expected ;")?;
                 Ok(JdsStmt::Assign(name, expr))
             }
             _ => {
@@ -1091,7 +1091,7 @@ impl JdsParser {
                     if let JdsExpr::Index(target, index) = expr {
                         self.bump();
                         let val = self.parse_expr()?;
-                        self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                        self.expect(JdsTok::Semi, "expected ;")?;
                         return Ok(JdsStmt::IndexAssign(*target, *index, val));
                     }
                 }
@@ -1100,7 +1100,7 @@ impl JdsParser {
                         self.bump();
                     }
                 } else {
-                    self.expect(JdsTok::Semi, ";가 필요합니다")?;
+                    self.expect(JdsTok::Semi, "expected ;")?;
                 }
                 Ok(JdsStmt::Expr(expr))
             }
@@ -1123,7 +1123,7 @@ impl JdsParser {
         if *self.peek() == JdsTok::Question {
             self.bump();
             let then_e = self.parse_expr()?;
-            self.expect(JdsTok::Colon, "삼항 연산자 ? 뒤에 :가 필요합니다")?;
+            self.expect(JdsTok::Colon, "expected : after ternary operator ?")?;
             let else_e = self.parse_expr()?;
             return Ok(JdsExpr::If {
                 cond: Box::new(cond),
@@ -1135,13 +1135,13 @@ impl JdsParser {
     }
 
     fn parse_match_expr(&mut self) -> Result<JdsExpr, JudeccaError> {
-        self.expect(JdsTok::Match, "match가 필요합니다")?;
+        self.expect(JdsTok::Match, "expected match")?;
         let scrutinee = self.parse_expr()?;
-        self.expect(JdsTok::LBrace, "match 뒤에 {가 필요합니다")?;
+        self.expect(JdsTok::LBrace, "expected { after match")?;
         let mut arms = Vec::new();
         while *self.peek() != JdsTok::RBrace && *self.peek() != JdsTok::Eof {
             let pat = self.parse_match_pat()?;
-            self.expect(JdsTok::FatArrow, "match 패턴 뒤에 =>가 필요합니다")?;
+            self.expect(JdsTok::FatArrow, "expected => after match pattern")?;
             let body = if *self.peek() == JdsTok::LBrace {
                 self.parse_block()?
             } else {
@@ -1153,7 +1153,7 @@ impl JdsParser {
                 self.bump();
             }
         }
-        self.expect(JdsTok::RBrace, "match 뒤에 }가 필요합니다")?;
+        self.expect(JdsTok::RBrace, "expected } after match")?;
         Ok(JdsExpr::Match {
             scrutinee: Box::new(scrutinee),
             arms,
@@ -1170,8 +1170,8 @@ impl JdsParser {
                 let is_ok = s == "Ok";
                 self.bump();
                 self.bump(); // (
-                let bind = self.expect_ident("Ok/Err 바인딩 변수 이름이 필요합니다")?;
-                self.expect(JdsTok::RParen, ")가 필요합니다")?;
+                let bind = self.expect_ident("expected Ok/Err binding variable name")?;
+                self.expect(JdsTok::RParen, "expected )")?;
                 return Ok(if is_ok { JdsPat::OkBind(bind) } else { JdsPat::ErrBind(bind) });
             }
         }
@@ -1199,7 +1199,7 @@ impl JdsParser {
     }
 
     fn parse_if_expr(&mut self) -> Result<JdsExpr, JudeccaError> {
-        self.expect(JdsTok::If, "if가 필요합니다")?;
+        self.expect(JdsTok::If, "expected if")?;
         let cond = self.parse_expr()?;
         let then_blk = self.parse_block()?;
         let else_blk = if *self.peek() == JdsTok::Else {
@@ -1376,7 +1376,7 @@ impl JdsParser {
                 JdsTok::LBracket => {
                     self.bump();
                     let idx = self.parse_expr()?;
-                    self.expect(JdsTok::RBracket, "]가 필요합니다")?;
+                    self.expect(JdsTok::RBracket, "expected ]")?;
                     expr = JdsExpr::Index(Box::new(expr), Box::new(idx));
                 }
                 JdsTok::Dot => {
@@ -1391,7 +1391,7 @@ impl JdsParser {
                         expr = JdsExpr::Field(Box::new(expr), fname);
                         continue;
                     }
-                    let member = self.expect_ident("필드/메서드 이름이 필요합니다")?;
+                    let member = self.expect_ident("expected field or method name")?;
                     if *self.peek() == JdsTok::LParen {
                         self.bump();
                         let mut args = Vec::new();
@@ -1403,7 +1403,7 @@ impl JdsParser {
                                 break;
                             }
                         }
-                        self.expect(JdsTok::RParen, ")가 필요합니다")?;
+                        self.expect(JdsTok::RParen, "expected )")?;
                         expr = JdsExpr::Method(Box::new(expr), member, args);
                     } else {
                         expr = JdsExpr::Field(Box::new(expr), member);
@@ -1432,7 +1432,7 @@ impl JdsParser {
                         break;
                     }
                 }
-                self.expect(JdsTok::RBracket, "]가 필요합니다")?;
+                self.expect(JdsTok::RBracket, "expected ]")?;
                 Ok(JdsExpr::ArrayLit(elems))
             }
             JdsTok::LParen => {
@@ -1440,10 +1440,10 @@ impl JdsParser {
                 if *self.peek() == JdsTok::Comma {
                     self.bump();
                     let e2 = self.parse_expr()?;
-                    self.expect(JdsTok::RParen, ")가 필요합니다")?;
+                    self.expect(JdsTok::RParen, "expected )")?;
                     return Ok(JdsExpr::TupleLit(Box::new(e), Box::new(e2)));
                 }
-                self.expect(JdsTok::RParen, ")가 필요합니다")?;
+                self.expect(JdsTok::RParen, "expected )")?;
                 Ok(e)
             }
             JdsTok::WordKw => {
@@ -1458,7 +1458,7 @@ impl JdsParser {
                             break;
                         }
                     }
-                    self.expect(JdsTok::RParen, ")가 필요합니다")?;
+                    self.expect(JdsTok::RParen, "expected )")?;
                     Ok(JdsExpr::Call("word".to_owned(), args))
                 } else {
                     Ok(JdsExpr::Var("word".to_owned()))
@@ -1467,7 +1467,7 @@ impl JdsParser {
             JdsTok::Ident(name) => {
                 if *self.peek() == JdsTok::ColonColon {
                     self.bump();
-                    let member = self.expect_ident(":: 뒤에 항목 이름이 필요합니다")?;
+                    let member = self.expect_ident("expected item name after ::")?;
                     if *self.peek() == JdsTok::LParen {
                         self.bump();
                         let mut args = Vec::new();
@@ -1479,7 +1479,7 @@ impl JdsParser {
                                 break;
                             }
                         }
-                        self.expect(JdsTok::RParen, ")가 필요합니다")?;
+                        self.expect(JdsTok::RParen, "expected )")?;
                         return Ok(JdsExpr::AssocCall(name, member, args));
                     }
                     return Ok(JdsExpr::Path(name, member));
@@ -1495,13 +1495,13 @@ impl JdsParser {
                             break;
                         }
                     }
-                    self.expect(JdsTok::RParen, ")가 필요합니다")?;
+                    self.expect(JdsTok::RParen, "expected )")?;
                     Ok(JdsExpr::Call(name, args))
                 } else if *self.peek() == JdsTok::LBrace && self.known_structs.contains(&name) {
                     self.bump();
                     let mut fields = Vec::new();
                     while *self.peek() != JdsTok::RBrace && *self.peek() != JdsTok::Eof {
-                        let fname = self.expect_ident("필드 이름이 필요합니다")?;
+                        let fname = self.expect_ident("expected field name")?;
                         let fval = if *self.peek() == JdsTok::Colon {
                             self.bump();
                             self.parse_expr()?
@@ -1515,13 +1515,13 @@ impl JdsParser {
                             break;
                         }
                     }
-                    self.expect(JdsTok::RBrace, "}가 필요합니다")?;
+                    self.expect(JdsTok::RBrace, "expected }")?;
                     Ok(JdsExpr::StructLit(name, fields))
                 } else {
                     Ok(JdsExpr::Var(name))
                 }
             }
-            other => Err(self.err(format!("표현식이 필요합니다 (현재 토큰: {other:?})"))),
+            other => Err(self.err(format!("expected expression (current token: {other:?})"))),
         }
     }
 }
@@ -1764,7 +1764,7 @@ impl LowerCtx {
         if raw.len() > 255 {
             return Err(JudeccaError::new(
                 "E1001",
-                "JDS: 바이트/문자열 리터럴은 현재 최대 255바이트까지 지원합니다",
+                "JDS: byte/string literals currently support up to 255 bytes",
                 None,
             ));
         }
@@ -1932,7 +1932,7 @@ impl LowerCtx {
             }
             JdsExpr::Path(en, var) => {
                 let v = self.enum_vals.get(&(en.clone(), var.clone())).ok_or_else(|| {
-                    JudeccaError::new("E1001", format!("JDS: 알 수 없는 enum 항목 `{en}::{var}`"), None)
+                    JudeccaError::new("E1001", format!("JDS: unknown enum variant `{en}::{var}`"), None)
                 })?;
                 out.push_str(&format!("{v}"));
             }
@@ -1952,7 +1952,7 @@ impl LowerCtx {
             }
             JdsExpr::ArrayLit(elems) => {
                 if elems.len() > 255 {
-                    return Err(JudeccaError::new("E1001", "JDS: 배열 리터럴은 최대 255개까지 지원합니다", None));
+                    return Err(JudeccaError::new("E1001", "JDS: array literals support up to 255 elements", None));
                 }
                 let arr_ty = self.infer_type(expr);
                 let (new_op, set_op, elem_ty) = match arr_ty.as_str() {
@@ -2073,7 +2073,7 @@ impl LowerCtx {
                     out.push_str(&format!("$hc<{hc_id},{hc_argc}>"));
                     return Ok(());
                 }
-                // `bytes("hello")` / `utf8("안녕")`
+                // `bytes("hello")` / `utf8("hello")`
                 if name == "bytes" && args.len() == 1 {
                     if let JdsExpr::StrLit(raw) | JdsExpr::ByteStrLit(raw) = &args[0] {
                         let tmp = self.alloc_bytes_lit(raw)?;
@@ -2177,7 +2177,7 @@ impl LowerCtx {
                 } else {
                     return Err(JudeccaError::new(
                         "E1001",
-                        format!("JDS: 알 수 없는 필드 접근 `{tt}.{field}` (변수 타입을 명시해 주세요)"),
+                        format!("JDS: unknown field access `{tt}.{field}` (please specify the variable type explicitly)"),
                         None,
                     ));
                 }
@@ -2238,12 +2238,12 @@ impl LowerCtx {
             }
             JdsExpr::StructLit(name, provided) => {
                 let order = self.records.get(name).cloned().ok_or_else(|| {
-                    JudeccaError::new("E1001", format!("JDS: 선언되지 않은 struct `{name}`"), None)
+                    JudeccaError::new("E1001", format!("JDS: undeclared struct `{name}`"), None)
                 })?;
                 if provided.len() != order.len() {
                     return Err(JudeccaError::new(
                         "E1001",
-                        format!("JDS: struct `{name}` 필드 개수가 맞지 않습니다"),
+                        format!("JDS: struct `{name}` field count mismatch"),
                         None,
                     ));
                 }
@@ -2254,7 +2254,7 @@ impl LowerCtx {
                         .ok_or_else(|| {
                             JudeccaError::new(
                                 "E1001",
-                                format!("JDS: struct `{name}`에 필드 `{field_name}`가 누락되었습니다"),
+                                format!("JDS: struct `{name}` is missing field `{field_name}`"),
                                 None,
                             )
                         })?;
@@ -2397,7 +2397,7 @@ impl LowerCtx {
             }
             JdsStmt::Repeat(count_expr, blk) => {
                 let count = self.eval_const(count_expr).ok_or_else(|| {
-                    JudeccaError::new("E1001", "JDS: repeat 횟수는 컴파일 타임 상수여야 합니다", None)
+                    JudeccaError::new("E1001", "JDS: repeat count must be a compile-time constant", None)
                 })?;
                 body_out.push_str(&format!("{count}#{{ "));
                 self.emit_block(blk, &mut body_out)?;
@@ -2405,17 +2405,17 @@ impl LowerCtx {
             }
             JdsStmt::For { var, start, end, inclusive, step, body } => {
                 let s = self.eval_const(start).ok_or_else(|| {
-                    JudeccaError::new("E1001", "JDS: for 시작값은 상수여야 합니다", None)
+                    JudeccaError::new("E1001", "JDS: for start value must be a constant", None)
                 })?;
                 let e = self.eval_const(end).ok_or_else(|| {
-                    JudeccaError::new("E1001", "JDS: for 끝값은 상수여야 합니다", None)
+                    JudeccaError::new("E1001", "JDS: for end value must be a constant", None)
                 })?;
                 let st = if let Some(se) = step {
                     let v = self.eval_const(se).ok_or_else(|| {
-                        JudeccaError::new("E1001", "JDS: for step은 상수여야 합니다", None)
+                        JudeccaError::new("E1001", "JDS: for step must be a constant", None)
                     })?;
                     if v == 0 {
-                        return Err(JudeccaError::new("E1001", "JDS: for step은 0일 수 없습니다", None));
+                        return Err(JudeccaError::new("E1001", "JDS: for step cannot be 0", None));
                     }
                     v
                 } else {
@@ -2437,7 +2437,7 @@ impl LowerCtx {
             }
             JdsStmt::While { cond, max_iters, body } => {
                 let limit = self.eval_const(max_iters).ok_or_else(|| {
-                    JudeccaError::new("E1001", "JDS: while max 상한은 상수여야 합니다", None)
+                    JudeccaError::new("E1001", "JDS: while max bound must be a constant", None)
                 })?;
                 let mut cond_out = String::new();
                 self.emit_expr(cond, &mut cond_out)?;
@@ -2553,7 +2553,7 @@ pub fn lower_jds_to_jud(source: &str) -> Result<String, JudeccaError> {
         let v = ctx.eval_const(expr).ok_or_else(|| {
             JudeccaError::new(
                 "E1001",
-                format!("JDS: const `{name}`은 컴파일 타임 정수 상수식이어야 합니다"),
+                format!("JDS: const `{name}` must be a compile-time integer constant expression"),
                 None,
             )
         })?;
@@ -2566,7 +2566,7 @@ pub fn lower_jds_to_jud(source: &str) -> Result<String, JudeccaError> {
                 ctx.eval_const(e).ok_or_else(|| {
                     JudeccaError::new(
                         "E1001",
-                        format!("JDS: enum `{}::{vname}` 값은 상수식이어야 합니다", en.name),
+                        format!("JDS: enum `{}::{vname}` value must be a constant expression", en.name),
                         None,
                     )
                 })?
@@ -2775,7 +2775,7 @@ pub fn decode_j9_maze_to_jud(maze: &str) -> Result<String, JudeccaError> {
         }
     }
     if grid.is_empty() {
-        return Err(JudeccaError::new("E1001", "J9 미로 격자를 찾을 수 없습니다", None));
+        return Err(JudeccaError::new("E1001", "J9 maze grid not found", None));
     }
     let h = grid.len() as isize;
     let w = grid[0].len() as isize;
@@ -2786,7 +2786,7 @@ pub fn decode_j9_maze_to_jud(maze: &str) -> Result<String, JudeccaError> {
 
     for _ in 0..max_steps {
         if r < 0 || r >= h || c < 0 || c >= w {
-            return Err(JudeccaError::new("E1001", "J9 미로 탐색이 격자 밖으로 이탈했습니다", None));
+            return Err(JudeccaError::new("E1001", "J9 maze traversal went out of grid bounds", None));
         }
         let ch = grid[r as usize][c as usize];
         match ch {
@@ -2818,7 +2818,7 @@ pub fn decode_j9_maze_to_jud(maze: &str) -> Result<String, JudeccaError> {
     }
 
     if nibbles.len() % 2 != 0 {
-        return Err(JudeccaError::new("E1001", "J9 미로 룬 길이가 올바르지 않습니다", None));
+        return Err(JudeccaError::new("E1001", "J9 maze rune length is invalid", None));
     }
     let mut bytes = Vec::with_capacity(nibbles.len() / 2);
     for (idx, chunk) in nibbles.chunks_exact(2).enumerate() {
@@ -2826,7 +2826,7 @@ pub fn decode_j9_maze_to_jud(maze: &str) -> Result<String, JudeccaError> {
         bytes.push(m ^ j9_mask(idx));
     }
     String::from_utf8(bytes)
-        .map_err(|_| JudeccaError::new("E1001", "J9 미로 디코딩 결과가 유효한 UTF-8이 아닙니다", None))
+        .map_err(|_| JudeccaError::new("E1001", "J9 maze decoded output is not valid UTF-8", None))
 }
 
 /// Hide a `.j9` maze inside invisible Zero-Width Unicode characters disguised as benign comments.
@@ -2840,10 +2840,10 @@ pub fn encode_j9_maze_to_stealth(maze: &str) -> String {
         zw.push(ZW_CHARS[(b & 3) as usize]);
     }
     let cover = [
-        "// 프로젝트 설정 파일 (자동 생성)",
-        "// 환경 초기화 완료 — 수정하지 마세요",
-        "// 버전: 1.0.0",
-        "// 상태: 정상",
+        "// Project configuration file (auto-generated)",
+        "// Environment initialization complete - do not modify",
+        "// Version: 1.0.0",
+        "// Status: OK",
     ];
     let chunk_chars = (zw.chars().count() / cover.len()).max(1);
     let zw_vec: Vec<char> = zw.chars().collect();
@@ -2874,14 +2874,14 @@ pub fn decode_j9_stealth_to_maze(source: &str) -> Result<String, JudeccaError> {
         }
     }
     if crumbs.len() < 4 || crumbs.len() % 4 != 0 {
-        return Err(JudeccaError::new("E1001", "J9 유령 코드 스트림이 손상되었습니다", None));
+        return Err(JudeccaError::new("E1001", "J9 ghost code stream is corrupted", None));
     }
     let mut bytes = Vec::with_capacity(crumbs.len() / 4);
     for chunk in crumbs.chunks_exact(4) {
         bytes.push((chunk[0] << 6) | (chunk[1] << 4) | (chunk[2] << 2) | chunk[3]);
     }
     String::from_utf8(bytes)
-        .map_err(|_| JudeccaError::new("E1001", "J9 유령 코드 디코딩 실패", None))
+        .map_err(|_| JudeccaError::new("E1001", "J9 ghost code decoding failed", None))
 }
 
 
@@ -2923,7 +2923,7 @@ fn parse_sexprs(src: &str) -> Result<Vec<SExpr>, JudeccaError> {
     fn parse_one(bytes: &[u8], i: &mut usize, line: &mut usize) -> Result<SExpr, JudeccaError> {
         skip_ws(bytes, i, line);
         if *i >= bytes.len() {
-            return Err(JudeccaError::new("E1001", format!("JAI 줄 {}: 예기치 않은 EOF", *line), None));
+            return Err(JudeccaError::new("E1001", format!("JAI line {}: unexpected EOF", *line), None));
         }
         let b = bytes[*i];
         if b == b'(' {
@@ -2932,7 +2932,7 @@ fn parse_sexprs(src: &str) -> Result<Vec<SExpr>, JudeccaError> {
             loop {
                 skip_ws(bytes, i, line);
                 if *i >= bytes.len() {
-                    return Err(JudeccaError::new("E1001", format!("JAI 줄 {}: 닫히지 않은 '('", *line), None));
+                    return Err(JudeccaError::new("E1001", format!("JAI line {}: unclosed '('", *line), None));
                 }
                 if bytes[*i] == b')' {
                     *i += 1;
@@ -2955,7 +2955,7 @@ fn parse_sexprs(src: &str) -> Result<Vec<SExpr>, JudeccaError> {
             *i += 1;
         }
         let tok = std::str::from_utf8(&bytes[start..*i]).map_err(|_| {
-            JudeccaError::new("E1001", format!("JAI 줄 {}: UTF-8 오류", *line), None)
+            JudeccaError::new("E1001", format!("JAI line {}: UTF-8 error", *line), None)
         })?;
         if let Some(hex) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
             let clean: String = hex.chars().filter(|&c| c != '_').collect();
@@ -3009,7 +3009,7 @@ impl JaiLowerCtx {
         match e {
             SExpr::Num(n) => Ok(*n),
             SExpr::Atom(s) => self.consts.get(s).copied().ok_or_else(|| {
-                JudeccaError::new("E1001", format!("JAI: {msg} (알 수 없는 상수 {s})"), None)
+                JudeccaError::new("E1001", format!("JAI: {msg} (unknown constant {s})"), None)
             }),
             _ => Err(JudeccaError::new("E1001", format!("JAI: {msg}"), None)),
         }
@@ -3030,12 +3030,12 @@ impl JaiLowerCtx {
                 out.push_str(&tmp);
             }
             SExpr::List(items) if !items.is_empty() => {
-                let head = Self::expect_atom(&items[0], "연산자/키워드가 필요합니다")?;
+                let head = Self::expect_atom(&items[0], "expected operator or keyword")?;
                 match head {
                     "+" | "-" | "*" | "/" | "%" | "^" | "&" | "|" | "<<" | ">>"
                     | "!=" | "<" | "<=" | ">" | ">=" => {
                         if items.len() != 3 {
-                            return Err(JudeccaError::new("E1001", format!("JAI: ({head} a b) 형식 필요"), None));
+                            return Err(JudeccaError::new("E1001", format!("JAI: expected ({head} a b) form"), None));
                         }
                         self.emit_expr(&items[1], out)?;
                         out.push(' ');
@@ -3045,7 +3045,7 @@ impl JaiLowerCtx {
                     }
                     "==" | "=" => {
                         if items.len() != 3 {
-                            return Err(JudeccaError::new("E1001", "JAI: (== a b) 형식 필요", None));
+                            return Err(JudeccaError::new("E1001", "JAI: expected (== a b) form", None));
                         }
                         self.emit_expr(&items[1], out)?;
                         out.push(' ');
@@ -3063,7 +3063,7 @@ impl JaiLowerCtx {
                     }
                     "~" | "~1" | "~2" | "~3" => {
                         if items.len() != 3 {
-                            return Err(JudeccaError::new("E1001", format!("JAI: ({head} a b) 형식 필요"), None));
+                            return Err(JudeccaError::new("E1001", format!("JAI: expected ({head} a b) form"), None));
                         }
                         self.emit_expr(&items[1], out)?;
                         out.push(' ');
@@ -3103,7 +3103,7 @@ impl JaiLowerCtx {
                     }
                     "match" => {
                         if items.len() < 3 {
-                            return Err(JudeccaError::new("E1001", "JAI: (match expr (case ...) ...) 필요", None));
+                            return Err(JudeccaError::new("E1001", "JAI: expected (match expr (case ...) ...)", None));
                         }
                         let tmp = self.fresh("m");
                         let mut sc = String::new();
@@ -3141,7 +3141,7 @@ impl JaiLowerCtx {
                     }
                     "if" => {
                         if items.len() < 3 {
-                            return Err(JudeccaError::new("E1001", "JAI: (if cond then [else]) 필요", None));
+                            return Err(JudeccaError::new("E1001", "JAI: expected (if cond then [else])", None));
                         }
                         self.emit_expr(&items[1], out)?;
                         out.push_str(" ?{ ");
@@ -3158,7 +3158,7 @@ impl JaiLowerCtx {
                         out.push_str(" }");
                     }
                     "call" => {
-                        let fname = Self::expect_atom(&items[1], "call 함수 이름 필요")?;
+                        let fname = Self::expect_atom(&items[1], "expected call function name")?;
                         for a in &items[2..] {
                             self.emit_expr(a, out)?;
                             out.push(' ');
@@ -3177,7 +3177,7 @@ impl JaiLowerCtx {
                     }
                 }
             }
-            _ => return Err(JudeccaError::new("E1001", "JAI: 빈 리스트 표현식", None)),
+            _ => return Err(JudeccaError::new("E1001", "JAI: empty list expression", None)),
         }
         Ok(())
     }
@@ -3198,14 +3198,14 @@ impl JaiLowerCtx {
         }
         let arm = match &arms[0] {
             SExpr::List(v) if !v.is_empty() => v,
-            _ => return Err(JudeccaError::new("E1001", "JAI: match arm은 리스트여야 합니다", None)),
+            _ => return Err(JudeccaError::new("E1001", "JAI: match arm must be a list", None)),
         };
         let rest = &arms[1..];
-        let tag = Self::expect_atom(&arm[0], "match arm 태그 필요")?;
+        let tag = Self::expect_atom(&arm[0], "expected match arm tag")?;
         match tag {
             "default" | "_" => self.emit_body(&arm[1..], out),
             "ok" => {
-                let bind = Self::expect_atom(&arm[1], "ok 바인딩 이름 필요")?;
+                let bind = Self::expect_atom(&arm[1], "expected ok binding name")?;
                 out.push_str(&format!("{tmp} :result_is_ok ?{{ "));
                 if bind != "_" {
                     out.push_str(&format!("[{bind}::{tmp} :result_unwrap]; "));
@@ -3217,7 +3217,7 @@ impl JaiLowerCtx {
                 Ok(())
             }
             "err" => {
-                let bind = Self::expect_atom(&arm[1], "err 바인딩 이름 필요")?;
+                let bind = Self::expect_atom(&arm[1], "expected err binding name")?;
                 if rest.is_empty() {
                     if bind != "_" {
                         out.push_str(&format!("[{bind}::{tmp} :result_error]; "));
@@ -3245,7 +3245,7 @@ impl JaiLowerCtx {
                 out.push_str(" }");
                 Ok(())
             }
-            other => Err(JudeccaError::new("E1001", format!("JAI: 알 수 없는 match arm `{other}`"), None)),
+            other => Err(JudeccaError::new("E1001", format!("JAI: unknown match arm `{other}`"), None)),
         }
     }
 
@@ -3272,7 +3272,7 @@ impl JaiLowerCtx {
             if let Some(SExpr::Atom(head)) = items.first() {
                 match head.as_str() {
                     "let" => {
-                        let name = Self::expect_atom(&items[1], "let 변수 이름 필요")?;
+                        let name = Self::expect_atom(&items[1], "expected let variable name")?;
                         bout.push_str(&format!("[{name}::"));
                         self.emit_expr(&items[2], &mut bout)?;
                         bout.push_str("]; ");
@@ -3281,7 +3281,7 @@ impl JaiLowerCtx {
                         return Ok(());
                     }
                     "set" => {
-                        let name = Self::expect_atom(&items[1], "set 변수 이름 필요")?;
+                        let name = Self::expect_atom(&items[1], "expected set variable name")?;
                         self.emit_expr(&items[2], &mut bout)?;
                         bout.push_str(&format!(" -> {name}; "));
                         self.flush(out);
@@ -3311,7 +3311,7 @@ impl JaiLowerCtx {
                     }
                     "while" => {
                         // (while cond max N body...)
-                        let limit = self.expect_num(&items[3], "while max 상수 필요")?;
+                        let limit = self.expect_num(&items[3], "expected while max constant")?;
                         let mut cond_s = String::new();
                         self.emit_expr(&items[1], &mut cond_s)?;
                         bout.push_str(&format!("{limit}#{{ {cond_s} ?{{ "));
@@ -3322,7 +3322,7 @@ impl JaiLowerCtx {
                         return Ok(());
                     }
                     "repeat" => {
-                        let n = self.expect_num(&items[1], "repeat 상수 횟수 필요")?;
+                        let n = self.expect_num(&items[1], "expected repeat constant count")?;
                         bout.push_str(&format!("{n}#{{ "));
                         self.emit_body(&items[2..], &mut bout)?;
                         bout.push_str(" }; ");
@@ -3331,9 +3331,9 @@ impl JaiLowerCtx {
                         return Ok(());
                     }
                     "for" => {
-                        let var = Self::expect_atom(&items[1], "for 변수 필요")?;
-                        let s = self.expect_num(&items[2], "for 시작 상수 필요")?;
-                        let e = self.expect_num(&items[3], "for 끝 상수 필요")?;
+                        let var = Self::expect_atom(&items[1], "expected for variable")?;
+                        let s = self.expect_num(&items[2], "expected for start constant")?;
+                        let e = self.expect_num(&items[3], "expected for end constant")?;
                         let cnt = e.saturating_sub(s);
                         bout.push_str(&format!("[{var}::{s}]; {cnt}#{{ "));
                         self.emit_body(&items[4..], &mut bout)?;
@@ -3388,11 +3388,11 @@ impl JaiLowerCtx {
 pub fn lower_jai_to_jud(source: &str) -> Result<String, JudeccaError> {
     let forms = parse_sexprs(source)?;
     if forms.len() != 1 {
-        return Err(JudeccaError::new("E1001", "JAI: 최상위 (judecca-ai ...) 블록이 하나 필요합니다", None));
+        return Err(JudeccaError::new("E1001", "JAI: expected a single top-level (judecca-ai ...) block", None));
     }
     let root = match &forms[0] {
         SExpr::List(v) if matches!(v.first(), Some(SExpr::Atom(h)) if h == "judecca-ai") => v,
-        _ => return Err(JudeccaError::new("E1001", "JAI: (judecca-ai v1 ...) 로 시작해야 합니다", None)),
+        _ => return Err(JudeccaError::new("E1001", "JAI: must start with (judecca-ai v1 ...)", None)),
     };
 
     let mut ctx = JaiLowerCtx {
@@ -3412,21 +3412,21 @@ pub fn lower_jai_to_jud(source: &str) -> Result<String, JudeccaError> {
             SExpr::List(v) if !v.is_empty() => v,
             _ => continue,
         };
-        let head = JaiLowerCtx::expect_atom(&list[0], "최상위 항목 이름 필요")?;
+        let head = JaiLowerCtx::expect_atom(&list[0], "expected top-level item name")?;
         match head {
             "word" => {}
             "jud-raw" => {
                 if let Some(SExpr::Str(raw)) = list.get(1) {
                     return String::from_utf8(raw.clone())
-                        .map_err(|_| JudeccaError::new("E1001", "JAI: jud-raw UTF-8 오류", None));
+                        .map_err(|_| JudeccaError::new("E1001", "JAI: jud-raw UTF-8 error", None));
                 }
             }
             "import" => {
-                let m = JaiLowerCtx::expect_atom(&list[1], "import 이름 필요")?;
+                let m = JaiLowerCtx::expect_atom(&list[1], "expected import name")?;
                 out.push_str(&format!("import {m};\n"));
             }
             "enum" => {
-                let ename = JaiLowerCtx::expect_atom(&list[1], "enum 이름 필요")?;
+                let ename = JaiLowerCtx::expect_atom(&list[1], "expected enum name")?;
                 let mut next_v = 0u64;
                 for vitem in &list[2..] {
                     match vitem {
@@ -3436,8 +3436,8 @@ pub fn lower_jai_to_jud(source: &str) -> Result<String, JudeccaError> {
                             next_v += 1;
                         }
                         SExpr::List(pair) if pair.len() >= 2 => {
-                            let vn = JaiLowerCtx::expect_atom(&pair[0], "enum 항목 이름")?;
-                            let val = ctx.expect_num(&pair[1], "enum 항목 값")?;
+                            let vn = JaiLowerCtx::expect_atom(&pair[0], "enum variant name")?;
+                            let val = ctx.expect_num(&pair[1], "enum variant value")?;
                             ctx.consts.insert(format!("{ename}::{vn}"), val);
                             ctx.consts.insert(format!("{ename}_{vn}"), val);
                             next_v = val + 1;
@@ -3447,33 +3447,33 @@ pub fn lower_jai_to_jud(source: &str) -> Result<String, JudeccaError> {
                 }
             }
             "const" => {
-                let k = JaiLowerCtx::expect_atom(&list[1], "const 이름 필요")?;
-                let v = ctx.expect_num(&list[2], "const 값 필요")?;
+                let k = JaiLowerCtx::expect_atom(&list[1], "expected const name")?;
+                let v = ctx.expect_num(&list[2], "expected const value")?;
                 ctx.consts.insert(k.to_owned(), v);
             }
             "record" | "struct" => {
-                let name = JaiLowerCtx::expect_atom(&list[1], "record 이름 필요")?;
+                let name = JaiLowerCtx::expect_atom(&list[1], "expected record name")?;
                 out.push_str(&format!("record {name} {{ "));
                 for f in &list[2..] {
                     if let SExpr::List(fv) = f {
-                        let fnm = JaiLowerCtx::expect_atom(&fv[0], "필드 이름")?;
-                        let fty = JaiLowerCtx::expect_atom(&fv[1], "필드 타입")?;
+                        let fnm = JaiLowerCtx::expect_atom(&fv[0], "field name")?;
+                        let fty = JaiLowerCtx::expect_atom(&fv[1], "field type")?;
                         out.push_str(&format!("{fnm}: {fty}; "));
                     }
                 }
                 out.push_str("};\n");
             }
             "fn" => {
-                let fname = JaiLowerCtx::expect_atom(&list[1], "fn 이름 필요")?;
+                let fname = JaiLowerCtx::expect_atom(&list[1], "expected fn name")?;
                 let params = match &list[2] {
                     SExpr::List(pv) => pv,
-                    _ => return Err(JudeccaError::new("E1001", "JAI: fn 매개변수 리스트 필요", None)),
+                    _ => return Err(JudeccaError::new("E1001", "JAI: expected fn parameter list", None)),
                 };
                 // Support `(fn name ((a word)) -> word [(meta ...)] body...)`
                 let mut cursor = 3usize;
                 let mut ret_ty = "void";
                 if matches!(list.get(cursor), Some(SExpr::Atom(a)) if a == "->") {
-                    ret_ty = JaiLowerCtx::expect_atom(&list[cursor + 1], "반환 타입 필요")?;
+                    ret_ty = JaiLowerCtx::expect_atom(&list[cursor + 1], "expected return type")?;
                     cursor += 2;
                 }
                 let mut is_dynamic = false;
@@ -3497,8 +3497,8 @@ pub fn lower_jai_to_jud(source: &str) -> Result<String, JudeccaError> {
                         out.push(' ');
                     }
                     if let SExpr::List(pv) = p {
-                        let pn = JaiLowerCtx::expect_atom(&pv[0], "파라미터 이름")?;
-                        let pt = JaiLowerCtx::expect_atom(&pv[1], "파라미터 타입")?;
+                        let pn = JaiLowerCtx::expect_atom(&pv[0], "parameter name")?;
+                        let pt = JaiLowerCtx::expect_atom(&pv[1], "parameter type")?;
                         out.push_str(&format!("{pn}:{pt}"));
                     }
                 }

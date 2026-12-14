@@ -6,137 +6,96 @@
   </picture>
 </p>
 
-<p align="center">
-  <strong>A zero-dependency, self-hosting 5-tier programming language where every build forges a unique compiler — copied source runs decoys, and generic unpackers break.</strong>
-</p>
+# Judecca FIR
 
-<p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0">Pre-built Releases</a> ·
-  <a href="docs/Getting-Started.md">Getting Started</a> ·
-  <a href="docs/Personal-Forge.md">Personal Forge</a> ·
-  <a href="docs/FIR2-Shield-and-Server-Lease.md">FIR2 Shield</a> ·
-  <a href="LICENSE">MIT License</a>
-</p>
+**Judecca FIR** is an open-source **5-Tier Multi-Syntax Language, Compiler & Obfuscated Binary Builder** — a single deterministic IR and toolchain supporting five distinct surface syntaxes with lossless bi-directional transpilation, cross-syntax module imports, standalone `FIR2` protected executables, and per-builder **Personal Forge (`FIRF1`)** customization.
 
----
+## 5-Tier Surface Syntaxes
 
-## Pure JUDECCA GUI Demo (0 Lines of C, ~43 KB Binary)
+| Tier | Extension | Style | Purpose |
+|---|---|---|---|
+| **1. Heaven** | `.jds` | Rust-like (`fn`, `let`, `struct`/`impl`, `enum`, `match`, `for`/`while`) | Everyday developer ergonomics |
+| **2. AI-Only** | `.jai` | Lisp S-expression (`(fn ...)`, `(let ...)`, `(call ...)`) | Structured AST editing for AI agents |
+| **3. Purgatory** | `.jud` | Forth-style postfix stack (`a b +`, `:fn`, `?{}:{}`) | Compact low-level core syntax |
+| **4. Inferno** | `.j9` | 2D Boustrophedon Rune Maze (`→◈❖...↓`) | Esoteric 2D visual syntax |
+| **5. Ghost** | `.j9` (`j9-stealth`) | Zero-Width Unicode invisible encoding | Invisible executable source |
 
-`examples/galaga.jds` is a complete 60 FPS Galaga arcade game written **100% in JUDECCA `.jds`** and compiled into a standalone **43 KB** Speck128-protected executable with shuffled GUI hostcalls:
+## Key Features
+- **14 Built-in Value Types**: `word`, `bool`, `u16`, `u32`, `u64`, `bytes`, `utf8`, `array`, `array_u16`, `array_u32`, `array_u64`, `result`, `record`, `void`
+- **Lossless 5×5 Transpiler**: `judecca transpile <file> --to jds|jai|jud|j9|j9-stealth`
+- **Cross-Syntax Module Imports**: `.jds`, `.jai`, `.jud`, `.j9`, and Ghost files can import and call each other seamlessly
+- **IDE Diagnostics & Extension**: `judecca check <file> --json` + bundled VS Code extension (`editors/vscode-judecca`)
+- **Web Playground**: `tools/fir-studio/studio.py` for live 5-Tier editing, transpiling, and VM execution
 
-<p align="center">
-  <img src="assets/galaga-demo.gif" alt="Pure JUDECCA Galaga Demo" width="300" />
-</p>
+## Quick Start
 
 ```bash
 cargo build --release
-./target/release/judecca build examples/galaga.jds --fir --with-stdlib --function main -o galaga
+./target/release/judecca --version
+./target/release/judecca check examples/record.jud --json
+./target/release/judecca transpile examples/record.jud --to jds
+./target/release/judecca transpile examples/record.jud --to jai
+./target/release/judecca transpile examples/record.jud --to j9
+```
+
+## FIR Shield v2 (`FIR2`) — Standalone Obfuscated Executables
+
+Build standalone stripped **Linux ELF64** or **Windows PE64 `.exe`** binaries wrapped in **FIR Shield v2 (`FIR2`)**:
+- **Speck128/128-CTR** per-function encryption with **Speck128 CBC-MAC64** authentication tags
+- **4-share algebraic key reconstruction** (`(S0 + S1) ^ (S2 * odd) ^ S3`)
+- **46-handler stateful MBA VM** with 2× homophone opcodes, masked `locals[]`/`stk[]` frames, shuffled function IDs, and argument-dependent decoy functions
+- **On-demand per-function decryption & immediate RAM wipe** on call/return
+- **`FIRL:` Time-Bound Server Lease Tokens** (`fir-keygen`, `fir-lease`, `--fir-key`) for runtime execution gating
+
+```bash
+# Linux ELF64
+./target/release/judecca build app.jds --fir --function main --print-result -o app
+
+# Windows PE64 .exe cross-compilation (requires x86_64-w64-mingw32-gcc)
+./target/release/judecca build app.jds --fir --windows --function main --print-result -o app.exe
+
+# Optional: FIRL server lease gating
+./target/release/judecca fir-keygen -o lease.key
+./target/release/judecca build app.jds --fir --fir-key lease.key --function main --print-result -o app_leased
+./target/release/judecca fir-lease --fir-key lease.key --ttl 3600
+```
+
+## Personal Forge (`FIRF1`) — Per-Builder Compiler Personalization
+
+Every build of Judecca FIR bakes a unique compile-time 256-bit `FIR_FORGE_SEED` into the compiler binary (customizable via `JUDECCA_FIR_FORGE_KEY` or `.fir_forge.key`), personalizing:
+- **Keyed Dual-Layer Ghost `.j9` (`forge-seal`)**: conceals real source inside a decoy `.j9` file using Speck128-CTR + Speck128-MAC64 encoded in Unicode Variation Selectors
+- **Forge-Keyed State/Epoch Dialect (`--forge-state`)**: personalizes state/epoch encoding for your build
+- **Per-Builder `FIR2` ISA & Key Derivation**: derives unique VM ISA tables and key shares per compiler build
+
+```bash
+# Inspect your compiler's baked Personal Forge fingerprint
+./target/release/judecca forge-info
+
+# Generate a new 256-bit Personal Forge key
+./target/release/judecca forge-keygen -o .fir_forge.key
+
+# Seal a source file into a dual-layer Ghost .j9 with a decoy file
+./target/release/judecca forge-seal secret.jds --decoy decoy.j9 -o sealed.j9
+
+# Transpile with Forge-Keyed State/Epoch dialect
+./target/release/judecca transpile app.jds --to j9 --forge-state
+```
+
+## License
+
+Licensed under the [MIT License](LICENSE).
+
+## Pure JUDECCA GUI Example (0 lines of C)
+
+`examples/galaga.jds` is a complete playable 60 FPS Galaga arcade game written 100% in JUDECCA `.jds` (compiled into a ~43 KB Speck128-protected native executable with shuffled GUI hostcalls):
+
+```bash
+cargo run --release -- build examples/galaga.jds --fir --with-stdlib --function main -o galaga
 ./galaga
 ```
 
 ---
 
-## Same Program Across All 5 Tiers
-
-All 5 syntax tiers normalize losslessly to the same canonical IR and can import/call each other directly (`judecca transpile <file> --to <jds|jai|jud|j9|j9-stealth>`):
-
-| Tier | Syntax | Example (`gcd`) |
-|---|---|---|
-| **Tier 1 — Heaven (`.jds`)** | Rust-like human syntax | `fn gcd(a: word, b: word) -> word { if b > 0 { return gcd(b, a % b); } else { return a; } }` |
-| **Tier 2 — Purgatory (`.jai`)** | Unambiguous AI S-expr | `(judecca-ai 1 (word u8) (fn gcd ((a word) (b word)) word (if (> b 0) (call gcd b (% a b)) a)))` |
-| **Tier 3 — Core (`.jud`)** | Postfix stack IR | `%u8; :gcd<a:word b:word> -> word { b 0 > ?{ b a b % :gcd }:{ a }; };` |
-| **Tier 4 — Inferno (`.j9`)** | Runic maze encoding | `judecca transpile gcd.jds --to j9 -o gcd.j9` |
-| **Tier 5 — Ghost (`.j9`)** | Invisible Unicode stego | `judecca transpile gcd.jds --to j9-stealth -o gcd_ghost.j9` *(or keyed dual-layer via `forge-seal`)* |
-
----
-
-## Key Features
-
-- **Zero External Rust Crates**: Compiles completely offline using only the Rust standard library (`std`).
-- **Self-Hosting Core**: 600+ self-compiled functions in `compiler-self/*.jud` reaching a byte-identical `B1 == B2 == B3` fixed point.
-- **Personal Forge (`FIRF1`)**: Every `cargo build` bakes a unique 256-bit seed (`build.rs`) personalizing dual-layer `.j9` sealing (`forge-seal`), `--forge-state`, and VM/hostcall shuffling.
-- **FIR2 Shield (`--fir`)**: Speck128/128-CTR per-function encryption & stack wipe, 64-bit ARX MAC, 4-share key splitting, 46-handler stateful MBA VM, decoy functions, Linux ELF64 & Windows PE64 `.exe`.
-- **2-of-2 Server Lease (`FIRL:`)**: Bind builds to a server-held `fir.key`; offline or expired runs exit cleanly with code `5`.
-- **Native Stdlib + `f64`**: IEEE-754 `f64` AOT + Speck128 constant unmasking, POSIX/Win32 FS, BSD/Winsock2 TCP sockets, 60 FPS SDL2/X11/Win32 GUI.
-
----
-
-## Reproducible Defense & Performance Proof
-
-### 1. Verify Personal Forge Isolation (Builder A vs Builder B)
-```bash
-# Build two independent compilers with different 256-bit forge keys
-JUDECCA_FIR_FORGE_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cargo build --release
-cp target/release/judecca /tmp/judecca-A
-JUDECCA_FIR_FORGE_KEY=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb cargo build --release
-cp target/release/judecca /tmp/judecca-B
-
-printf "%%u8;\n77 !;\n" > /tmp/real.jud
-printf "%%u8;\n13 !;\n" > /tmp/decoy.jud
-/tmp/judecca-A forge-seal /tmp/real.jud --decoy /tmp/decoy.jud -o /tmp/secret.j9
-
-/tmp/judecca-A run /tmp/secret.j9   # -> 77 (authentic builder)
-/tmp/judecca-B run /tmp/secret.j9   # -> 13 (silent decoy fallback, zero errors)
-```
-
-### 2. Verify 2-of-2 Server Lease (`FIRL:`) Offline Blocking
-```bash
-./target/release/judecca fir-keygen -o /tmp/fir.key
-./target/release/judecca build examples/gcd.jud --fir --fir-key /tmp/fir.key --function gcd --args 48,18 -o /tmp/gcd_leased
-/tmp/gcd_leased; echo "offline exit=$?"   # -> offline exit=5
-FIR_LEASE=$(./target/release/judecca fir-lease --fir-key /tmp/fir.key --ttl 60) /tmp/gcd_leased
-```
-
-### 3. Measured Release Benchmarks (`gcd(48, 18) + 100`, 50-run median)
-
-| Target | Binary Size | Median Execution Time | Notes |
-|---|---:|---:|---|
-| **C (`cc -O2`)** | `15.6 KB` | `0.757 ms` | Baseline |
-| **`Judecca FIR2` (`--fir` + Personal Forge)** | **`18.2 KB`** | **`0.670 ms`** | Speck128 + 46-handler VM + Forge ISA |
-| **JUDECCA CLI (`run` + dual `.j9` unseal)** | — | `1.193 ms` | `+0.018 ms` (18 µs) unseal overhead |
-| **Python 3** | — | `20.256 ms` | Baseline |
-
-### 4. Run the Built-in Verification Suite
-```bash
-cargo test --lib fir_forge -- --test-threads=2
-cargo test --lib fir_stdlib -- --test-threads=2
-cargo test --test fir_shield --test fir_stdlib_f64 --test surface_triple -- --test-threads=2
-```
-
----
-
-## Pre-built Releases vs Building From Source
-
-- **Quick Trial**: Download pre-built binaries from [GitHub Releases (`v1.0.0`)](https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0) (no Rust toolchain required to run/compile `.jds`).
-- **Personal Forge Identity**: To forge your own unique 256-bit compiler identity, build from source with `cargo build --release` (or pass `JUDECCA_FIR_FORGE_KEY`).
-
----
-
-## Documentation
-
-- **[GitHub Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki)** — Full multi-page wiki with sidebar navigation
-- **[Getting Started](docs/Getting-Started.md)** — Prerequisites, build, 60-second quickstart, CLI reference
-- **[Tutorials: Zero to Game](docs/Tutorials-Zero-to-Game.md)** — 4 copy-paste beginner tutorials (calculator -> 25-line 60 FPS GUI app)
-- **[JDS Language Reference](docs/JDS-Language-Reference.md)** — Complete .jds syntax, types, loops, structs, operators & reserved keywords
-- **[Troubleshooting & FAQ](docs/Troubleshooting-and-FAQ.md)** — Instant fixes for common errors (E1001, E2001, exit 5)
-- **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — `.jds`, `.jai`, `.jud`, `.j9`, Ghost stealth, `word u64;`
-- **[Personal Forge (`FIRF1`)](docs/Personal-Forge.md)** — Per-builder 256-bit seed, dual-layer `.j9` sealing, `--forge-state`
-- **[FIR2 Shield & Server Lease (`FIRL:`)](docs/FIR2-Shield-and-Server-Lease.md)** — Speck128 VM, Linux/Windows `.exe`, 2-of-2 server leases
-- **[Stdlib: `f64`, FS, Sockets & GUI](docs/Stdlib-f64-and-GUI.md)** — Pure `.jds` 60 FPS GUI (`examples/galaga.jds`), `f64` AOT, FS & TCP
-- **[Tools, IDE & Self-Hosting](docs/Tools-and-IDE.md)** — VS Code extension, JSON diagnostics, Web Studio, bootstrap
-
----
-
-## License
-
-Released under the [MIT License](LICENSE).
-
----
-
 <p align="center">
-  <sub>Developed by</sub><br />
-  <a href="https://a2side.com">
-    <img src="assets/a2side.png" alt="A2SIDE LLC" width="140" />
-  </a>
+  <img src="assets/a2side.png" alt="A2SIDE LLC" width="140" />
 </p>

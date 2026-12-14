@@ -436,12 +436,12 @@ def main() -> int:
             g7_04_status = "NOT_RUN"
             missing_roles = [r for r in ("performance_reference", "isa_compatibility") if r not in host_evidence]
             reason = (
-                f"isa_compatibility 호스트 증적 대기 (미수집 역할: {', '.join(missing_roles)}). "
+                f"Awaiting isa_compatibility host evidence (missing roles: {', '.join(missing_roles)}). "
                 f"Reference host B3 measurement: P05={p05_pass}, P11={p11_pass}, P12={p12_pass}, "
                 f"B3-exec P01_gm={round(b3_p01_gm, 4) if b3_p01_gm else None} (<=2.0), "
                 f"P02_gm={round(b3_p02_gm, 4) if b3_p02_gm else None} (<=3.0), "
                 f"P04={b3_p04_ratio} (<=3.0); "
-                f"B0 네이티브 P01-P16 NAS 상태={host_evidence['performance_reference']['data']['host_status'] if has_ref else 'NOT_RUN'}."
+                f"B0 native P01-P16 reference host status={host_evidence['performance_reference']['data']['host_status'] if has_ref else 'NOT_RUN'}."
             )
         else:
             both_hosts_pass = (
