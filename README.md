@@ -21,39 +21,78 @@
 
 ---
 
-## Wait — What Is *Judecca FIR*?
+## Table of Contents
 
-**Judecca FIR** is a self-hosting systems programming language (`v1.0.0`, **0% Rust on `main`**) built around one unconventional idea:
-
-> **What if a programming language were effortless for its author, fast as C, and deeply hostile to unauthorized copying and generic reverse engineering?**
-
-In almost every language today, you are forced into a bad trade-off:
-- Write clean, readable code -> anyone can copy-paste, clone, or statically inspect it in seconds.
-- Wrap your binary in a third-party obfuscator or packer -> bloated output, sluggish runtime, fragile toolchains, and generic unpackers strip it anyway.
-
-**Judecca FIR flips the compiler itself:**
-- **For you (the author):** Write clean Rust-like `.jds` (or AI-friendly `.jai`), compile directly to native x86-64 ELF64 or Windows PE32+ `.exe` with **0.67 ms** median runtime (`18.2 KB`), and even build a **40 KB 60 FPS Galaga arcade game with 0 lines of C**.
-- **For copy-pasters & casual cloners:** If someone copies your sealed `secret.j9` file and runs it on *their* compiler, **it does not throw an error — it politely runs a completely different decoy program** (`13` instead of `77`).
-- **For reverse engineers:** Every compiler build derives its own 256-bit Personal Forge seed (`FIRF1`), shuffling VM handlers, hostcall tables, and Speck128-encrypted function payloads (`FIR2`), with optional 2-of-2 server leases (`FIRL:`).
-
----
-
-## What Does the Name Mean?
-
-| Word | Origin & Meaning |
-|---|---|
-| **JUDECCA** (`IX`, `.j9`) | In Dante's *Inferno*, the **8th circle** of Hell is *Malebolge* — the namesake of *Malbolge*, the infamous esoteric language engineered to be nearly impossible to write. Directly beneath it lies the **9th and deepest circle: *Judecca*** — frozen solid, reserved for betrayal. That is why our emblem carries **`IX`** and our sealed source files end in **`.j9`**. |
-| **FIR** (*Forge-Isolated Release*) | The open-source MIT edition of JUDECCA. **Forge-Isolated** means every builder instance is cryptographically isolated by its own 256-bit seed (`FIRF1`) and Speck128 runtime shield (`FIR2`), rather than sharing one universal binary format that a single generic unpacker can crack. |
+- [What is Judecca FIR?](#what-is-judecca-fir)
+- [What does "Judecca" mean? Why `IX` and `.j9`?](#what-does-judecca-mean-why-ix-and-j9)
+- [What does "FIR" mean?](#what-does-fir-mean)
+- [Why did we build it?](#why-did-we-build-it)
+- [Pure JUDECCA GUI Demo (0 Lines of C, ~40 KB)](#pure-judecca-gui-demo-0-lines-of-c-40-kb-binary)
+- [One IR, Five Syntax Tiers](#one-ir-five-interchangeable-syntax-tiers)
+- [How the Compiler Works (0% Rust Pipeline)](#how-the-compiler-works-0-rust-pipeline)
+- [Try It Yourself — Reproducible Proofs](#try-it-yourself--reproducible-proofs-no-rust-required)
+- [Measured Benchmarks](#measured-benchmarks-gcd48-18--100-50-run-median)
+- [FAQ — The Questions Everyone Asks](#faq--the-questions-everyone-asks)
+- [Documentation & License](#documentation)
 
 ---
 
-## Why Did We Build It?
+## What is Judecca FIR?
 
-It started with a simple question inspired by stories of "impossible" languages whose copied code produces different results for anyone other than the original author:
+**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.0.0`, **0% Rust on `main`**, **no LLVM**) built around a simple inversion of how compilers normally work:
 
-1. **Could that actually work in a real, practical language?** — Not as a joke esolang that takes two years to print `"Hello"`, but as a genuinely fast, pleasant language you can write real apps and games in.
-2. **Can a compiler truly graduate to 100% self-hosting?** — Judecca FIR `v1.0.0` is **16 pure `.jud` modules (825 compiled functions)** that compile themselves bit-for-bit (`sha256(a) == sha256(b)`) into a **1.9 MB `libc.so.6`-only binary** with **0 Rust symbols, 0 Rust strings, and 0 calls to `rustc`/`cargo`**.
-3. **Can one IR speak 5 completely different syntaxes?** — Human-friendly `.jds`, AI-unambiguous `.jai`, canonical stack `.jud`, 2D runic maze `.j9`, and invisible Unicode `Ghost` — all losslessly convertible and mutually importable.
+> **Effortless and C-fast for the author — silently deceptive to copy-pasters, and structurally hostile to generic reverse-engineering tools.**
+
+Most toolchains force you to pick one side of a painful trade-off:
+
+| Approach | Developer Experience | Runtime Speed | Binary Size | Against Copy-Paste / Generic Unpackers |
+|---|---|---|---|---|
+| **Ordinary Compiler** (C / Rust / Go) | Great | Fast | Small | Anyone can copy source or disassemble directly |
+| **Third-Party Packer / Obfuscator** | Painful | Slow | Bloated | One generic unpacker breaks every user's binary |
+| **Judecca FIR (`v1.0.0`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **Per-builder 256-bit Forge ISA + silent decoy `.j9` + Speck128 `FIR2`** |
+
+---
+
+## What does "Judecca" mean? Why `IX` and `.j9`?
+
+In Dante Alighieri's *Inferno*:
+- The **8th circle** of Hell is **Malebolge** — the namesake of **Malbolge**, the legendary esoteric language deliberately designed to be nearly impossible to program.
+- Directly beneath it lies the **9th and deepest circle of Hell: *Judecca*** — frozen solid in ice, reserved for betrayal.
+
+That is why:
+- Our emblem carries the Roman numeral **`IX`** (the 9th circle).
+- Our sealed, forge-bound source files use the extension **`.j9`**.
+- Unlike Malbolge — which punishes *everyone*, including its own author — **Judecca punishes only unauthorized copying and tampering**, while letting the real author write clean, readable code at full native speed.
+
+---
+
+## What does "FIR" mean?
+
+**FIR** stands for **Forge-Isolated Release** — the open-source MIT edition of JUDECCA. Every word in **FIR** maps directly to a concrete layer in the compiler:
+
+1. **F — Forge (`FIRF1`, Personal Forge)**
+   - Every compiler instance carries a unique **256-bit cryptographic seed**.
+   - When you seal source code with `forge-seal`, your real logic is encrypted with **Speck128-CTR + 64-bit MAC** inside invisible Unicode Variation Selectors (`U+FE00..U+FE0F`), while a completely valid, runnable **decoy program** sits in plain sight on the surface.
+   - **Your compiler** verifies the MAC and silently executes the real code (`77`). **Anyone else's compiler** fails MAC verification silently — no crash, no warning — and politely executes the decoy (`13`).
+2. **I — Isolated (`FIR2` Shield + `FIRL:` Server Lease)**
+   - With `--fir`, every function is individually encrypted with **Speck128/128-CTR**, decrypted on demand, and immediately wiped from the stack after return, guarded by a **46-handler stateful MBA VM** and **24 SplitMix64-shuffled stdlib hostcalls** unique to your builder.
+   - With `--fir-lease`, execution requires a live 2-of-2 cryptographic lease from `firl-serve`; offline or expired runs fail closed with exit code `5`.
+   - Because no two builders share the same opcode/hostcall permutation, a generic unpacker written for one user's binary breaks on everyone else's.
+3. **R — Release (MIT Open Source, 0% Rust Self-Hosted)**
+   - Fully open source under the **MIT License**. Anyone can inspect every line of the **16 pure `.jud` compiler modules (825 functions)**, run the 8-test verification suite, and rebuild the compiler itself bit-for-bit without `rustc` or `cargo`.
+
+---
+
+## Why did we build it?
+
+Judecca FIR grew out of three stubborn engineering questions:
+
+1. **Can "copied code produces different results for anyone else" actually work in a real language?**
+   Fiction and esolang lore often imagine a language where copying someone's code verbatim refuses to reproduce their program. We wanted to make that real — *without* turning programming into torture for the author.
+2. **Can a compiler be genuinely self-hosted with 0% dependency on its bootstrap language?**
+   We started with a Rust stage-0 seed (`bootstrap-rust`), rewrote the entire compiler — 5-tier frontend, lexer, parser, IR, optimizer, x86-64 codegen, ELF64 emitter, Windows PE32+ `.exe` emitter, Speck128 `FIR2` shield, `FIRF1` Personal Forge, stdlib table builder, and JSON IDE diagnostics — into **16 pure `.jud` modules (825 functions)**, verified byte-identical self-rebuilds (`sha256(a) == sha256(b)`), and graduated `main` to **0 Rust files**.
+3. **Can one language serve humans, AI agents, and stealth distribution simultaneously?**
+   Humans like clean Rust/C-style syntax (`.jds`). AI agents excel at unambiguous S-expressions (`.jai`). Compilers love compact postfix IR (`.jud`). Sealed distribution wants dual-layer `.j9` and invisible `Ghost`. Instead of fighting over one syntax, JUDECCA gives you **all five over one canonical IR**.
 
 ---
 
@@ -75,15 +114,15 @@ make galaga
 
 ## One IR, Five Interchangeable Syntax Tiers
 
-Write in whichever tier fits the job — human engineering, LLM code generation, low-level compiler work, or sealed distribution. All 5 tiers normalize losslessly to the same canonical `.jud` IR:
+Every tier normalizes losslessly to the exact same canonical `.jud` IR, and files written in different tiers can freely import and call each other:
 
-| Tier | Nickname | Syntax Style | Example (`gcd`) |
+| Tier | Nickname | Best For | Example (`gcd`) |
 |---|---|---|---|
-| **Tier 1 (`.jds`)** | *Heaven* | Rust-like human syntax | `fn gcd(a: word, b: word) -> word { if b > 0 { return gcd(b, a % b); } else { return a; } }` |
-| **Tier 2 (`.jai`)** | *Purgatory* | Unambiguous AI S-expr | `(judecca-ai 1 (word u8) (fn gcd ((a word) (b word)) word (if (> b 0) (call gcd b (% a b)) a)))` |
-| **Tier 3 (`.jud`)** | *Core* | Postfix stack IR | `%u8; :gcd<a:word b:word> -> word { b 0 > ?{ b a b % :gcd }:{ a }; };` |
+| **Tier 1 (`.jds`)** | *Heaven* | Everyday human development | `fn gcd(a: word, b: word) -> word { if b > 0 { return gcd(b, a % b); } else { return a; } }` |
+| **Tier 2 (`.jai`)** | *Purgatory* | Deterministic LLM / AI generation | `(judecca-ai 1 (word u8) (fn gcd ((a word) (b word)) word (if (> b 0) (call gcd b (% a b)) a)))` |
+| **Tier 3 (`.jud`)** | *Core* | Compiler internals & stack IR | `%u8; :gcd<a:word b:word> -> word { b 0 > ?{ b a b % :gcd }:{ a }; };` |
 | **Tier 4 (`.j9`)** | *Inferno* | 2D serpentine runic maze | `./judecca-selfhost transpile gcd.jds j9 gcd.j9` |
-| **Tier 5 (`Ghost`)** | *Limbo* | Invisible Unicode stego | `./judecca-selfhost transpile gcd.jds ghost gcd_ghost.j9` *(or keyed dual-layer via `forge-seal`)* |
+| **Tier 5 (`Ghost`)** | *Limbo* | Invisible Unicode steganography | `./judecca-selfhost transpile gcd.jds ghost gcd_ghost.j9` *(or keyed dual-layer via `forge-seal`)* |
 
 ---
 
@@ -163,10 +202,32 @@ make test       # runs all 8 end-to-end tests in ~12 seconds with 0 calls to rus
 
 ---
 
-## Zero-Rust Self-Hosting & Bootstrap Provenance
+## FAQ — The Questions Everyone Asks
 
-- **`main` branch (0% Rust):** Contains 16 pure `.jud` compiler modules (825 compiled functions) plus a thin C OS-boundary runtime (`runtime/*.c`). Verified with `ldd` (`libc.so.6` only), `nm` (`0` Rust symbols), `strings` (`0` Rust strings), and fixed-point self-rebuild (`sha256(a) == sha256(b)`).
-- **`bootstrap-rust` branch:** Preserves the original Rust stage-0 bootstrap seed, independent semantic oracle (`oracle_run`), and 151 Cargo unit tests intact for full reproducibility and provenance.
+### Q. Is `judecca-selfhost` really 0% Rust?
+**Yes.** Forensic inspection of the `v1.0.0` `judecca-selfhost` binary (`1.9 MB`):
+
+| Check | Result |
+|---|---|
+| `ldd judecca-selfhost` | `libc.so.6` only |
+| `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`825` pure `judecca_fn_*` functions) |
+| `strings` Rust artifacts (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
+| Self-rebuild fixed point (`a -> b`) | `sha256(a) == sha256(b)` (byte-identical) |
+| Trap test (`rustc` & `cargo` replaced with `exit 99` stubs) | **0 invocations — all builds pass** |
+
+The only external host dependency is the system C linker (`cc` + `libc`) for the thin OS-boundary driver (`runtime/*.c`), just like Go/Zig/Rust rely on a system linker for OS bindings. The historical Rust stage-0 seed is archived on [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) for provenance.
+
+### Q. Does it use LLVM?
+**No.** `compiler-self/codegen.jud`, `object.jud`, and `fir_pe_self.jud` emit x86-64 machine code, ELF64 relocatable objects, and Windows PE32+ `.exe` containers directly.
+
+### Q. If I publish a `forge-seal`ed `.j9` file on GitHub, is it still "open source"?
+Anyone can read the visible source, inspect the repo, and compile it — they just get the surface decoy unless they have your builder's seed. When you want standard deterministic open-source collaboration, simply publish plain `.jds`/`.jud` (or set `JUDECCA_PORTABLE=1`).
+
+### Q. Can I build real programs with it, or is it just a toy?
+You already have `f64` math, filesystem I/O, TCP sockets, 60 FPS SDL2/X11 GUI (`examples/galaga.jds`), Linux ELF64 & Windows PE64 `.exe` cross-compilation, IDE JSON diagnostics (`check --json`), and a code formatter (`fmt`) — all inside one 1.9 MB binary.
+
+### Q. Why doesn't GitHub's language bar say "Judecca" yet?
+GitHub Linguist only counts extensions registered in its official dictionary (which requires 200+ unique public repositories using `.jud`/`.jds`). Until then, Linguist skips the 1.1 MB of `.jud` compiler code and counts only the thin `runtime/*.c` and shell test files.
 
 ---
 
