@@ -9,11 +9,12 @@
 ## Documentation
 
 - **[Getting Started](docs/Getting-Started.md)** — Prerequisites, build, 60-second quickstart, CLI reference
-- **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — , , , , Ghost stealth, 
-- **[Personal Forge ()](docs/Personal-Forge.md)** — Per-builder 256-bit seed, dual-layer  sealing, 
-- **[FIR2 Shield & Server Lease ()](docs/FIR2-Shield-and-Server-Lease.md)** — Speck128 VM, Linux/Windows , 2-of-2 server leases
-- **[Stdlib: , FS, Sockets & GUI](docs/Stdlib-f64-and-GUI.md)** — Pure  60 FPS GUI (),  AOT, FS & TCP
+- **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — `.jds`, `.jai`, `.jud`, `.j9`, Ghost stealth, `word u64;`
+- **[Personal Forge (`FIRF1`)](docs/Personal-Forge.md)** — Per-builder 256-bit seed, dual-layer `.j9` sealing, `--forge-state`
+- **[FIR2 Shield & Server Lease (`FIRL:`)](docs/FIR2-Shield-and-Server-Lease.md)** — Speck128 VM, Linux/Windows `.exe`, 2-of-2 server leases
+- **[Stdlib: `f64`, FS, Sockets & GUI](docs/Stdlib-f64-and-GUI.md)** — Pure `.jds` 60 FPS GUI (`examples/galaga.jds`), `f64` AOT, FS & TCP
 - **[Tools, IDE & Self-Hosting](docs/Tools-and-IDE.md)** — VS Code extension, JSON diagnostics, Web Studio, bootstrap
+
 
 # Judecca FIR
 
