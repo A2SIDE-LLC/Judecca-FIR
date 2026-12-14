@@ -1,0 +1,10 @@
+# Pure JUDECCA compiler sources (compiler-self/*.jud, examples/*.jds)
+*.jud linguist-detectable=true
+*.jds linguist-detectable=true
+*.jai linguist-detectable=true
+*.j9  linguist-detectable=true
+
+# Exclude helper benchmarks/tools from language bar skew
+benchmarks/** linguist-vendored
+tools/** linguist-vendored
+editors/** linguist-vendored
