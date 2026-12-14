@@ -6,152 +6,154 @@
   </picture>
 </p>
 
+<p align="center"><strong>日本語</strong> · <a href="README.en.md">English</a> · <a href="README.ko.md">한국어</a></p>
+
 <p align="center">
-  <strong>A zero-Rust, self-hosting 5-tier programming language where every build forges a unique compiler — copied source silently runs decoys, and generic unpackers break.</strong>
+  <strong>ビルドごとに固有のコンパイラを鍛造する、Rust 0%・セルフホスティング対応の5ティア・プログラミング言語 — コピーされたソースは静かにデコイを実行し、汎用アンパッカーは機能しなくなります。</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0">v1.0.0 Standalone Binary</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0">v1.0.0 スタンドアロン・バイナリ</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
   <a href="docs/FIR2-Shield-and-Server-Lease.md">FIR2 Shield</a> ·
-  <a href="LICENSE">MIT License</a>
+  <a href="LICENSE">MIT ライセンス</a>
 </p>
 
 ---
 
-## Table of Contents
+## 目次
 
-- [What is Judecca FIR?](#what-is-judecca-fir)
-- [What does "Judecca" mean? Why `IX` and `.j9`?](#what-does-judecca-mean-why-ix-and-j9)
-- [What does "FIR" mean?](#what-does-fir-mean)
-- [Why did we build it?](#why-did-we-build-it)
-- [Pure JUDECCA GUI Demo (0 Lines of C, ~40 KB)](#pure-judecca-gui-demo-0-lines-of-c-40-kb-binary)
-- [One IR, Five Syntax Tiers](#one-ir-five-interchangeable-syntax-tiers)
-- [How the Compiler Works (0% Rust Pipeline)](#how-the-compiler-works-0-rust-pipeline)
-- [Try It Yourself — Reproducible Proofs](#try-it-yourself--reproducible-proofs-no-rust-required)
-- [Measured Benchmarks](#measured-benchmarks-gcd48-18--100-50-run-median)
-- [FAQ — The Questions Everyone Asks](#faq--the-questions-everyone-asks)
-- [Documentation & License](#documentation)
+- [Judecca FIR とは](#judecca-fir-とは)
+- [Judecca と `IX` および `.j9` の由来](#judecca-と-ix-および-j9-の由来)
+- [FIR の意味](#fir-の意味)
+- [なぜ作ったのか](#なぜ作ったのか)
+- [純粋 JUDECCA GUI デモ（C言語 0行、約 40 KB バイナリ）](#純粋-judecca-gui-デモc言語-0行約-40-kb-バイナリ)
+- [1つの IR、5つの相互変換可能な構文ティア](#1つの-ir5つの相互変換可能な構文ティア)
+- [コンパイラの仕組み（Rust 0% パイプライン）](#コンパイラの仕組みrust-0-パイプライン)
+- [再現可能な検証手順（Rust 不要）](#再現可能な検証手順rust-不要)
+- [実測ベンチマーク](#実測ベンチマークgcd48-18--10050回中央値)
+- [よくある質問（FAQ）](#よくある質問faq)
+- [ドキュメント & ライセンス](#ドキュメント)
 
 ---
 
-## What is Judecca FIR?
+## Judecca FIR とは
 
-**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.0.0`, **0% Rust on `main`**, **no LLVM**) built around a simple inversion of how compilers normally work:
+**Judecca FIR** は、通常のコンパイラの前提を根底から逆転させて設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.0.0`、**`main` ブランチ上 Rust 0%**、**LLVM 不使用**）です。
 
-> **Effortless and C-fast for the author — silently deceptive to copy-pasters, and structurally hostile to generic reverse-engineering tools.**
+> **作者にとっては快適かつ C 並みの高速さ — コピペ利用者には静かにデコイを実行させ、汎用リバースエンジニアリングツールには構造的に耐性を持つ。**
 
-Most toolchains force you to pick one side of a painful trade-off:
+従来のツールチェーンでは、常に厳しいトレードオフを迫られます。
 
-| Approach | Developer Experience | Runtime Speed | Binary Size | Against Copy-Paste / Generic Unpackers |
+| アプローチ | 開発体験 | 実行速度 | バイナリサイズ | コピペ・汎用アンパッカーへの耐性 |
 |---|---|---|---|---|
-| **Ordinary Compiler** (C / Rust / Go) | Great | Fast | Small | Anyone can copy source or disassemble directly |
-| **Third-Party Packer / Obfuscator** | Painful | Slow | Bloated | One generic unpacker breaks every user's binary |
-| **Judecca FIR (`v1.0.0`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **Per-builder 256-bit Forge ISA + silent decoy `.j9` + Speck128 `FIR2`** |
+| **通常のコンパイラ**（C / Rust / Go） | 快適 | 高速 | 小さい | ソースのコピーも直接の逆アセンブルも容易 |
+| **外部パッカー・難読化ツール** | 煩雑 | 低速 | 肥大化 | 1つの汎用アンパッカーで全ユーザーのバイナリが破られる |
+| **Judecca FIR (`v1.0.0`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **ビルダー固有 256-bit Forge ISA + サイレントデコイ `.j9` + Speck128 `FIR2`** |
 
 ---
 
-## What does "Judecca" mean? Why `IX` and `.j9`?
+## Judecca と `IX` および `.j9` の由来
 
-In Dante Alighieri's *Inferno*:
-- The **8th circle** of Hell is **Malebolge** — the namesake of **Malbolge**, the legendary esoteric language deliberately designed to be nearly impossible to program.
-- Directly beneath it lies the **9th and deepest circle of Hell: *Judecca*** — frozen solid in ice, reserved for betrayal.
+ダンテ・アリギエーリ『神曲』地獄篇（*Inferno*）において：
+- 地獄の**第8圏**は **Malebolge（マレボルジェ）** — 意図的にプログラミングをほぼ不可能にした伝説的難解プログラミング言語 **Malbolge** の語源です。
+- そのさらに真下に位置するのが、地獄の**第9圏にして最深部：*Judecca（ジュデッカ）*** — 裏切り者が氷漬けにされる領域です。
 
-That is why:
-- Our emblem carries the Roman numeral **`IX`** (the 9th circle).
-- Our sealed, forge-bound source files use the extension **`.j9`**.
-- Unlike Malbolge — which punishes *everyone*, including its own author — **Judecca punishes only unauthorized copying and tampering**, while letting the real author write clean, readable code at full native speed.
-
----
-
-## What does "FIR" mean?
-
-> Officially: **Forge-Isolated Release**. Unofficially: **F\*ck Illegal Reversers**.
-
-Every word in the official name maps directly to a concrete layer in the compiler:
-
-1. **F — Forge (`FIRF1`, Personal Forge)**
-   - Every compiler instance carries a unique **256-bit cryptographic seed**.
-   - When you seal source code with `forge-seal`, your real logic is encrypted with **Speck128-CTR + 64-bit MAC** inside invisible Unicode Variation Selectors (`U+FE00..U+FE0F`), while a completely valid, runnable **decoy program** sits in plain sight on the surface.
-   - **Your compiler** verifies the MAC and silently executes the real code (`77`). **Anyone else's compiler** fails MAC verification silently — no crash, no warning — and politely executes the decoy (`13`).
-2. **I — Isolated (`FIR2` Shield + `FIRL:` Server Lease)**
-   - With `--fir`, every function is individually encrypted with **Speck128/128-CTR**, decrypted on demand, and immediately wiped from the stack after return, guarded by a **46-handler stateful MBA VM** and **24 SplitMix64-shuffled stdlib hostcalls** unique to your builder.
-   - With `--fir-lease`, execution requires a live 2-of-2 cryptographic lease from `firl-serve`; offline or expired runs fail closed with exit code `5`.
-   - Because no two builders share the same opcode/hostcall permutation, a generic unpacker written for one user's binary breaks on everyone else's.
-3. **R — Release (MIT Open Source, 0% Rust Self-Hosted)**
-   - Fully open source under the **MIT License**. Anyone can inspect every line of the **16 pure `.jud` compiler modules (825 functions)**, run the 8-test verification suite, and rebuild the compiler itself bit-for-bit without `rustc` or `cargo`.
+これが名前の由来となっています。
+- エンブレムには第9圏を意味するローマ数字 **`IX`** を掲げています。
+- Forge に紐づけて封印されたソースファイルには拡張子 **`.j9`** を使用します。
+- 作者本人まで含めて*全員*を苦しめる Malbolge とは異なり、**Judecca が罰するのは無断コピーと改ざんだけ**です。正規の作者はクリーンで読みやすいコードを、ネイティブそのままの速度で書けます。
 
 ---
 
-## Why did we build it?
+## FIR の意味
 
-Judecca FIR grew out of three stubborn engineering questions:
+> 公式: **Forge-Isolated Release** / 非公式: **F\*ck Illegal Reversers**
 
-1. **Can "copied code produces different results for anyone else" actually work in a real language?**
-   Fiction and esolang lore often imagine a language where copying someone's code verbatim refuses to reproduce their program. We wanted to make that real — *without* turning programming into torture for the author.
-2. **Can a compiler be genuinely self-hosted with 0% dependency on its bootstrap language?**
-   We started with a Rust stage-0 seed (`bootstrap-rust`), rewrote the entire compiler — 5-tier frontend, lexer, parser, IR, optimizer, x86-64 codegen, ELF64 emitter, Windows PE32+ `.exe` emitter, Speck128 `FIR2` shield, `FIRF1` Personal Forge, stdlib table builder, and JSON IDE diagnostics — into **16 pure `.jud` modules (825 functions)**, verified byte-identical self-rebuilds (`sha256(a) == sha256(b)`), and graduated `main` to **0 Rust files**.
-3. **Can one language serve humans, AI agents, and stealth distribution simultaneously?**
-   Humans like clean Rust/C-style syntax (`.jds`). AI agents excel at unambiguous S-expressions (`.jai`). Compilers love compact postfix IR (`.jud`). Sealed distribution wants dual-layer `.j9` and invisible `Ghost`. Instead of fighting over one syntax, JUDECCA gives you **all five over one canonical IR**.
+公式名称の各語は、コンパイラの具体的な保護レイヤーにそのまま対応しています。
+
+1. **F — Forge（`FIRF1`, Personal Forge）**
+   - コンパイラの各インスタンスは固有の **256-bit 暗号シード** を保持します。
+   - `forge-seal` でソースコードを封印すると、本来のロジックは **Speck128-CTR + 64-bit MAC** で暗号化されて不可視の Unicode 異体字セレクタ（`U+FE00..U+FE0F`）内に格納され、表面には完全に有効で実行可能な**デコイプログラム**が平文で配置されます。
+   - **作者のコンパイラ**は MAC を検証し、静かに本来のコード（`77`）を実行します。**他の誰かのコンパイラ**は MAC 検証に失敗してもクラッシュや警告を一切出さず、何事もなかったかのようにデコイ（`13`）を実行します。
+2. **I — Isolated（`FIR2` Shield + `FIRL:` サーバーリース）**
+   - `--fir` を指定すると、すべての関数が **Speck128/128-CTR** で個別に暗号化され、呼び出し時にオンデマンドで復号、リターン直後にスタックから即座に消去されます。さらにビルダー固有の **46ハンドラ状態付き MBA VM** と **SplitMix64 でシャッフルされた 24 種の標準ライブラリ・ホストコール** によって保護されます。
+   - `--fir-lease` を指定すると、実行時に `firl-serve` からのライブな 2-of-2 暗号リースが必須となり、オフラインまたは期限切れの場合は終了コード `5` でフェイルクローズします。
+   - どの2つのビルダーも同一のオペコード／ホストコール順列を共有しないため、あるユーザーのバイナリ向けに書かれた汎用アンパッカーは他のバイナリでは動作しません。
+3. **R — Release（MIT オープンソース、Rust 0% セルフホスティング）**
+   - **MIT ライセンス**のもとで完全オープンソースとして公開されています。**16個の純粋 `.jud` コンパイラモジュール（825関数）** の全行を誰でも検証でき、8本の検証テストスイートを実行し、`rustc` や `cargo` を一切使わずにコンパイラ自身をビット単位で完全に再ビルドできます。
 
 ---
 
-## Pure JUDECCA GUI Demo (0 Lines of C, ~40 KB Binary)
+## なぜ作ったのか
 
-`examples/galaga.jds` is a complete 60 FPS Galaga arcade game written **100% in JUDECCA `.jds`** and compiled by `judecca-selfhost` (0% Rust) into a standalone **~40 KB** native ELF64 executable with SplitMix64-shuffled GUI hostcalls:
+Judecca FIR は、3つの技術的な問いから生まれました。
+
+1. **「コピーされたコードが他人の環境では別の結果を返す」という仕組みは、実用的な言語として成立するか？**
+   フィクションや難解言語の世界では、他人のコードをそのままコピーしても同じ動作にならない言語がよく語られます。私たちはそれを、作者に苦行を強いる*ことなく*現実のものにしたいと考えました。
+2. **ブートストラップ言語への依存を 0% にした、真のセルフホスティング・コンパイラは作れるか？**
+   Rust 製のステージ0シード（`bootstrap-rust`）から出発し、5ティア・フロントエンド、字句解析器、構文解析器、IR、最適化器、x86-64 コード生成器、ELF64 エミッタ、Windows PE32+ `.exe` エミッタ、Speck128 `FIR2` シールド、`FIRF1` Personal Forge、標準ライブラリ・テーブルビルダー、JSON IDE 診断機能に至るまで、コンパイラ全体を **16個の純粋 `.jud` モジュール（825関数）** へ書き換えました。バイト単位で同一の自己再ビルド（`sha256(a) == sha256(b)`）を検証したうえで、`main` ブランチを **Rust ファイル 0 件** へ移行しています。
+3. **人間・AI エージェント・ステルス配布のすべてを1つの言語でカバーできるか？**
+   人間はクリーンな Rust / C 風構文（`.jds`）を好み、AI エージェントは曖昧さのない S 式（`.jai`）を得意とし、コンパイラはコンパクトな後置記法 IR（`.jud`）を好みます。そして封印配布には二層構造の `.j9` や不可視の `Ghost` が求められます。単一の構文を巡って妥協するのではなく、JUDECCA は **1つの正規 IR の上に5つすべての構文** を備えています。
+
+---
+
+## 純粋 JUDECCA GUI デモ（C言語 0行、約 40 KB バイナリ）
+
+`examples/galaga.jds` は **100% JUDECCA `.jds`** で書かれた 60 FPS のギャラガ風アーケードゲームです。`judecca-selfhost`（Rust 0%）によって、SplitMix64 シャッフル済み GUI ホストコールを備えたスタンドアロン **約 40 KB** のネイティブ ELF64 実行ファイルへコンパイルされます。
 
 <p align="center">
   <img src="assets/galaga-demo.gif" alt="Pure JUDECCA Galaga Demo" width="300" />
 </p>
 
 ```bash
-make download-seed   # fetches v1.0.0 judecca-selfhost (1.9 MB, 0% Rust)
+make download-seed   # v1.0.0 judecca-selfhost (1.9 MB, Rust 0%) を取得
 make galaga
 ./galaga
 ```
 
 ---
 
-## One IR, Five Interchangeable Syntax Tiers
+## 1つの IR、5つの相互変換可能な構文ティア
 
-Every tier normalizes losslessly to the exact same canonical `.jud` IR, and files written in different tiers can freely import and call each other:
+すべてのティアは同一の正規 `.jud` IR へ可逆的に正規化され、異なるティアで書かれたファイル同士でも自由にインポート・呼び出しが可能です。
 
-| Tier | Nickname | Best For | Example (`gcd`) |
+| ティア | 通称 | 適した用途 | 例（`gcd`） |
 |---|---|---|---|
-| **Tier 1 (`.jds`)** | *Heaven* | Everyday human development | `fn gcd(a: word, b: word) -> word { if b > 0 { return gcd(b, a % b); } else { return a; } }` |
-| **Tier 2 (`.jai`)** | *Purgatory* | Deterministic LLM / AI generation | `(judecca-ai 1 (word u8) (fn gcd ((a word) (b word)) word (if (> b 0) (call gcd b (% a b)) a)))` |
-| **Tier 3 (`.jud`)** | *Core* | Compiler internals & stack IR | `%u8; :gcd<a:word b:word> -> word { b 0 > ?{ b a b % :gcd }:{ a }; };` |
-| **Tier 4 (`.j9`)** | *Inferno* | 2D serpentine runic maze | `./judecca-selfhost transpile gcd.jds j9 gcd.j9` |
-| **Tier 5 (`Ghost`)** | *Limbo* | Invisible Unicode steganography | `./judecca-selfhost transpile gcd.jds ghost gcd_ghost.j9` *(or keyed dual-layer via `forge-seal`)* |
+| **Tier 1 (`.jds`)** | *Heaven* | 人間による日常的な開発 | `fn gcd(a: word, b: word) -> word { if b > 0 { return gcd(b, a % b); } else { return a; } }` |
+| **Tier 2 (`.jai`)** | *Purgatory* | 決定論的な LLM / AI コード生成 | `(judecca-ai 1 (word u8) (fn gcd ((a word) (b word)) word (if (> b 0) (call gcd b (% a b)) a)))` |
+| **Tier 3 (`.jud`)** | *Core* | コンパイラ内部表現・スタック IR | `%u8; :gcd<a:word b:word> -> word { b 0 > ?{ b a b % :gcd }:{ a }; };` |
+| **Tier 4 (`.j9`)** | *Inferno* | 2次元蛇行ルーン迷路形式 | `./judecca-selfhost transpile gcd.jds j9 gcd.j9` |
+| **Tier 5 (`Ghost`)** | *Limbo* | 不可視 Unicode ステガノグラフィ | `./judecca-selfhost transpile gcd.jds ghost gcd_ghost.j9` *(または `forge-seal` による鍵付き二層封印)* |
 
 ---
 
-## How the Compiler Works (0% Rust Pipeline)
+## コンパイラの仕組み（Rust 0% パイプライン）
 
 ```text
 [5-Tier Input]   .jds / .jai / .jud / .j9 / Ghost
        │
        ▼  1. Personal Forge (fir_forge_self.jud)
-          Verifies hidden Variation Selector layer (Speck128-CTR + MAC64).
-          Owner seed -> unseals real code | Wrong seed -> silently runs visible decoy.
+          隠蔽された異体字セレクタ層を検証 (Speck128-CTR + MAC64)。
+          正規シード -> 本来のコードを復号 | 別シード -> 表面のデコイを静かに実行。
        │
        ▼  2. 5-Tier Frontend & Core IR (fir_surface_5tier.jud -> lexer -> parser -> ir -> optimizer)
-          Normalizes all 5 syntaxes into canonical .jud IR and optimizes (619 core functions).
+          5種すべての構文を正規 .jud IR へ変換し最適化 (コア 619 関数)。
        │
        ▼  3. Direct x86-64 Codegen & Protection (codegen.jud, object.jud, fir_pe_self.jud, fir_shield_self.jud)
-          ├─ Native Linux ELF64 (.o / executable) — no LLVM
-          ├─ Cross-compiled Windows PE32+ (.exe) directly from Linux
-          ├─ FIR2 Shield (--fir): Speck128 per-function encryption + 46-handler VM + 2-of-2 FIRL: lease
-          └─ Stdlib (--with-stdlib): 24 SplitMix64-shuffled hostcalls (f64, FS, TCP, 60 FPS SDL2/X11 GUI)
+          ├─ ネイティブ Linux ELF64 (.o / 実行ファイル) — LLVM 不使用
+          ├─ Linux 上から Windows PE32+ (.exe) を直接クロスコンパイル
+          ├─ FIR2 Shield (--fir): Speck128 関数単位暗号化 + 46ハンドラ VM + 2-of-2 FIRL: リース
+          └─ Stdlib (--with-stdlib): SplitMix64 シャッフル済み 24 ホストコール (f64, FS, TCP, 60 FPS SDL2/X11 GUI)
 ```
 
 ---
 
-## Try It Yourself — Reproducible Proofs (No Rust Required)
+## 再現可能な検証手順（Rust 不要）
 
-### 1. Download the `v1.0.0` Standalone Compiler (1.9 MB, `libc.so.6` only)
+### 1. `v1.0.0` スタンドアロン・コンパイラをダウンロード（1.9 MB、依存は `libc.so.6` のみ）
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
@@ -159,7 +161,7 @@ make download-seed
 ./judecca-selfhost --version   # -> judecca-selfhost 1.0.0
 ```
 
-### 2. Prove Personal Forge Isolation (Same File, Different Builders)
+### 2. Personal Forge の分離を実証（同一ファイル・別ビルダー）
 ```bash
 printf '%%u8;\n:main<> -> word { 77; };\n' > /tmp/real.jud
 printf '%%u8;\n:main<> -> word { 13; };\n' > /tmp/decoy.jud
@@ -168,86 +170,86 @@ SEED_A="$(printf '%064d' 0 | tr '0' '1')"
 SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 
 ./judecca-selfhost forge-seal   /tmp/real.jud /tmp/decoy.jud "$SEED_A" /tmp/secret.j9
-./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_A" /tmp/out_a.jud   # -> 77 (authentic owner)
-./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_B" /tmp/out_b.jud   # -> 13 (silent decoy)
+./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_A" /tmp/out_a.jud   # -> 77 (正規オーナー)
+./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_B" /tmp/out_b.jud   # -> 13 (サイレントデコイ)
 ```
 
-### 3. Emit Protected Linux ELF64, Windows PE64 `.exe`, and 2-of-2 `FIRL:` Lease
+### 3. 保護済み Linux ELF64・Windows PE64 `.exe`・2-of-2 `FIRL:` リースを生成
 ```bash
-# Speck128-protected Linux ELF64 (~15 KB)
+# Speck128 保護済み Linux ELF64 (約 15 KB)
 ./judecca-selfhost build app.jds --fir -o app_fir
 
-# Cross-compile Windows PE32+ (.exe) directly on Linux (~1.5 KB)
+# Linux 上で Windows PE32+ (.exe) を直接クロスコンパイル (約 1.5 KB)
 ./judecca-selfhost build app.jds --fir --target windows-x86_64 -o app.exe
 
-# 2-of-2 Server Lease: runs when server is up, exits with code 5 when offline
+# 2-of-2 サーバーリース: サーバー稼働中のみ実行、オフライン時は終了コード 5
 ./judecca-selfhost firl-serve --bind 127.0.0.1:9443 --key-hex "$SEED_A" &
 ./judecca-selfhost build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
 ```
 
-### 4. Rebuild the Compiler Itself & Run All 8 Zero-Rust Tests
+### 4. コンパイラ自身の再ビルド & Rust 0% テスト全8本の実行
 ```bash
-make selfhost   # rebuilds ./judecca-selfhost from compiler-self/*.jud (sha256(a) == sha256(b))
-make test       # runs all 8 end-to-end tests in ~12 seconds with 0 calls to rustc/cargo
+make selfhost   # compiler-self/*.jud から ./judecca-selfhost を再ビルド (sha256(a) == sha256(b))
+make test       # rustc/cargo 呼び出し 0 回で全8本の E2E テストを約12秒で実行
 ```
 
 ---
 
-## Measured Benchmarks (`gcd(48, 18) + 100`, 50-run median)
+## 実測ベンチマーク（`gcd(48, 18) + 100`、50回中央値）
 
-| Target | Binary Size | Median Execution Time | Notes |
+| 対象 | バイナリサイズ | 実行時間中央値 | 備考 |
 |---|---:|---:|---|
-| **`Judecca FIR2` (`--fir` + Personal Forge)** | **`18.2 KB`** | **`0.670 ms`** | Speck128 + 46-handler VM + Forge ISA |
-| **C (`cc -O2`)** | `15.6 KB` | `0.757 ms` | Unprotected baseline |
-| **JUDECCA CLI (`run` + dual `.j9` unseal)** | — | `1.193 ms` | `+0.018 ms` (18 µs) unseal overhead |
-| **Python 3** | — | `20.256 ms` | Baseline |
+| **`Judecca FIR2`（`--fir` + Personal Forge）** | **`18.2 KB`** | **`0.670 ms`** | Speck128 + 46ハンドラ VM + Forge ISA |
+| **C（`cc -O2`）** | `15.6 KB` | `0.757 ms` | 無保護ベースライン |
+| **JUDECCA CLI（`run` + 二層 `.j9` 復号）** | — | `1.193 ms` | 復号オーバーヘッド `+0.018 ms`（18 µs） |
+| **Python 3** | — | `20.256 ms` | ベースライン |
 
 ---
 
-## FAQ — The Questions Everyone Asks
+## よくある質問（FAQ）
 
-### Q. Is `judecca-selfhost` really 0% Rust?
-**Yes.** Forensic inspection of the `v1.0.0` `judecca-selfhost` binary (`1.9 MB`):
+### Q. `judecca-selfhost` は本当に Rust 0% ですか？
+**はい。** `v1.0.0` の `judecca-selfhost` バイナリ（`1.9 MB`）に対するフォレンジック検証結果は以下の通りです。
 
-| Check | Result |
+| 検証項目 | 結果 |
 |---|---|
-| `ldd judecca-selfhost` | `libc.so.6` only |
-| `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`825` pure `judecca_fn_*` functions) |
-| `strings` Rust artifacts (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
-| Self-rebuild fixed point (`a -> b`) | `sha256(a) == sha256(b)` (byte-identical) |
-| Trap test (`rustc` & `cargo` replaced with `exit 99` stubs) | **0 invocations — all builds pass** |
+| `ldd judecca-selfhost` | `libc.so.6` のみ |
+| `nm -C` による Rust シンボル検出（`std::`, `core::`, `alloc::`, `panicking`） | **0**（純粋な `judecca_fn_*` 関数 `825` 個） |
+| `strings` による Rust 痕跡検出（`rustc`, `library/std`, `cargo`, `.rs:`） | **0** |
+| 自己再ビルドの不動点（`a -> b`） | `sha256(a) == sha256(b)`（バイト単位で完全一致） |
+| トラップテスト（`rustc` / `cargo` を `exit 99` スタブに置換） | **呼び出し 0 回 — 全ビルド成功** |
 
-The only external host dependency is the system C linker (`cc` + `libc`) for the thin OS-boundary driver (`runtime/*.c`), just like Go/Zig/Rust rely on a system linker for OS bindings. The historical Rust stage-0 seed is archived on [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) for provenance.
+外部ホストへの依存は、Go / Zig / Rust が OS バインディングのためにシステムリンカを利用するのと同じく、薄い OS 境界ドライバ（`runtime/*.c`）をリンクするためのシステム C リンカ（`cc` + `libc`）のみです。歴史的な Rust ステージ0シードは出自証明のため [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) ブランチにアーカイブされています。
 
-### Q. Does it use LLVM?
-**No.** `compiler-self/codegen.jud`, `object.jud`, and `fir_pe_self.jud` emit x86-64 machine code, ELF64 relocatable objects, and Windows PE32+ `.exe` containers directly.
+### Q. LLVM は使っていますか？
+**いいえ。** `compiler-self/codegen.jud`、`object.jud`、`fir_pe_self.jud` が x86-64 マシン語、ELF64 リロケータブル・オブジェクト、Windows PE32+ `.exe` コンテナを直接生成します。
 
-### Q. Can I build real programs with it, or is it just a toy?
-You already have `f64` math, filesystem I/O, TCP sockets, 60 FPS SDL2/X11 GUI (`examples/galaga.jds`), Linux ELF64 & Windows PE64 `.exe` cross-compilation, IDE JSON diagnostics (`check --json`), and a code formatter (`fmt`) — all inside one 1.9 MB binary.
+### Q. おもちゃではなく実用的なプログラムも書けますか？
+`f64` 浮動小数点演算、ファイルシステム I/O、TCP ソケット、60 FPS の SDL2/X11 GUI（`examples/galaga.jds`）、Linux ELF64 & Windows PE64 `.exe` クロスコンパイル、IDE 向け JSON 診断（`check --json`）、コードフォーマッタ（`fmt`）まで、すべて 1.9 MB の単一バイナリに収まっています。
 
-### Q. Why doesn't GitHub's language bar say "Judecca" yet?
-GitHub Linguist only counts extensions registered in its official dictionary (which requires 200+ unique public repositories using `.jud`/`.jds`). Until then, Linguist skips the 1.1 MB of `.jud` compiler code and counts only the thin `runtime/*.c` and shell test files.
-
----
-
-## Documentation
-
-- **[GitHub Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki)** — Full multi-page wiki with sidebar navigation
-- **[Getting Started](docs/Getting-Started.md)** — Prerequisites, build, 60-second quickstart, CLI reference
-- **[Tutorials: Zero to Game](docs/Tutorials-Zero-to-Game.md)** — 4 copy-paste beginner tutorials (calculator -> 25-line 60 FPS GUI app)
-- **[JDS Language Reference](docs/JDS-Language-Reference.md)** — Complete `.jds` syntax, types, loops, structs, operators & reserved keywords
-- **[Troubleshooting & FAQ](docs/Troubleshooting-and-FAQ.md)** — Instant fixes for common errors (`E1001`, `E2001`, exit `5`)
-- **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — `.jds`, `.jai`, `.jud`, `.j9`, Ghost stealth, `word u64;`
-- **[Personal Forge (`FIRF1`)](docs/Personal-Forge.md)** — Per-builder 256-bit seed, dual-layer `.j9` sealing, `--forge-state`
-- **[FIR2 Shield & Server Lease (`FIRL:`)](docs/FIR2-Shield-and-Server-Lease.md)** — Speck128 VM, Linux/Windows `.exe`, 2-of-2 server leases
-- **[Stdlib: `f64`, FS, Sockets & GUI](docs/Stdlib-f64-and-GUI.md)** — Pure `.jds` 60 FPS GUI (`examples/galaga.jds`), `f64` AOT, FS & TCP
-- **[Tools, IDE & Self-Hosting](docs/Tools-and-IDE.md)** — VS Code extension, JSON diagnostics, Web Studio, bootstrap
+### Q. なぜ GitHub の言語バーに「Judecca」と表示されないのですか？
+GitHub Linguist は公式辞書に登録された拡張子のみを集計します（`.jud` / `.jds` を使用する公開リポジトリが 200 件以上必要です）。登録されるまでは、1.1 MB の `.jud` コンパイラ本体はスキップされ、薄い `runtime/*.c` とシェルテストのみがカウントされます。
 
 ---
 
-## License
+## ドキュメント
 
-Released under the [MIT License](LICENSE).
+- **[GitHub Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki)** — サイドバー付きマルチページ Wiki
+- **[Getting Started](docs/Getting-Started.md)** — 前提条件、ビルド手順、60秒クイックスタート、CLI リファレンス
+- **[Tutorials: Zero to Game](docs/Tutorials-Zero-to-Game.md)** — コピペで動く初心者向けチュートリアル 4 本（電卓 -> 25行 60 FPS GUI アプリ）
+- **[JDS Language Reference](docs/JDS-Language-Reference.md)** — `.jds` の全構文、型、ループ、構造体、演算子・予約語一覧
+- **[Troubleshooting & FAQ](docs/Troubleshooting-and-FAQ.md)** — よくあるエラー（`E1001`, `E2001`, 終了コード `5`）の即効解決集
+- **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — `.jds`, `.jai`, `.jud`, `.j9`, Ghost ステルス、`word u64;`
+- **[Personal Forge (`FIRF1`)](docs/Personal-Forge.md)** — ビルダー固有 256-bit シード、二層 `.j9` 封印、`--forge-state`
+- **[FIR2 Shield & Server Lease (`FIRL:`)](docs/FIR2-Shield-and-Server-Lease.md)** — Speck128 VM、Linux/Windows `.exe`、2-of-2 サーバーリース
+- **[Stdlib: `f64`, FS, Sockets & GUI](docs/Stdlib-f64-and-GUI.md)** — 純粋 `.jds` 60 FPS GUI（`examples/galaga.jds`）、`f64` AOT、FS & TCP
+- **[Tools, IDE & Self-Hosting](docs/Tools-and-IDE.md)** — VS Code 拡張機能、JSON 診断、Web Studio、ブートストラップ
+
+---
+
+## ライセンス
+
+[MIT License](LICENSE) のもとで公開されています。
 
 ---
 
