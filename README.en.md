@@ -269,6 +269,10 @@ Released under the [MIT License](LICENSE).
 ---
 
 <p align="center">
+  <img src="[https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto](link;https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto) " alt="Visitors" />
+</p>
+
+<p align="center">
   <sub>Developed by</sub><br />
   <a href="https://a2side.com">
     <img src="assets/a2side.png" alt="A2SIDE LLC" width="140" />
