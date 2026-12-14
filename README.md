@@ -97,19 +97,18 @@ FIR_LEASE=$(./target/release/judecca fir-lease --fir-key /tmp/fir.key --ttl 60) 
 | **JUDECCA CLI (`run` + dual `.j9` unseal)** | — | `1.193 ms` | `+0.018 ms` (18 µs) unseal overhead |
 | **Python 3** | — | `20.256 ms` | Baseline |
 
-### 4. Run the Built-in Verification Suite
+### 4. Run the Zero-Rust Verification Suite
 ```bash
-cargo test --lib fir_forge -- --test-threads=2
-cargo test --lib fir_stdlib -- --test-threads=2
-cargo test --test fir_shield --test fir_stdlib_f64 --test surface_triple -- --test-threads=2
+make download-seed   # fetches v1.0.0 judecca-selfhost (1.9 MB, 0% Rust)
+make test            # runs all 8 end-to-end tests including self-rebuild fixed point
 ```
 
 ---
 
-## Pre-built Releases vs Building From Source
+## Zero-Rust Self-Hosting & Bootstrap Seed
 
-- **Quick Trial**: Download pre-built binaries from [GitHub Releases (`v1.0.0`)](https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0) (no Rust toolchain required to run/compile `.jds`).
-- **Personal Forge Identity**: To forge your own unique 256-bit compiler identity, build from source with `cargo build --release` (or pass `JUDECCA_FIR_FORGE_KEY`).
+- **Standalone Self-Hosted Compiler (`main` branch — 0% Rust)**: Download `judecca-selfhost` from [GitHub Releases (`v1.0.0`)](https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0) (`make download-seed`) and rebuild the compiler from `compiler-self/*.jud` with `make selfhost` — no Rust toolchain required.
+- **Historical Rust Bootstrap Seed**: The original Rust stage-0 seed and Cargo test suite are preserved intact on the [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) branch.
 
 ---
 

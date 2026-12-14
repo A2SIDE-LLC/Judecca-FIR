@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Zero-Rust end-to-end test suite for Judecca FIR (judecca-selfhost).
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+JUDECCA="${JUDECCA_BIN:-$ROOT/judecca-selfhost}"
+
+if [ ! -x "$JUDECCA" ]; then
+  echo "ERROR: judecca-selfhost binary not found at: $JUDECCA" >&2
+  echo "Download v1.0.0 seed with: make download-seed (or set JUDECCA_BIN=/path/to/judecca-selfhost)" >&2
+  exit 1
+fi
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/judecca_fir_test.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+echo "[1/8] --version"
+VER="$("$JUDECCA" --version)"
+echo "  $VER"
+case "$VER" in
+  judecca-selfhost\ *) ;;
+  *) echo "FAIL: unexpected version string: $VER" >&2; exit 1 ;;
+esac
+
+echo "[2/8] check --json & fmt & init"
+cat > "$WORK/t42.jds" << 'JDS'
+word u8;
+
+fn mix(a: word, b: word) -> word {
+    return (a + b * 2) % 251;
+}
+
+fn main() -> word {
+    return mix(8, 17);
+}
+JDS
+JSON="$("$JUDECCA" check "$WORK/t42.jds" --json)"
+echo "  $JSON"
+echo "$JSON" | grep -q '"ok":true'
+"$JUDECCA" fmt "$WORK/t42.jds" >/dev/null
+"$JUDECCA" init "$WORK/starter" >/dev/null
+test -f "$WORK/starter/src/main.jds"
+
+echo "[3/8] Personal Forge (FIRF1) dual-layer .j9 seal/unseal (Builder A vs Builder B)"
+printf '%%u8;\n:main<> -> word { 77; };\n' > "$WORK/real.jud"
+printf '%%u8;\n:main<> -> word { 13; };\n' > "$WORK/decoy.jud"
+SEED_A="$(printf '%064d' 0 | tr '0' '1')"
+SEED_B="$(printf '%064d' 0 | tr '0' '2')"
+"$JUDECCA" forge-seal "$WORK/real.jud" "$WORK/decoy.jud" "$SEED_A" "$WORK/sealed.j9"
+"$JUDECCA" forge-unseal "$WORK/sealed.j9" "$SEED_A" "$WORK/unsealed_a.jud"
+"$JUDECCA" forge-unseal "$WORK/sealed.j9" "$SEED_B" "$WORK/unsealed_b.jud"
+grep -q "77" "$WORK/unsealed_a.jud"
+grep -q "13" "$WORK/unsealed_b.jud"
+
+echo "[4/8] Pure JUDECCA Galaga (--with-stdlib, 0 lines of C)"
+"$JUDECCA" build "$ROOT/examples/galaga.jds" --with-stdlib --function main -o "$WORK/galaga"
+JUDECCA_GUI_HEADLESS=1 JUDECCA_GUI_MAX_FRAMES=10 "$WORK/galaga"
+echo "  galaga ELF64 OK ($(ls -lh "$WORK/galaga" | awk '{print $5}'))"
+
+echo "[5/8] FIR2 Shield Linux ELF64"
+"$JUDECCA" build "$WORK/t42.jds" --fir -o "$WORK/t42_fir"
+set +e
+"$WORK/t42_fir"
+RC=$?
+set -e
+test "$RC" -eq 42
+echo "  t42_fir exit=$RC PASS"
+
+echo "[6/8] FIR2 Shield Windows PE32+ (.exe)"
+"$JUDECCA" build "$WORK/t42.jds" --fir --target windows-x86_64 -o "$WORK/t42_fir.exe"
+head -c 2 "$WORK/t42_fir.exe" | grep -q "MZ"
+echo "  t42_fir.exe PE64 header PASS"
+
+echo "[7/8] FIRL: 2-of-2 server lease (ON=42 / OFF=denied)"
+KEY="$(printf '%02x' $(seq 1 32))"
+PORT=19489
+"$JUDECCA" firl-serve --bind "127.0.0.1:$PORT" --key-hex "$KEY" --max-requests 1 >/dev/null 2>&1 &
+SRV_PID=$!
+sleep 0.3
+"$JUDECCA" build "$WORK/t42.jds" --fir --fir-lease "127.0.0.1:$PORT" --fir-key-hex "$KEY" -o "$WORK/t42_lease"
+set +e
+"$WORK/t42_lease"
+RC_ON=$?
+wait "$SRV_PID" 2>/dev/null || true
+"$WORK/t42_lease"
+RC_OFF=$?
+set -e
+test "$RC_ON" -eq 42
+test "$RC_OFF" -ne 42
+echo "  firl-lease ON=$RC_ON OFF=$RC_OFF PASS"
+
+echo "[8/8] Rust-free self-rebuild fixed-point (v1 -> v2 -> v3, sha256(v2)==sha256(v3))"
+"$JUDECCA" selfc build-standalone "$WORK/judecca-v2" \
+  --self-dir "$ROOT/compiler-self" --driver-c "$ROOT/runtime/selfhost_driver.c" >/dev/null
+"$WORK/judecca-v2" selfc build-standalone "$WORK/judecca-v3" \
+  --self-dir "$ROOT/compiler-self" --driver-c "$ROOT/runtime/selfhost_driver.c" >/dev/null
+SHA2="$(sha256sum "$WORK/judecca-v2" | awk '{print $1}')"
+SHA3="$(sha256sum "$WORK/judecca-v3" | awk '{print $1}')"
+test "$SHA2" = "$SHA3"
+echo "  sha256(v2)==sha256(v3)=$SHA2 PASS"
+
+echo "ALL 8 ZERO-RUST TESTS PASSED!"
