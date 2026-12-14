@@ -1,6 +1,6 @@
 %u8;
 
-// session 실행이 끝나도 logical bytes slot graph는 JSTATE 3에 남는다.
+// The logical bytes slot graph persists in JSTATE 3 across session execution.
 [buf::3 :bytes_new];
 buf 0 77 :bytes_set;
 buf 0 :bytes_get !;

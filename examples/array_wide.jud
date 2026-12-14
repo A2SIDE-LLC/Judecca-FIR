@@ -1,5 +1,5 @@
 %u8;
-// array_u16은 요소마다 2 byte를 little-endian으로 저장한다.
+// array_u16 stores 2 bytes per element in little-endian order.
 [raw16::2 :bytes_new];
 raw16 0 0x34 :bytes_set;
 raw16 1 0x12 :bytes_set;
@@ -14,7 +14,7 @@ back16 :bytes_free;
 raw16 :bytes_free;
 values16 :array_u16_free;
 
-// u32/u64 배열도 같은 typed handle·수명 규칙을 사용한다.
+// u32/u64 arrays follow the same typed handle and lifetime rules.
 [values32::2 :array_u32_new];
 [wide32::42 :u32_from_word];
 values32 1 wide32 :array_u32_set;

@@ -3,9 +3,9 @@
   "plan_revision": "2.0",
   "language_release": "0.3.0-dev",
   "status_policy": {
-    "NOT_RUN": "시험 증거가 아직 연결되지 않음",
-    "PASS": "실제 실행 증거와 검토가 연결됨",
-    "FAIL": "필수 조건 미충족"
+    "NOT_RUN": "Test evidence not yet attached",
+    "PASS": "Verified execution evidence and review attached",
+    "FAIL": "Required condition not met"
   },
   "gates": [
     {
@@ -445,7 +445,7 @@
         "ci/evidence/performance_final_reference.json",
         "ci/evidence/perf_gates_summary.json"
       ],
-      "reason": "isa_compatibility 호스트 증적 대기"
+      "reason": "awaiting isa_compatibility host evidence"
     },
     {
       "id": "G6-01",
@@ -517,7 +517,7 @@
         "ci/evidence/g7_perf.json",
         "ci/evidence/perf_gates_summary.json"
       ],
-      "reason": "isa_compatibility 호스트 증적 대기"
+      "reason": "awaiting isa_compatibility host evidence"
     },
     {
       "id": "G7-05",

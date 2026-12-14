@@ -1,5 +1,5 @@
 %u8;
-// 재귀 함수는 반환형을 명시하고, 호출 깊이·fuel 한도 안에서만 실행된다.
+// Recursive functions declare explicit return types and execute within call-depth and fuel limits.
 :countdown<n:word> -> word {
     n 0 = ?{ 0; }:{ n 1 - :countdown 1 +; };
 };

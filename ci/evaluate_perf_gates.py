@@ -8,7 +8,7 @@ Strict two-host policy:
     B3/B17 for G7-04) gates pass.
   - When only one host (e.g. NAS `performance_reference`) is present, both
     G5-08 and G7-04 remain `NOT_RUN` with reason:
-    `isa_compatibility 호스트 증적 대기`.
+    `awaiting isa_compatibility host evidence`.
   - Dropping the second host's `performance_final_<host>.json` into
     `ci/evidence/` and re-running `python3 ci/evaluate_perf_gates.py --update-gates`
     automatically recalculates G5-08, G7-04, and `ci/gates.json`.
@@ -99,25 +99,25 @@ def evaluate() -> dict[str, Any]:
     if missing_roles:
         g5_08_status = "NOT_RUN"
         g5_08_reason = (
-            "isa_compatibility 호스트 증적 대기"
+            "awaiting isa_compatibility host evidence"
             if missing_roles == ["isa_compatibility"]
-            else f"잠긴 호스트 증적 미수집: {', '.join(missing_roles)}"
+            else f"missing locked host evidence: {', '.join(missing_roles)}"
         )
     elif all_hosts_pass:
         g5_08_status = "PASS"
-        g5_08_reason = "잠긴 2대 호스트(performance_reference + isa_compatibility) P01-P16 전체 기준 충족"
+        g5_08_reason = "All P01-P16 gates met on both locked hosts (performance_reference + isa_compatibility)"
     else:
         g5_08_status = "FAIL"
-        g5_08_reason = "잠긴 2대 호스트 실측에서 P01-P16 중 미달 항목 존재 (perf_gates_summary.json 참조)"
+        g5_08_reason = "One or more P01-P16 thresholds unmet on locked hosts (see perf_gates_summary.json)"
 
     # G7-04 decision
     g7_perf = json.loads(G7_PERF_PATH.read_text()) if G7_PERF_PATH.is_file() else None
     if missing_roles or g7_perf is None:
         g7_04_status = "NOT_RUN"
         g7_04_reason = (
-            "isa_compatibility 호스트 증적 대기"
+            "awaiting isa_compatibility host evidence"
             if missing_roles == ["isa_compatibility"] and g7_perf is not None
-            else f"필수 증적 대기 (missing_roles={missing_roles}, g7_perf_present={g7_perf is not None})"
+            else f"awaiting required evidence (missing_roles={missing_roles}, g7_perf_present={g7_perf is not None})"
         )
     else:
         s = g7_perf.get("summary", {})
@@ -131,10 +131,10 @@ def evaluate() -> dict[str, Any]:
         )
         if g5_08_status == "PASS" and b3_ok:
             g7_04_status = "PASS"
-            g7_04_reason = "잠긴 2대 호스트 P01-P16 및 B3 셀프호스트 P01-P16·B17 기준 전체 충족"
+            g7_04_reason = "All P01-P16 and B3 self-host P01-P16/B17 thresholds met on both locked hosts"
         else:
             g7_04_status = "FAIL"
-            g7_04_reason = f"2대 호스트 또는 B3 기준 미달 (G5-08={g5_08_status}, b3_ok={b3_ok})"
+            g7_04_reason = f"Locked hosts or B3 thresholds unmet (G5-08={g5_08_status}, b3_ok={b3_ok})"
 
     evidence_files_g5 = [info["path"] for info in hosts.values()]
     evidence_files_g5.append("ci/evidence/perf_gates_summary.json")

@@ -1,12 +1,12 @@
 %u8;
-// UTF-8로 유효한 일본어 「あ」의 3바이트를 만든다.
+// Construct the 3 valid UTF-8 bytes for the Japanese character 'あ'.
 [raw::3 :bytes_new];
 raw 0 0xe3 :bytes_set;
 raw 1 0x81 :bytes_set;
 raw 2 0x82 :bytes_set;
 raw :utf8_valid ?{ 1 !; }:{ 0 !; };
 
-// utf8은 검증된 별도 논리 객체다.
+// utf8 is a validated, distinct logical object.
 [text::raw :utf8_from_bytes];
 text :utf8_len !;
 text :utf8_byte_len !;

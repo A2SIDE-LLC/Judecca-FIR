@@ -1,5 +1,5 @@
 %u8;
-// 0.2의 typed array는 현재 word(u8) 요소를 담는다.
+// Typed arrays hold word(u8) elements.
 [values::4 :array_new];
 values 0 19 :array_set;
 values 1 23 :array_set;

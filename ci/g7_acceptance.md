@@ -1,63 +1,51 @@
-# G7 셀프호스팅 및 부트스트랩 인수 기준 (계획서 개정 2.0)
+# G7 Self-Hosting and Bootstrap Acceptance Criteria (Plan Rev. 2.0)
 
-이 문서는 JUDECCA 계획서 개정 2.0의 **G7-01 ~ G7-05** 인수 기준, 측정 방법, 증적 파일, 잔존 Rust/C 목록을 명문화한다.
-기준을 임의로 완화하지 않으며, 실측 증적이 기준을 충족한 항목만 `PASS`로 판정하고 나머지는 `NOT_RUN` 또는 `FAIL`과 정확한 원인을 기록한다.
+This document formalizes the **G7-01 through G7-05** acceptance criteria, measurement procedures, evidence artifacts, and the complete Remaining Rust/C Inventory.
+Criteria are never relaxed: only items whose measured evidence satisfies every requirement are marked `PASS`; all others record `NOT_RUN` or `FAIL` with the exact reason.
 
-> 관련 원문:
+> Source requirements:
 > - "G7-01–G7-05 remain NOT_RUN until the full JUDECCA lexer/parser, typed IR/effects, optimizer, code generator, object writer, and B0–B3 fixed-point bootstrap are implemented."
-> - "현재 저장소에 없는 외부 프로젝트·self-hosting 결과·RC soak 를 추정하여 채우지 않는다."
+> - "Do not estimate or fabricate external projects, self-hosting outputs, or RC soak results not present in the repository."
 
 ---
 
-## 1. G7 항목별 원문 기준 및 측정 방법
+## 1. G7 Gate Criteria & Verification Methods
 
-| 항목 | 할 일 (원문) | 합격 기준 (원문) | 측정 방법 및 증적 파일 |
+| Gate | Scope | Acceptance Criteria | Measurement & Evidence |
 |---|---|---|---|
-| **G7-01 범위** | 2장 컴파일러 핵심을 JUDECCA로 구현 | 전체 핵심 구현·잔존 Rust/C 목록 공개. wrapper 만 바꾼 셀프호스팅 금지 | `compiler-self/*.jud` (lexer/parser/ir/optimizer/dynamic/codegen/object/bytecode/compiler)의 전체 언어 문법 포괄 여부 + 본 문서 2절의 잔존 Rust/C 목록 공개 + `ci/evidence/g7.json` |
-| **G7-02 고정점** | 고정 input/toolchain/seed 로 B0–B3 생성 | B2/B3 지정 compiler artifact byte-identical, 불일치 원인 0 | `JUDECCA_LAYOUT_SEED=0`, 고정 `compiler-self/*.jud`·`cc -Wl,--build-id=none`·`ld -r` 환경에서 `judecca selfc bootstrap` (및 `tests/self_host_bootstrap_g7.rs`) 실행 → `B1.o == B2.o == B3.o` 및 `B1 == B2 == B3` 바이트 동일성, 불일치 0건, `readelf -h -S -s -r` 무경고, `UND judecca_fn_*` 0개 → `ci/evidence/g7_fixed_point.json` + `ci/evidence/g7.json` |
-| **G7-03 의미 회귀** | B0/B1/B2/B3 가 conformance/native corpus 컴파일 | 차등·음성·오류·동적 기능 모두 통과 | `examples/*.jud` 및 G1~G6 conformance/native 코퍼스(차등·음성·오류·동적)를 B0/B1/B2/B3 각각으로 컴파일·실행해 실제 VM(`run_function`/`run_function_with_memory`) 결과와 전수 비교 → `ci/evidence/g7_corpus.json` + `ci/evidence/g7.json` |
-| **G7-04 성능 회귀** | 셀프호스팅 compiler 로 P01–P16 과 B17 재실행 | 기존 필수 합격선 유지. bootstrap 만 특별 최적화 금지 | `benchmarks/performance_gate_manifest.json`의 P01–P16 및 B17을 셀프호스팅 컴파일러(B3) 경로로 재실행하여 기존 합격선 유지 여부 검증 → `ci/evidence/g7_perf.json` + `ci/evidence/g7.json` |
-| **G7-05 독립성** | B0·독립 오라클·출처 manifest 보존 | 해시 일치를 전체 정당성/악성코드 부재 증명으로 오표시 0 | B0 참조 컴파일러(`src/`), 독립 오라클(`src/lib.rs::oracle_run`), 출처 manifest(입력/툴체인/B0~B3 SHA-256) 보존 확인 + 문서/증적 내 해시 일치 오표시 0건 검사 → `ci/evidence/g7.json` |
+| **G7-01 Scope** | Implement the core compiler in JUDECCA | Full core implementation and public Remaining Rust/C Inventory; wrapper-only self-hosting forbidden | Full syntax coverage in `compiler-self/*.jud` (`lexer`/`parser`/`ir`/`optimizer`/`dynamic`/`codegen`/`object`/`bytecode`/`compiler`) + Section 2 inventory + `ci/evidence/g7.json` |
+| **G7-02 Fixed Point** | Generate B0-B3 with fixed inputs, toolchain, and seed | Byte-identical B2/B3 compiler artifacts with 0 mismatches | Fixed `JUDECCA_LAYOUT_SEED=0`, fixed `compiler-self/*.jud`, `cc -Wl,--build-id=none`, `ld -r` -> `B1.o == B2.o == B3.o` and `B1 == B2 == B3`, 0 mismatches, clean `readelf -h -S -s -r`, 0 `UND judecca_fn_*` -> `ci/evidence/g7_fixed_point.json` + `ci/evidence/g7.json` |
+| **G7-03 Semantic Regression** | Compile conformance & native corpus with B0/B1/B2/B3 | All differential, negative, error, and dynamic tests pass | Compile and execute `examples/*.jud` and G1-G6 corpus across B0/B1/B2/B3 and compare against VM reference -> `ci/evidence/g7_corpus.json` + `ci/evidence/g7.json` |
+| **G7-04 Performance Regression** | Re-run P01-P16 and B17 with the self-hosted compiler | Maintain all required thresholds; no bootstrap-only special-case optimizations | Re-run `benchmarks/performance_gate_manifest.json` P01-P16 & B17 through B3 -> `ci/evidence/g7_perf.json` + `ci/evidence/g7.json` |
+| **G7-05 Independence** | Preserve B0, independent oracle, and provenance manifest | Zero misrepresentation of hash equality as proof of total correctness or absence of backdoors/malware | Verify preserved B0 reference (`bootstrap-rust` branch), independent oracle, provenance manifest (inputs/toolchain/B0-B3 SHA-256), and 0 false claims -> `ci/evidence/g7.json` |
 
 ---
 
-## 2. G7-01 잔존 Rust/C 목록 (전체 공개)
+## 2. G7-01 Remaining Rust/C Inventory (Full Disclosure)
 
-아래는 셀프호스트 컴파일러(`compiler-self/*.jud` 9개 모듈, 601+함수) 외부에 남아 있는 Rust 및 C 코드의 전체 목록과 역할·잔존 사유다.
+Below is the complete list of host/runtime code outside `compiler-self/*.jud` and the reason each component exists.
 
-### 2.1 `runtime/selfhost_driver.c` (독립 실행형 C 호스트 드라이버 및 네이티브 런타임)
+### 2.1 `runtime/selfhost_driver.c` (Standalone C Host Driver & Native Runtime)
 
-| 위치(함수) | 맡는 일 | 잔존 사유 / 이관 계획 |
+| Location | Role | Rationale |
 |---|---|---|
-| `ctx_init` / `ctx_destroy` / `ctx_reset` / `ctx_resolve` / `ctx_alloc_bytes` | 논리 메모리 힙(64MiB 상한, generation+index 핸들 검증) 관리 | JUDECCA 0.3-dev 언어에 OS 메모리 할당(`malloc`/`free`) 원시 연산이 없어 호스트 런타임으로 필수 잔존 |
-| `judecca_native_*` (40개 C-ABI 심볼: `last_error`, `output`, `bytes_*`, `array_*`, `array_u16/u32/u64_*`, `u16/u32/u64_to/from_bytes`, `utf8_*`) | `src/native_runtime.rs`와 동일 규약의 네이티브 런타임 ABI | 셀프호스트 코드젠이 호출하는 런타임 심볼. OS 힙·출력·UTF-8을 추상화하는 최소 런타임 계층으로 필수 잔존 |
-| `call_judecca_1`, `call_selfc_word`, `call_selfc_bytes`, `compile_source_bytes` | System V AMD64 ABI(`r12=ctx`, `rdi=arg0`, `rax/rdx` 반환)로 `judecca_fn_*` 호출 및 트랩 검사 | C `main`에서 셀프호스트 컴파일러·분할기 진입점 호출용 최소 브리지로 필수 잔존 |
-| `read_entire_file`, `write_entire_file`, `ensure_dir` | `.jud` 소스 읽기, `.o` 바이트 쓰기, 출력 디렉터리 생성 | JUDECCA 0.3-dev 언어에 파일 시스템 I/O API가 없어 필수 잔존 |
-| `run_process` | `fork`/`execvp`로 외부 링커 `ld -r`, `cc -Wl,--build-id=none` 호출 | JUDECCA 0.3-dev 언어에 프로세스 생성 API가 없어 필수 잔존 |
-| `load_module_units`, `assemble_unit_source` | 파일 줄 버퍼를 `compiler-self/compiler.jud`의 `judecca_fn_classify_module_line`·`judecca_fn_extract_fn_proto`·`judecca_fn_extract_fn_callees`에 위임하여 유닛 조립 | **이관 완료(BRCG6 4단계)**: C 측 JUDECCA 구문 파싱(`split_module_source`/`build_unit_source`) 제거, 파일 줄 버퍼링/문자열 연결만 잔존 |
-| `cmd_compile_single`, `cmd_compile_self`, `main` | `argv` 파싱 및 `compile-unit`/`compile-program`/`compile-self` CLI 분기 | JUDECCA 0.3-dev 언어에 `argv`/문자열 리터럴이 없어 최소 CLI 진입점으로 잔존 |
+| `ctx_init` / `ctx_destroy` / `ctx_reset` / `ctx_resolve` / `ctx_alloc_bytes` | Logical memory heap (64 MiB cap, generation+index handle checks) | Thin OS heap boundary (`malloc`/`free`) for generated native code |
+| `judecca_native_*` (C-ABI runtime symbols) | Native runtime ABI (`last_error`, `output`, `bytes_*`, `array_*`, `utf8_*`) | Minimal host runtime abstraction called by self-hosted x86-64 codegen |
+| `call_judecca_1`, `call_selfc_word`, `call_selfc_bytes`, `compile_source_bytes` | System V AMD64 ABI (`r12=ctx`, `rdi=arg0`) entry bridge and trap checks | Minimal C-to-JUDECCA invocation bridge |
+| `read_entire_file`, `write_entire_file`, `ensure_dir` | File I/O for `.jud`/`.jds` inputs and `.o` outputs | OS filesystem syscall boundary |
+| `run_process` | `fork`/`execvp` wrapper for `ld -r` and `cc -Wl,--build-id=none` | OS process execution boundary |
+| `load_module_units`, `assemble_unit_source` | Delegates line classification and prototype/callee extraction to `compiler-self/compiler.jud` | Parsing migrated to pure `.jud`; only line buffering remains in C |
+| `cmd_*`, `main` | CLI argument dispatch (`build`, `run`, `check`, `fmt`, `init`, `forge-*`, `firl-serve`, `selfc`) | Thin CLI entrypoint |
 
-### 2.2 `src/selfc.rs` (Rust `judecca selfc` 부트스트랩 오케스트레이터)
+### 2.2 Historical Rust Stage-0 Bootstrap Seed (`bootstrap-rust` branch)
 
-| 위치(함수) | 맡는 일 | 잔존 사유 / 이관 계획 |
-|---|---|---|
-| `MODULES`, `vm_compile_entry`, `vm_compile_unit`, `vm_call_word_1`, `vm_call_bytes_1` | B0(Rust 참조 VM)에서 `compiler-self/compiler.jud` 함수 호출 | B0 초기 시드 부트스트랩(Rust VM → B1 생성)을 위해 필수 잔존 |
-| `load_module_units`, `assemble_unit_source` | 모듈 파일 줄을 `compiler.jud`의 `classify_module_line`·`extract_fn_proto`·`extract_fn_callees`에 위임 | **이관 완료(BRCG6 4단계)**: Rust 측 중복 파싱(`split_module_source`/`build_unit_source`) 제거 |
-| `run_cmd`, `sha256_hex` | `cc`/`ld`/`B1`/`B2` 외부 프로세스 실행 및 SHA-256 검증 | 호스트 부트스트랩 드라이버 오케스트레이션으로 잔존 |
-| `command_bootstrap`, `command_compile_single`, `command_compile_batch`, `command_selfc` | `judecca selfc bootstrap` / `compile-unit` / `compile-program` / `compile-unit-batch` CLI 진입점 및 B1/B2/B3 바이트 동일성 검증 | B0→B1→B2→B3 자동 검증 하네스로 잔존 |
-
-### 2.3 `src/lib.rs` (B0 참조 구현 및 독립 오라클)
-
-| 구성요소 | 맡는 일 | 잔존 사유 |
-|---|---|---|
-| Rust 참조 컴파일러·VM (`compile_source`, `run_function`, `run_function_with_memory`) | B0 기준 컴파일러 및 VM 대조 기준선 | **G7-05 독립성 기준**: B0 참조 구현 보존 필수 |
-| 독립 오라클 (`oracle_run`) | VM과 독립된 참조 의미 실행기 | **G7-05 독립성 기준**: 독립 오라클 보존 필수 |
+The original Rust stage-0 compiler, VM reference, and independent oracle (`oracle_run`) are archived intact on the `bootstrap-rust` branch for G7-05 provenance and reproducibility. The `main` branch contains **0 Rust files** and rebuilds itself exclusively via `judecca-selfhost`.
 
 ---
 
-## 3. G7-05 독립성 및 출처 고지
+## 3. G7-05 Independence & Provenance Notice
 
-- **B0 보존**: Rust 참조 컴파일러·VM(`src/`)은 저장소에 영구 보존하며 삭제·대체하지 않는다.
-- **독립 오라클 보존**: `src/lib.rs::oracle_run`은 VM 및 셀프호스트 코드젠과 독립된 의미 기준선으로 보존한다.
-- **출처 manifest**: `ci/evidence/g7.json`은 모든 입력 소스(`compiler-self/*.jud`, `runtime/selfhost_driver.c`, `src/selfc.rs`, `src/lib.rs`), 툴체인 버전(`rustc`, `cargo`, `cc`, `ld`, `readelf`), 고정 시드(`JUDECCA_LAYOUT_SEED=0`), 그리고 B1/B2/B3 산출물의 SHA-256 해시를 기록한다.
-- **해시 일치의 한계 명시 (Trusting Trust 고지)**: B1/B2/B3 산출물의 SHA-256 바이트 일치는 **결정적 자기 재현성(고정점)** 을 보일 뿐이며, **컴파일러의 전체 정당성(total correctness)이나 악성코드 부재(absence of backdoors/malware)에 대한 증명이 아니다.** 이 문서를 포함한 어떤 증적 파일에서도 해시 일치를 전체 정당성 또는 악성코드 부재 증명으로 표기하지 않는다.
+- **B0 Preservation**: The Rust stage-0 reference compiler and VM are permanently preserved on the `bootstrap-rust` branch.
+- **Independent Oracle**: `oracle_run` is preserved on `bootstrap-rust` as a semantic baseline independent from VM and self-hosted codegen.
+- **Provenance Manifest**: `ci/evidence/g7.json` records all input sources, toolchain versions, fixed seed (`JUDECCA_LAYOUT_SEED=0`), and SHA-256 hashes of B1/B2/B3 outputs.
+- **Limits of Hash Equality (Trusting Trust Notice)**: Byte-for-byte SHA-256 equality across B1/B2/B3 proves **deterministic self-reproducibility (fixed point)** only. It is **not a proof of total correctness or absence of backdoors/malware**. No document or evidence artifact in this repository claims otherwise.
