@@ -1,72 +1,84 @@
-# Getting Started
+# Getting Started (`v1.0.0` — No Rust Required)
 
 ## Prerequisites
 
 - **Required**:
-  - Rust toolchain (`rustc` + `cargo`, Rust 2021 edition, **zero external crates** — builds completely offline)
-  - C compiler (`cc` / `gcc` or `clang`) for `--fir` native executables
+  - Linux x86-64 with a standard C linker (`cc` / `gcc` or `clang`) for linking native executables and self-rebuilds.
+  - **No Rust toolchain (`rustc` / `cargo`) and no LLVM required.**
 - **Optional**:
-  - `x86_64-w64-mingw32-gcc` for `--target windows` PE64 `.exe` cross-compilation
-  - `libSDL2-2.0.so.0` (Linux) for live 60 FPS GUI windows (`examples/galaga.jds`)
+  - `libSDL2-2.0.so.0` (Linux) for live 60 FPS GUI windows (`examples/galaga.jds`, falls back automatically to headless PPM mode if absent).
 
-## Build Your Personal Judecca FIR Compiler
+## 1. Download the `v1.0.0` Standalone Compiler (1.9 MB)
 
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-cargo build --release
+make download-seed
+./judecca-selfhost --version
+# -> judecca-selfhost 1.0.0
 ```
 
-> **Note:** On build, `build.rs` automatically generates a unique 256-bit **Personal Forge** identity for your compiler binary unless you supply a fixed `JUDECCA_FIR_FORGE_KEY` or `.fir_forge.key` file.
+> **Note:** Need the historical Rust stage-0 bootstrap seed? It is archived intact on the [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) branch.
 
-Check your builder's unique identity:
+## 2. 60-Second Quickstart
 
-```bash
-./target/release/judecca forge-info
-```
-
-## 60-Second Quickstart
-
-### 1. Run a `.jds` Program (VM)
+### Run a `.jds` Program
 ```bash
 cat > hello.jds <<'JDS'
-fn gcd(a: word, b: word) -> word {
-    if b > 0 { return gcd(b, a % b); } else { return a; }
+word u8;
+
+fn mix(a: word, b: word) -> word {
+    return (a + b * 2) % 251;
 }
-fn main(a: word, b: word) -> word {
-    return gcd(a, b) + 100;
+
+fn main() -> word {
+    return mix(8, 17);
 }
-print(main(48, 18));
 JDS
 
-./target/release/judecca run hello.jds
-# Output: 106
+./judecca-selfhost check hello.jds --json
+./judecca-selfhost run hello.jds --function main --print-result
+# Output: 42
 ```
 
-### 2. Compile a Protected ~18 KB Native Executable (`--fir`)
+### Compile a Protected ~15 KB Linux ELF64 or Windows PE32+ `.exe` (`--fir`)
 ```bash
-./target/release/judecca build hello.jds --fir --function main --args 48,18 -o hello_fir
-./hello_fir
-# Output: 106
+# Linux ELF64
+./judecca-selfhost build hello.jds --fir -o hello_fir
+./hello_fir; echo "exit=$?"
+# exit=42
+
+# Cross-compile Windows PE32+ (.exe) directly on Linux — no MinGW needed!
+./judecca-selfhost build hello.jds --fir --target windows-x86_64 -o hello.exe
+file hello.exe
+# hello.exe: PE32+ executable for MS Windows 6.00 (console), x86-64, 2 sections
 ```
 
-### 3. Build & Play the 0-Line-C Pure `.jds` Galaga Arcade Game
+### Build & Play the 0-Line-C Pure `.jds` Galaga Arcade Game (~40 KB)
 ```bash
-./target/release/judecca build examples/galaga.jds --fir --with-stdlib --function main -o galaga
+make galaga
 ./galaga
 ```
 
-## CLI Command Reference
+### Rebuild the Compiler Itself (0% Rust) & Run All 8 Tests
+```bash
+make selfhost
+make test
+```
+
+## CLI Command Reference (`judecca-selfhost 1.0.0`)
 
 | Command | Description |
 |---|---|
-| `judecca run <file> [--forge-state]` | Execute `.jds`/`.jai`/`.jud`/`.j9` in the VM |
-| `judecca check <file> [--json]` | Typecheck & validate syntax (structured JSON for IDEs) |
-| `judecca transpile <file> --to <jds\|jai\|jud\|j9\|j9-stealth> [-o <out>]` | Convert losslessly between any of the 5 syntax tiers |
-| `judecca build <file> --fir [--with-stdlib] [--target windows] [--fir-key <key>] -o <out>` | Build FIR2 Speck128-protected Linux ELF64 or Windows PE64 `.exe` |
-| `judecca forge-info` | Display this builder's Personal Forge ID, state bias, and ISA seed |
-| `judecca forge-keygen [-o <path>]` | Generate a 256-bit hex key for reproducible team/CI builders |
-| `judecca forge-seal <real> --decoy <decoy> -o <out.j9>` | Seal real source invisibly inside a runnable decoy file |
-| `judecca fir-keygen -o <fir.key>` | Generate a 48-byte FIR2 server lease master key |
-| `judecca fir-lease --fir-key <fir.key> --ttl <sec>` | Issue a time-limited `FIRL:` lease token |
-| `judecca fir-stdlib-emit [-o <path.c>]` | Emit this builder's shuffled C99 stdlib (`f64`, FS, TCP, GUI) |
+| `judecca-selfhost --version` | Print standalone compiler version (`judecca-selfhost 1.0.0`) |
+| `judecca-selfhost init <dir>` | Scaffold a new `.jds` starter project |
+| `judecca-selfhost check <file> [--json]` | Validate syntax & emit structured JSON diagnostics for IDEs |
+| `judecca-selfhost fmt <file> [-w\|--write]` | Canonical `.jds` formatter |
+| `judecca-selfhost run <file> [--with-stdlib] [--function <name>] [--print-result]` | Compile & execute `.jds`/`.jai`/`.jud`/`.j9` |
+| `judecca-selfhost build <file> [--with-stdlib] [--function <name>] -o <out>` | Build native ELF64 executable (with optional 24-hostcall stdlib) |
+| `judecca-selfhost build <file> --fir [--target linux-x86_64\|windows-x86_64] [--fir-lease <host:port> --fir-key-hex <64-hex>] -o <out>` | Build FIR2 Speck128-protected Linux ELF64 or Windows PE32+ `.exe` |
+| `judecca-selfhost transpile <in> <jud\|j9\|ghost> <out>` | Losslessly convert between syntax tiers |
+| `judecca-selfhost forge-seal <real> <decoy> <seed64hex> <out.j9>` | Seal real source invisibly inside a runnable decoy `.j9` |
+| `judecca-selfhost forge-unseal <sealed.j9> <seed64hex> <out>` | Unseal `.j9` (real source on owner seed, decoy on any other seed) |
+| `judecca-selfhost firl-serve --bind <addr:port> --key-hex <64-hex> [--max-requests N]` | Start the `FIRL:` 2-of-2 TCP lease server |
+| `judecca-selfhost selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]` | Rebuild `judecca-selfhost` itself from `compiler-self/*.jud` with 0% Rust |

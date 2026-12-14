@@ -1,56 +1,53 @@
 # FIR2 Shield & Server Lease (`FIRL:`)
 
-`--fir` compiles JUDECCA programs into standalone, heavily obfuscated native executables (~18 KB) for **Linux x86-64 (ELF64)** and **Windows x86-64 (PE64 `.exe`)**.
+`--fir` compiles JUDECCA programs into standalone, protected native executables (~15–18 KB) for **Linux x86-64 (ELF64)** and **Windows x86-64 (PE32+ `.exe`)** — emitted directly by pure `.jud` modules (`compiler-self/fir_shield_self.jud` and `compiler-self/fir_pe_self.jud`) with **0% Rust and no LLVM or MinGW required**.
 
 ## FIR2 Protection Architecture
 
-Every `--fir` build generates a freshly randomized C99 VM & loader (mixed with your builder's `FIR_FORGE_ISA_SEED`):
-1. **Per-Function Encryption & Wipe**: Every function's bytecode is encrypted with **Speck128/128-CTR** and authenticated with a **64-bit Speck128 ARX MAC**. Functions are decrypted on demand into stack memory, executed, and immediately wiped after returning.
+1. **Per-Function Encryption & Stack Wipe**: Every function payload is encrypted with **Speck128/128-CTR** and authenticated with a **64-bit Speck128 ARX MAC**. Functions are decrypted on demand into stack memory, executed, and wiped on return.
 2. **4-Share Algebraic Key Splitting**: The decryption key is never stored as a contiguous literal; it is reconstructed at runtime from 4 algebraic shares.
 3. **46-Handler Stateful MBA VM**: 23 VM operations × 2 polymorphic homophones = 46 shuffled handlers with `xorshift64*` rolling keystream state and Mixed Boolean-Arithmetic (MBA) expressions.
-4. **Decoy Vaults**: 2–3 realistic argument-dependent decoy functions are interwoven with real functions.
+4. **Decoy Vaults**: Argument-dependent decoy functions are interwoven with real code.
 
-## Building Linux & Windows Executables
+## Building Linux & Windows Executables (`judecca-selfhost 1.0.0`)
 
 ### Linux ELF64
 ```bash
-judecca build app.jds --fir --function main --args 48,18 -o app_linux
+./judecca-selfhost build app.jds --fir -o app_linux
 ./app_linux
 ```
 
-### Windows PE64 `.exe` (Cross-Compile on Linux)
-Requires `x86_64-w64-mingw32-gcc`:
+### Windows PE32+ `.exe` (Direct Cross-Compile on Linux — No MinGW Required)
 ```bash
-judecca build app.jds --fir --target windows --function main --args 48,18 -o app.exe
+./judecca-selfhost build app.jds --fir --target windows-x86_64 -o app.exe
+file app.exe
+# app.exe: PE32+ executable for MS Windows 6.00 (console), x86-64, 2 sections
 ```
 
-## 2-of-2 Server Lease Binding (`FIRL:`)
+## 2-of-2 Live Server Lease Binding (`firl-serve` + `--fir-lease`)
 
-For online/licensed software where offline execution must be cryptographically impossible, bind the executable to a **48-byte server master key** (`fir.key`):
+For online or licensed software where offline execution must be cryptographically impossible, bind the build to a live `FIRL:` TCP lease server:
 
-### Step 1: Generate a Server Master Key (Keep on Server Only!)
+### Step 1: Start the `FIRL:` Lease Server
 ```bash
-judecca fir-keygen -o fir.key
+KEY="$(printf '%02x' $(seq 1 32))"
+./judecca-selfhost firl-serve --bind 127.0.0.1:9443 --key-hex "$KEY" &
 ```
 
 ### Step 2: Build a Lease-Bound Executable
 ```bash
-judecca build app.jds --fir --fir-key fir.key --function main --args 48,18 -o app_leased
+./judecca-selfhost build app.jds --fir \
+  --fir-lease 127.0.0.1:9443 \
+  --fir-key-hex "$KEY" \
+  -o app_leased
 ```
 
-### Step 3: Verify Offline Blocking
+### Step 3: Verify Online Pass vs Offline Blocking
 ```bash
-./app_leased
-echo $?
-# Exits with code 5 (no valid FIR_LEASE token -> cannot reconstruct decryption key)
+./app_leased; echo "server ON exit=$?"    # -> runs normally (e.g. exit=42)
+# Stop firl-serve, then run again:
+./app_leased; echo "server OFF exit=$?"   # -> exit=5 (denied; missing second key share)
 ```
 
-### Step 4: Issue a Time-Limited `FIRL:` Token & Run
-```bash
-TOKEN=$(judecca fir-lease --fir-key fir.key --ttl 300)
-FIR_LEASE="$TOKEN" ./app_leased
-# Runs normally until TTL expires; expired tokens also exit with code 5
-```
-
-- **Token Format**: `FIRL:` + 44-byte binary payload (`version`, `expires_at_unix`, `session_nonce`, `key_share`, `Speck128-MAC64`) hex-encoded.
-- **Security Property**: Without a valid `FIR_LEASE` from the server holding `fir.key`, the second key share does not exist anywhere in the binary.
+- **Protocol Format**: `FIRL:` + 44-byte binary payload (`version`, `expires_at_unix`, `session_nonce`, `key_share`, `Speck128-MAC64`) hex-encoded.
+- **Security Property**: Without a live, valid `FIRL:` response from the server holding the master key, the second key share does not exist anywhere in the binary.
