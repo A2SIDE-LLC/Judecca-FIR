@@ -554,25 +554,26 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
 
     /* 5. Run B2 compile-modules on extension modules -> ext.o */
     {
-        static const char *EXT_MODS[6] = {
+        static const char *EXT_MODS[7] = {
             "fir_surface_5tier",
             "fir_forge_self",
             "fir_shield_self",
             "fir_stdlib_self",
             "fir_pe_self",
-            "fir_cli_tools_self"
+            "fir_cli_tools_self",
+            "fir_pkg_self"
         };
-        char mod_paths[6][4200];
-        char *mod_argv[11];
+        char mod_paths[7][4200];
+        char *mod_argv[12];
         mod_argv[0] = b2_exe;
         mod_argv[1] = "compile-modules";
         mod_argv[2] = ext_dir;
         mod_argv[3] = ext_o;
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 7; i++) {
             snprintf(mod_paths[i], sizeof(mod_paths[i]), "%s/%s.jud", self_dir, EXT_MODS[i]);
             mod_argv[4 + i] = mod_paths[i];
         }
-        mod_argv[10] = NULL;
+        mod_argv[11] = NULL;
         if (run_process(mod_argv) != 0) {
             if (owned_temp) cli_rm_rf(work);
             return 1;

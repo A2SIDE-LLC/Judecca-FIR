@@ -1,0 +1,279 @@
+%u8;
+
+// Pure JUDECCA package manager helpers (compiled into ext.o).
+// Exported symbols (judecca_fn_*):
+//   - pkg_validate_name<name:bytes> -> word
+//       Validates package name: 1..64 bytes, strictly [a-z0-9_-].
+//       Rejects empty names, >64 chars, '..', '/', '\', and uppercase/control chars.
+//   - pkg_hash_update<h0:u64 data:bytes> -> u64
+//       Streaming 64-bit FNV-1a update over a byte buffer.
+//   - pkg_hash_bytes<data:bytes> -> u64
+//       Deterministic 64-bit FNV-1a content digest for judecca.lock verification.
+//   - pkg_parse_dep_line<line:bytes> -> bytes
+//       Parses `name = "spec"` lines from [dependencies] (or [packages]) sections.
+//       Returns `name\tspec` on match, or empty bytes on non-dep/invalid line.
+
+:pkg_u64_be8<b7:word b6:word b5:word b4:word b3:word b2:word b1:word b0:word> -> u64 {
+    [acc::b7 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    acc sh8 :u64_shl b6 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b5 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b4 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b3 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b2 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b1 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b0 :u64_from_word :u64_or;
+};
+
+:pkg_is_ws<c:word> -> bool {
+    c 32 = c 9 = :or;
+};
+
+:pkg_is_name_char<c:word> -> bool {
+    c 96 > c 123 < :and
+    c 47 > c 58 < :and :or
+    c 95 = :or
+    c 45 = :or;
+};
+
+// Public: returns 1 if `name` is a valid package name ([a-z0-9_-], 1..64 chars), else 0.
+:pkg_validate_name<name:bytes> -> word {
+    [len::name :bytes_len_u16];
+    [u0::0 :u16_from_word];
+    [u1::1 :u16_from_word];
+    [u64::64 :u16_from_word];
+    len u0 :u16_eq len u64 :u16_gt :or ?{
+        0;
+    }:{
+        [ok::1];
+        [i::0 :u16_from_word];
+        64 #{
+            i len :u16_lt ?{
+                [c::name i :bytes_get_u16];
+                c :pkg_is_name_char ?{
+                    0 :drop;
+                }:{
+                    0 -> ok;
+                };
+                i u1 :u16_add -> i;
+            }:{
+                0 :drop;
+            };
+        };
+        ok;
+    };
+};
+
+// Public: streaming 64-bit FNV-1a update over `data` (up to 65025 bytes per chunk).
+:pkg_hash_update<h0:u64 data:bytes> -> u64 {
+    [prime::0 0 1 0 0 0 1 179 :pkg_u64_be8];
+    [h::h0];
+    [len::data :bytes_len_u16];
+    [u1::1 :u16_from_word];
+    [i::0 :u16_from_word];
+    255 #{
+        i len :u16_lt ?{
+            255 #{
+                i len :u16_lt ?{
+                    [b::data i :bytes_get_u16 :u64_from_word];
+                    h b :u64_xor prime :u64_mul -> h;
+                    i u1 :u16_add -> i;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+    h;
+};
+
+// Public: deterministic 64-bit FNV-1a digest of `data`.
+:pkg_hash_bytes<data:bytes> -> u64 {
+    [basis::203 242 156 228 132 34 35 37 :pkg_u64_be8];
+    basis data :pkg_hash_update;
+};
+
+// Helper: advance `pos` past horizontal whitespace (space/tab).
+:pkg_skip_ws<buf:bytes pos:u16 len:u16> -> u16 {
+    [p::pos];
+    [u1::1 :u16_from_word];
+    [going::1];
+    64 #{
+        going 1 = p len :u16_lt :and ?{
+            [c::buf p :bytes_get_u16];
+            c :pkg_is_ws ?{
+                p u1 :u16_add -> p;
+            }:{
+                0 -> going;
+            };
+        }:{
+            0 :drop;
+        };
+    };
+    p;
+};
+
+// Public: parse `name = "spec"` line into `name\tspec`, or empty bytes if invalid/ignored.
+:pkg_parse_dep_line<line:bytes> -> bytes {
+    [len::line :bytes_len_u16];
+    [u0::0 :u16_from_word];
+    [u1::1 :u16_from_word];
+    [u64::64 :u16_from_word];
+
+    // Trim trailing CR/LF (up to 4 chars)
+    4 #{
+        len u0 :u16_gt ?{
+            [last::line len u1 :u16_sub :bytes_get_u16];
+            last 10 = last 13 = :or ?{
+                len u1 :u16_sub -> len;
+            }:{
+                0 :drop;
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    [pos::line u0 len :pkg_skip_ws];
+    [ok::1];
+
+    // Reject empty, comment (#), or section header ([)
+    pos len :u16_lt ?{
+        [c0::line pos :bytes_get_u16];
+        c0 35 = c0 91 = :or ?{
+            0 -> ok;
+        }:{
+            0 :drop;
+        };
+    }:{
+        0 -> ok;
+    };
+
+    // Scan dependency name
+    [name_start::pos];
+    [scanning_name::1];
+    128 #{
+        ok 1 = scanning_name 1 = :and pos len :u16_lt :and ?{
+            [c::line pos :bytes_get_u16];
+            c 61 = c :pkg_is_ws :or ?{
+                0 -> scanning_name;
+            }:{
+                c :pkg_is_name_char ?{
+                    pos u1 :u16_add -> pos;
+                }:{
+                    0 -> ok;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+    [name_end::pos];
+    [name_len::name_end name_start :u16_sub];
+    name_len u0 :u16_eq name_len u64 :u16_gt :or ?{
+        0 -> ok;
+    }:{
+        0 :drop;
+    };
+
+    // Skip ws and expect '='
+    line pos len :pkg_skip_ws -> pos;
+    ok 1 = pos len :u16_lt :and ?{
+        line pos :bytes_get_u16 61 = ?{
+            pos u1 :u16_add -> pos;
+        }:{
+            0 -> ok;
+        };
+    }:{
+        0 -> ok;
+    };
+
+    // Skip ws and expect opening '"'
+    line pos len :pkg_skip_ws -> pos;
+    ok 1 = pos len :u16_lt :and ?{
+        line pos :bytes_get_u16 34 = ?{
+            pos u1 :u16_add -> pos;
+        }:{
+            0 -> ok;
+        };
+    }:{
+        0 -> ok;
+    };
+
+    // Scan spec up to closing '"'
+    [spec_start::pos];
+    [found_quote::0];
+    255 #{
+        ok 1 = found_quote 0 = :and pos len :u16_lt :and ?{
+            255 #{
+                ok 1 = found_quote 0 = :and pos len :u16_lt :and ?{
+                    [c::line pos :bytes_get_u16];
+                    c 34 = ?{
+                        1 -> found_quote;
+                    }:{
+                        pos u1 :u16_add -> pos;
+                    };
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+    [spec_end::pos];
+    [spec_len::spec_end spec_start :u16_sub];
+    found_quote 1 = spec_len u0 :u16_gt :and ?{
+        pos u1 :u16_add -> pos;
+    }:{
+        0 -> ok;
+    };
+
+    // Trailing chars after closing quote must be whitespace or '#' comment
+    line pos len :pkg_skip_ws -> pos;
+    ok 1 = pos len :u16_lt :and ?{
+        line pos :bytes_get_u16 35 = ?{
+            0 :drop;
+        }:{
+            0 -> ok;
+        };
+    }:{
+        0 :drop;
+    };
+
+    ok 1 = ?{
+        [out_len::name_len u1 :u16_add spec_len :u16_add];
+        [out::out_len :bytes_new_u16];
+        [k::0 :u16_from_word];
+        64 #{
+            k name_len :u16_lt ?{
+                out k line name_start k :u16_add :bytes_get_u16 :bytes_set_u16;
+                k u1 :u16_add -> k;
+            }:{
+                0 :drop;
+            };
+        };
+        out name_len 9 :bytes_set_u16;
+        [dst_off::name_len u1 :u16_add];
+        [j::0 :u16_from_word];
+        255 #{
+            j spec_len :u16_lt ?{
+                255 #{
+                    j spec_len :u16_lt ?{
+                        out dst_off j :u16_add line spec_start j :u16_add :bytes_get_u16 :bytes_set_u16;
+                        j u1 :u16_add -> j;
+                    }:{
+                        0 :drop;
+                    };
+                };
+            }:{
+                0 :drop;
+            };
+        };
+        out;
+    }:{
+        u0 :bytes_new_u16;
+    };
+};

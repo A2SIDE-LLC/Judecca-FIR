@@ -1345,6 +1345,7 @@ static int cmd_compile_self(
 #include "fir_stdlib_bridge.c"
 #include "selfhost_firl.c"
 #include "selfhost_cli_tools.c"
+#include "selfhost_pkg.c"
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -1367,11 +1368,15 @@ int main(int argc, char **argv) {
             "  %s fmt <file> [-w|--write]\n"
             "  %s init <dir>\n"
             "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]\n"
+            "  %s pkg <init|add|remove|install|list|build|run> ...\n"
             "  %s --version\n",
             argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],
             argv[0], argv[0], argv[0], argv[0], argv[0],
-            argv[0], argv[0], argv[0], argv[0], argv[0]);
+            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
+    }
+    if (strcmp(argv[1], "pkg") == 0) {
+        return cmd_pkg(argc, argv);
     }
     {
         int cli_rc = dispatch_cli_tools(argc, argv);

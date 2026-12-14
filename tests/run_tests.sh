@@ -14,7 +14,7 @@ fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/judecca_fir_test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-echo "[1/8] --version"
+echo "[1/9] --version"
 VER="$("$JUDECCA" --version)"
 echo "  $VER"
 case "$VER" in
@@ -22,7 +22,7 @@ case "$VER" in
   *) echo "FAIL: unexpected version string: $VER" >&2; exit 1 ;;
 esac
 
-echo "[2/8] check --json & fmt & init"
+echo "[2/9] check --json & fmt & init"
 cat > "$WORK/t42.jds" << 'JDS'
 word u8;
 
@@ -41,7 +41,7 @@ echo "$JSON" | grep -q '"ok":true'
 "$JUDECCA" init "$WORK/starter" >/dev/null
 test -f "$WORK/starter/src/main.jds"
 
-echo "[3/8] Personal Forge (FIRF1) dual-layer .j9 seal/unseal (Builder A vs Builder B)"
+echo "[3/9] Personal Forge (FIRF1) dual-layer .j9 seal/unseal (Builder A vs Builder B)"
 printf '%%u8;\n:main<> -> word { 77; };\n' > "$WORK/real.jud"
 printf '%%u8;\n:main<> -> word { 13; };\n' > "$WORK/decoy.jud"
 SEED_A="$(printf '%064d' 0 | tr '0' '1')"
@@ -52,12 +52,12 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 grep -q "77" "$WORK/unsealed_a.jud"
 grep -q "13" "$WORK/unsealed_b.jud"
 
-echo "[4/8] Pure JUDECCA Galaga (--with-stdlib, 0 lines of C)"
+echo "[4/9] Pure JUDECCA Galaga (--with-stdlib, 0 lines of C)"
 "$JUDECCA" build "$ROOT/examples/galaga.jds" --with-stdlib --function main -o "$WORK/galaga"
 JUDECCA_GUI_HEADLESS=1 JUDECCA_GUI_MAX_FRAMES=10 "$WORK/galaga"
 echo "  galaga ELF64 OK ($(ls -lh "$WORK/galaga" | awk '{print $5}'))"
 
-echo "[5/8] FIR2 Shield Linux ELF64"
+echo "[5/9] FIR2 Shield Linux ELF64"
 "$JUDECCA" build "$WORK/t42.jds" --fir -o "$WORK/t42_fir"
 set +e
 "$WORK/t42_fir"
@@ -66,12 +66,12 @@ set -e
 test "$RC" -eq 42
 echo "  t42_fir exit=$RC PASS"
 
-echo "[6/8] FIR2 Shield Windows PE32+ (.exe)"
+echo "[6/9] FIR2 Shield Windows PE32+ (.exe)"
 "$JUDECCA" build "$WORK/t42.jds" --fir --target windows-x86_64 -o "$WORK/t42_fir.exe"
 head -c 2 "$WORK/t42_fir.exe" | grep -q "MZ"
 echo "  t42_fir.exe PE64 header PASS"
 
-echo "[7/8] FIRL: 2-of-2 server lease (ON=42 / OFF=denied)"
+echo "[7/9] FIRL: 2-of-2 server lease (ON=42 / OFF=denied)"
 KEY="$(printf '%02x' $(seq 1 32))"
 PORT=19489
 "$JUDECCA" firl-serve --bind "127.0.0.1:$PORT" --key-hex "$KEY" --max-requests 1 >/dev/null 2>&1 &
@@ -89,7 +89,7 @@ test "$RC_ON" -eq 42
 test "$RC_OFF" -ne 42
 echo "  firl-lease ON=$RC_ON OFF=$RC_OFF PASS"
 
-echo "[8/8] Rust-free self-rebuild fixed-point (v1 -> v2 -> v3, sha256(v2)==sha256(v3))"
+echo "[8/9] Rust-free self-rebuild fixed-point (v1 -> v2 -> v3, sha256(v2)==sha256(v3))"
 "$JUDECCA" selfc build-standalone "$WORK/judecca-v2" \
   --self-dir "$ROOT/compiler-self" --driver-c "$ROOT/runtime/selfhost_driver.c" >/dev/null
 "$WORK/judecca-v2" selfc build-standalone "$WORK/judecca-v3" \
@@ -99,4 +99,36 @@ SHA3="$(sha256sum "$WORK/judecca-v3" | awk '{print $1}')"
 test "$SHA2" = "$SHA3"
 echo "  sha256(v2)==sha256(v3)=$SHA2 PASS"
 
-echo "ALL 8 ZERO-RUST TESTS PASSED!"
+echo "[9/9] Zero-Rust Package Manager (pkg init/add/build/run/lockfile tamper/remove)"
+PKG_BIN="$WORK/judecca-v3"
+mkdir -p "$WORK/pkg_test"
+(cd "$WORK/pkg_test" && "$PKG_BIN" pkg init mymath >/dev/null)
+cat > "$WORK/pkg_test/mymath/src/lib.jds" << 'JDS'
+word u8;
+fn triple(x: word) -> word {
+    return x * 3;
+}
+JDS
+(cd "$WORK/pkg_test" && "$PKG_BIN" pkg init myapp >/dev/null)
+(cd "$WORK/pkg_test/myapp" && "$PKG_BIN" pkg add mymath ../mymath >/dev/null)
+cat > "$WORK/pkg_test/myapp/src/main.jds" << 'JDS'
+word u8;
+fn main() -> word {
+    return triple(14);
+}
+JDS
+(cd "$WORK/pkg_test/myapp" && "$PKG_BIN" pkg build --fir -o myapp_fir >/dev/null)
+set +e
+"$WORK/pkg_test/myapp/myapp_fir"
+RC_PKG=$?
+set -e
+test "$RC_PKG" -eq 42
+(cd "$WORK/pkg_test/myapp" && "$PKG_BIN" pkg list | grep -q "mymath")
+sed -i 's/digest = "[^"]*"/digest = "deadbeefcafebabe"/' "$WORK/pkg_test/myapp/judecca.lock"
+if (cd "$WORK/pkg_test/myapp" && "$PKG_BIN" pkg install >/dev/null 2>&1); then
+  echo "FAIL: tampered lockfile should have been rejected" >&2; exit 1
+fi
+(cd "$WORK/pkg_test/myapp" && "$PKG_BIN" pkg remove mymath >/dev/null)
+echo "  pkg init/add/build(--fir=42)/tamper-reject/remove PASS"
+
+echo "ALL 9 ZERO-RUST TESTS PASSED!"
