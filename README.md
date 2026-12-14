@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v0.9.0">Pre-built Releases</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0">Pre-built Releases</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
   <a href="docs/FIR2-Shield-and-Server-Lease.md">FIR2 Shield</a> ·
@@ -108,7 +108,7 @@ cargo test --test fir_shield --test fir_stdlib_f64 --test surface_triple -- --te
 
 ## Pre-built Releases vs Building From Source
 
-- **Quick Trial**: Download pre-built binaries from [GitHub Releases (`v0.9.0`)](https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v0.9.0) (no Rust toolchain required to run/compile `.jds`).
+- **Quick Trial**: Download pre-built binaries from [GitHub Releases (`v1.0.0`)](https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.0.0) (no Rust toolchain required to run/compile `.jds`).
 - **Personal Forge Identity**: To forge your own unique 256-bit compiler identity, build from source with `cargo build --release` (or pass `JUDECCA_FIR_FORGE_KEY`).
 
 ---
