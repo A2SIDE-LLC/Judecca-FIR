@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="[https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto](link;https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto) " alt="Visitors" />
+</p>
+
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/judecca-logo-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/judecca-logo-light.svg" />
