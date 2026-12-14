@@ -129,6 +129,11 @@ cargo test --test fir_shield --test fir_stdlib_f64 --test surface_triple -- --te
 
 Released under the [MIT License](LICENSE).
 
+---
+
 <p align="center">
-  <img src="assets/a2side.png" alt="A2SIDE LLC" width="140" />
+  <sub>Developed by</sub><br />
+  <a href="https://a2side.com">
+    <img src="assets/a2side.png" alt="A2SIDE LLC" width="140" />
+  </a>
 </p>
