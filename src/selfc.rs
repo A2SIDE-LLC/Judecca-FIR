@@ -21,6 +21,12 @@ const MODULES: [&str; 9] = [
     "compiler",
 ];
 
+const EXT_MODULES: [&str; 3] = [
+    "fir_surface_5tier",
+    "fir_forge_self",
+    "fir_shield_self",
+];
+
 struct FnDef {
     name: String,
     proto: String,
@@ -451,6 +457,80 @@ fn command_compile_batch(manifest_path: &Path, compiler_jud: &Path) -> Result<()
     Ok(())
 }
 
+pub fn build_full_selfhost_binary(
+    self_dir: &Path,
+    driver_c: &Path,
+    out_bin: &Path,
+    work_dir: Option<&Path>,
+) -> Result<(), JudeccaError> {
+    let owned_temp = if work_dir.is_none() {
+        let dir = std::env::temp_dir().join(format!(
+            "judecca_selfhost_build_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        Some(dir)
+    } else {
+        None
+    };
+    let work = work_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| owned_temp.clone().unwrap());
+
+    command_bootstrap(self_dir, &work, driver_c)?;
+
+    let b3_exe = work.join("B3");
+    let driver_o = work.join("driver.o");
+    let compiler_o = work.join("b3").join("compiler.o");
+    let ext_dir = work.join("ext");
+    let ext_o = work.join("ext.o");
+
+    let mut mod_cmd = Command::new(&b3_exe);
+    mod_cmd.arg("compile-modules").arg(&ext_dir).arg(&ext_o);
+    for m in EXT_MODULES {
+        mod_cmd.arg(self_dir.join(format!("{m}.jud")));
+    }
+    run_cmd(&mut mod_cmd, "B3 compile-modules")?;
+
+    if let Some(parent) = out_bin.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| {
+                JudeccaError::new(
+                    "E5001",
+                    format!("failed to create output directory {}: {e}", parent.display()),
+                    None,
+                )
+            })?;
+        }
+    }
+
+    run_cmd(
+        Command::new("cc")
+            .args(["-Wl,--build-id=none", "-o"])
+            .arg(out_bin)
+            .arg(&driver_o)
+            .arg(&compiler_o)
+            .arg(&ext_o),
+        "cc link standalone judecca-selfhost",
+    )?;
+
+    let bin_len = fs::metadata(out_bin)
+        .map_err(|e| JudeccaError::new("E5001", format!("metadata failed: {e}"), None))?
+        .len();
+    let bin_sha = sha256_hex(out_bin)?;
+    println!(
+        "selfc build-standalone OK: {} ({}B, sha256={})",
+        out_bin.display(),
+        bin_len,
+        bin_sha
+    );
+
+    if let Some(dir) = owned_temp {
+        let _ = fs::remove_dir_all(dir);
+    }
+    Ok(())
+}
+
 pub fn command_selfc(args: &[String]) -> Result<(), JudeccaError> {
     match args.first().map(String::as_str) {
         Some("bootstrap") => {
@@ -515,6 +595,48 @@ pub fn command_selfc(args: &[String]) -> Result<(), JudeccaError> {
                 .ok_or_else(|| JudeccaError::new("E1001", "selfc compile-unit-batch <manifest.tsv>", None))?;
             let compiler_jud = PathBuf::from("compiler-self/compiler.jud");
             command_compile_batch(&manifest, &compiler_jud)
+        }
+        Some("build-standalone") => {
+            let out_bin = args
+                .get(1)
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    JudeccaError::new(
+                        "E1001",
+                        "Usage: judecca selfc build-standalone <out-bin> [--self-dir <dir>] [--driver-c <path>] [--work-dir <dir>]",
+                        None,
+                    )
+                })?;
+            let mut self_dir = PathBuf::from("compiler-self");
+            let mut driver_c = PathBuf::from("runtime/selfhost_driver.c");
+            let mut work_dir: Option<PathBuf> = None;
+            let mut i = 2;
+            while i + 1 < args.len() {
+                if args[i] == "--self-dir" {
+                    self_dir = PathBuf::from(&args[i + 1]);
+                    i += 2;
+                } else if args[i] == "--driver-c" {
+                    driver_c = PathBuf::from(&args[i + 1]);
+                    i += 2;
+                } else if args[i] == "--work-dir" {
+                    work_dir = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else {
+                    return Err(JudeccaError::new(
+                        "E1001",
+                        format!("unknown selfc build-standalone option: {}", args[i]),
+                        None,
+                    ));
+                }
+            }
+            if i != args.len() {
+                return Err(JudeccaError::new(
+                    "E1001",
+                    format!("missing value for option: {}", args[i]),
+                    None,
+                ));
+            }
+            build_full_selfhost_binary(&self_dir, &driver_c, &out_bin, work_dir.as_deref())
         }
         _ => Err(JudeccaError::new(
             "E1001",

@@ -1,0 +1,520 @@
+%u8;
+
+// Pure JUDECCA implementation of FIR2 Shield and FIRL Server Lease
+// cryptographic and VM primitives.
+//
+// Implements bit-exact parity with src/fir_shield.rs:
+//   - speck128_encrypt_block: 32-round Speck128/128 (ror8, rol3)
+//   - speck128_ctr_xor: arbitrary-length CTR mode encryption/decryption
+//   - speck128_mac64: keyed 64-bit ARX CBC-MAC over Speck128
+//   - fir_split_key_4shares / fir_reconstruct_key_4shares: 4-share key algebra
+//   - fir_isa_shuffle_46 / fir_isa_verify_bijection_46: 23x2=46 homophone ISA shuffle
+//   - firl_verify_lease / firl_verify_lease_code / firl_unmask_share: FIRL lease core
+
+// Construct a 64-bit constant from 8 big-endian byte values.
+:fs_u64_be8<b7:word b6:word b5:word b4:word b3:word b2:word b1:word b0:word> -> u64 {
+    [acc::b7 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    acc sh8 :u64_shl b6 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b5 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b4 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b3 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b2 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b1 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b0 :u64_from_word :u64_or;
+};
+
+// Rotate 64-bit unsigned integer right by 8 bits.
+:fs_ror8<x:u64> -> u64 {
+    x 8 :u64_from_word :u64_shr
+    x 56 :u64_from_word :u64_shl :u64_or;
+};
+
+// Rotate 64-bit unsigned integer left by 3 bits.
+:fs_rol3<x:u64> -> u64 {
+    x 3 :u64_from_word :u64_shl
+    x 61 :u64_from_word :u64_shr :u64_or;
+};
+
+// Rotate 64-bit unsigned integer left by 17 bits.
+:fs_rol17<x:u64> -> u64 {
+    x 17 :u64_from_word :u64_shl
+    x 47 :u64_from_word :u64_shr :u64_or;
+};
+
+// Zero-extend a u16 value into u64 without heap allocation.
+:fs_u64_from_u16<v:u16> -> u64 {
+    [u256::255 :u16_from_word 1 :u16_from_word :u16_add];
+    [lo::v u256 :u16_rem :u16_to_word :u64_from_word];
+    [hi::v u256 :u16_div :u16_to_word :u64_from_word];
+    hi 8 :u64_from_word :u64_shl lo :u64_or;
+};
+
+// Read a little-endian u64 from buf at byte offset off.
+:fs_rd_u64_le<buf:bytes off:u16> -> u64 {
+    [acc::0 :u64_from_word];
+    [sh::0 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    [u1::1 :u16_from_word];
+    [p::off];
+    8 #{
+        acc buf p :bytes_get_u16 :u64_from_word sh :u64_shl :u64_or -> acc;
+        p u1 :u16_add -> p;
+        sh sh8 :u64_add -> sh;
+    };
+    acc;
+};
+
+// Write a little-endian u64 into buf at byte offset off.
+:fs_wr_u64_le<buf:bytes off:u16 val:u64> {
+    [mask::255 :u64_from_word];
+    [sh::0 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    [u1::1 :u16_from_word];
+    [p::off];
+    8 #{
+        buf p val sh :u64_shr mask :u64_and :u64_to_word :bytes_set_u16;
+        p u1 :u16_add -> p;
+        sh sh8 :u64_add -> sh;
+    };
+};
+
+// xorshift64* state transition (matches FirRng::next_u64 state update).
+:fs_xorshift64_step<st:u64> -> u64 {
+    [x::st];
+    x x 12 :u64_from_word :u64_shr :u64_xor -> x;
+    x x 25 :u64_from_word :u64_shl :u64_xor -> x;
+    x x 27 :u64_from_word :u64_shr :u64_xor -> x;
+    x;
+};
+
+// xorshift64* output multiplier: 0x2545_f491_4f6c_dd1d.
+:fs_xorshift64_star<st:u64> -> u64 {
+    st 37 69 244 145 79 108 221 29 :fs_u64_be8 :u64_mul;
+};
+
+// Internal 32-round Speck128/128 block cipher writing [y, x] into out[0..2].
+:fs_speck128_into<k0:u64 k1:u64 pt0:u64 pt1:u64 out:array_u64> {
+    [y::pt0];
+    [x::pt1];
+    [b::k0];
+    [a::k1];
+    [r::0 :u64_from_word];
+    [u1::1 :u64_from_word];
+    32 #{
+        x :fs_ror8 y :u64_add b :u64_xor -> x;
+        y :fs_rol3 x :u64_xor -> y;
+        a :fs_ror8 b :u64_add r :u64_xor -> a;
+        b :fs_rol3 a :u64_xor -> b;
+        r u1 :u64_add -> r;
+    };
+    out 0 y :array_u64_set;
+    out 1 x :array_u64_set;
+};
+
+// Public Speck128/128 single-block encryption returning 16 little-endian bytes [y, x].
+:speck128_encrypt_block<k0:u64 k1:u64 pt0:u64 pt1:u64> -> bytes {
+    [blk::2 :array_u64_new];
+    k0 k1 pt0 pt1 blk :fs_speck128_into;
+    [out::16 :u16_from_word :bytes_new_u16];
+    out 0 :u16_from_word blk 0 :array_u64_get :fs_wr_u64_le;
+    out 8 :u16_from_word blk 1 :array_u64_get :fs_wr_u64_le;
+    blk :array_u64_free;
+    out;
+};
+
+// Public Speck128/128-CTR encryption/decryption for arbitrary byte buffers.
+:speck128_ctr_xor<k0:u64 k1:u64 nonce:u64 data:bytes> -> bytes {
+    [n::data :bytes_len_u16];
+    [out::n :bytes_new_u16];
+    [blk::2 :array_u64_new];
+    [ctr::0 :u64_from_word];
+    [pos::0 :u16_from_word];
+    [u1_16::1 :u16_from_word];
+    [u8_16::8 :u16_from_word];
+    [u16_16::16 :u16_from_word];
+    [u1_64::1 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    [mask255::255 :u64_from_word];
+
+    16 #{
+        pos n :u16_lt ?{
+            255 #{
+                pos n :u16_lt ?{
+                    k0 k1 nonce ctr blk :fs_speck128_into;
+                    [w0::blk 0 :array_u64_get];
+                    [w1::blk 1 :array_u64_get];
+                    [rem::n pos :u16_sub];
+                    [take::rem u16_16 :u16_lt ?{ rem }:{ u16_16 }];
+
+                    [sh::0 :u64_from_word];
+                    [p::pos];
+                    8 #{
+                        p n :u16_lt ?{
+                            [ksb::w0 sh :u64_shr mask255 :u64_and];
+                            [db::data p :bytes_get_u16 :u64_from_word];
+                            out p db ksb :u64_xor :u64_to_word :bytes_set_u16;
+                        }:{
+                            0 :drop;
+                        };
+                        p u1_16 :u16_add -> p;
+                        sh sh8 :u64_add -> sh;
+                    };
+
+                    0 :u64_from_word -> sh;
+                    pos u8_16 :u16_add -> p;
+                    8 #{
+                        p n :u16_lt ?{
+                            [ksb::w1 sh :u64_shr mask255 :u64_and];
+                            [db::data p :bytes_get_u16 :u64_from_word];
+                            out p db ksb :u64_xor :u64_to_word :bytes_set_u16;
+                        }:{
+                            0 :drop;
+                        };
+                        p u1_16 :u16_add -> p;
+                        sh sh8 :u64_add -> sh;
+                    };
+
+                    pos take :u16_add -> pos;
+                    ctr u1_64 :u64_add -> ctr;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    blk :array_u64_free;
+    out;
+};
+
+// Internal Speck128 64-bit ARX CBC-MAC over the first `len` bytes of `data`.
+:fs_speck128_mac64_len<k0:u64 k1:u64 fn_id:u16 data:bytes len:u16> -> u64 {
+    [fid64::fn_id :fs_u64_from_u16];
+    [len64::len :fs_u64_from_u16];
+    // 0x9e37_79b9
+    [c_mul::0 0 0 0 158 55 121 185 :fs_u64_be8];
+    // 0x517c_c1b7_2722_0a95
+    [c_iv::81 124 193 183 39 34 10 149 :fs_u64_be8];
+    // 0xdead_beef
+    [c_fin::0 0 0 0 222 173 190 239 :fs_u64_be8];
+
+    [h0::fid64 len64 c_mul :u64_mul :u64_xor];
+    [h1::c_iv fid64 :fs_rol17 :u64_xor];
+
+    [blk::2 :array_u64_new];
+    [pos::0 :u16_from_word];
+    [u1_16::1 :u16_from_word];
+    [u8_16::8 :u16_from_word];
+    [u16_16::16 :u16_from_word];
+    [sh8::8 :u64_from_word];
+
+    16 #{
+        pos len :u16_lt ?{
+            255 #{
+                pos len :u16_lt ?{
+                    [b0::0 :u64_from_word];
+                    [b1::0 :u64_from_word];
+                    [sh::0 :u64_from_word];
+                    [p::pos];
+                    8 #{
+                        p len :u16_lt ?{
+                            b0 data p :bytes_get_u16 :u64_from_word sh :u64_shl :u64_or -> b0;
+                        }:{
+                            0 :drop;
+                        };
+                        p u1_16 :u16_add -> p;
+                        sh sh8 :u64_add -> sh;
+                    };
+                    0 :u64_from_word -> sh;
+                    pos u8_16 :u16_add -> p;
+                    8 #{
+                        p len :u16_lt ?{
+                            b1 data p :bytes_get_u16 :u64_from_word sh :u64_shl :u64_or -> b1;
+                        }:{
+                            0 :drop;
+                        };
+                        p u1_16 :u16_add -> p;
+                        sh sh8 :u64_add -> sh;
+                    };
+
+                    k0 k1 h0 b0 :u64_xor h1 b1 :u64_xor blk :fs_speck128_into;
+                    blk 0 :array_u64_get -> h0;
+                    blk 1 :array_u64_get -> h1;
+
+                    [rem::len pos :u16_sub];
+                    [take::rem u16_16 :u16_lt ?{ rem }:{ u16_16 }];
+                    pos take :u16_add -> pos;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    k0 k1 h0 c_fin :u64_xor h1 len64 :u64_xor blk :fs_speck128_into;
+    [tag::blk 0 :array_u64_get blk 1 :array_u64_get :u64_xor];
+    blk :array_u64_free;
+    tag;
+};
+
+// Public keyed 64-bit ARX integrity MAC (matches src/fir_shield.rs speck_mac64).
+:speck128_mac64<k0:u64 k1:u64 fn_id:u16 data:bytes> -> u64 {
+    k0 k1 fn_id data data :bytes_len_u16 :fs_speck128_mac64_len;
+};
+
+// 4-share algebraic key splitting:
+// Returns 72 LE bytes: [s0_0, s0_1, s1_0, s1_1, s2_0, s2_1, s3_0, s3_1, odd_mul]
+// where k_i = (s0_i + s1_i) ^ (s2_i * odd_mul) ^ s3_i.
+:fir_split_key_4shares<k0:u64 k1:u64 seed:u64> -> bytes {
+    [st::seed 1 :u64_from_word :u64_or];
+    st :fs_xorshift64_step -> st;
+    [odd_mul::st :fs_xorshift64_star 1 :u64_from_word :u64_or];
+    st :fs_xorshift64_step -> st;
+    [s0_0::st :fs_xorshift64_star];
+    st :fs_xorshift64_step -> st;
+    [s0_1::st :fs_xorshift64_star];
+    st :fs_xorshift64_step -> st;
+    [s1_0::st :fs_xorshift64_star];
+    st :fs_xorshift64_step -> st;
+    [s1_1::st :fs_xorshift64_star];
+    st :fs_xorshift64_step -> st;
+    [s2_0::st :fs_xorshift64_star];
+    st :fs_xorshift64_step -> st;
+    [s2_1::st :fs_xorshift64_star];
+
+    [s3_0::k0 s0_0 s1_0 :u64_add :u64_xor s2_0 odd_mul :u64_mul :u64_xor];
+    [s3_1::k1 s0_1 s1_1 :u64_add :u64_xor s2_1 odd_mul :u64_mul :u64_xor];
+
+    [out::72 :u16_from_word :bytes_new_u16];
+    out 0 :u16_from_word s0_0 :fs_wr_u64_le;
+    out 8 :u16_from_word s0_1 :fs_wr_u64_le;
+    out 16 :u16_from_word s1_0 :fs_wr_u64_le;
+    out 24 :u16_from_word s1_1 :fs_wr_u64_le;
+    out 32 :u16_from_word s2_0 :fs_wr_u64_le;
+    out 40 :u16_from_word s2_1 :fs_wr_u64_le;
+    out 48 :u16_from_word s3_0 :fs_wr_u64_le;
+    out 56 :u16_from_word s3_1 :fs_wr_u64_le;
+    out 64 :u16_from_word odd_mul :fs_wr_u64_le;
+    out;
+};
+
+// Reconstruct 128-bit key [mk0, mk1] (16 LE bytes) from 72-byte 4-share bundle.
+// Returns empty bytes on malformed input length.
+:fir_reconstruct_key_4shares<shares:bytes> -> bytes {
+    shares :bytes_len_u16 72 :u16_from_word :u16_eq ?{
+        [s0_0::shares 0 :u16_from_word :fs_rd_u64_le];
+        [s0_1::shares 8 :u16_from_word :fs_rd_u64_le];
+        [s1_0::shares 16 :u16_from_word :fs_rd_u64_le];
+        [s1_1::shares 24 :u16_from_word :fs_rd_u64_le];
+        [s2_0::shares 32 :u16_from_word :fs_rd_u64_le];
+        [s2_1::shares 40 :u16_from_word :fs_rd_u64_le];
+        [s3_0::shares 48 :u16_from_word :fs_rd_u64_le];
+        [s3_1::shares 56 :u16_from_word :fs_rd_u64_le];
+        [odd_mul::shares 64 :u16_from_word :fs_rd_u64_le];
+
+        [mk0::s0_0 s1_0 :u64_add s2_0 odd_mul :u64_mul :u64_xor s3_0 :u64_xor];
+        [mk1::s0_1 s1_1 :u64_add s2_1 odd_mul :u64_mul :u64_xor s3_1 :u64_xor];
+
+        [out::16 :u16_from_word :bytes_new_u16];
+        out 0 :u16_from_word mk0 :fs_wr_u64_le;
+        out 8 :u16_from_word mk1 :fs_wr_u64_le;
+        out;
+    }:{
+        0 :u16_from_word :bytes_new_u16;
+    };
+};
+
+// Fisher-Yates shuffle of 23x2 = 46 homophone ISA handlers using xorshift64*.
+:fir_isa_shuffle_46<seed:u64> -> bytes {
+    [out::46 :bytes_new];
+    [idx::0];
+    46 #{
+        out idx idx :bytes_set;
+        idx 1 + -> idx;
+    };
+
+    [st::seed 1 :u64_from_word :u64_or];
+    [i::45];
+    45 #{
+        st :fs_xorshift64_step -> st;
+        [rv::st :fs_xorshift64_star];
+        [bound::i 1 + :u64_from_word];
+        [j::rv bound :u64_rem :u64_to_word];
+        [vi::out i :bytes_get];
+        [vj::out j :bytes_get];
+        out i vj :bytes_set;
+        out j vi :bytes_set;
+        i 1 - -> i;
+    };
+    out;
+};
+
+// Verify that a 46-byte ISA handler table is a bijection over 0..45 (zero duplicates).
+// Returns 1 if valid bijection, 0 otherwise.
+:fir_isa_verify_bijection_46<perm:bytes> -> word {
+    perm :bytes_len_u16 46 :u16_from_word :u16_eq ?{
+        [seen::46 :bytes_new];
+        [ok::1];
+        [i::0];
+        46 #{
+            [v::perm i :bytes_get];
+            v 46 < ?{
+                seen v :bytes_get 0 = ?{
+                    seen v 1 :bytes_set;
+                }:{
+                    0 -> ok;
+                };
+            }:{
+                0 -> ok;
+            };
+            i 1 + -> i;
+        };
+        0 -> i;
+        46 #{
+            seen i :bytes_get 1 = ?{
+                0 :drop;
+            }:{
+                0 -> ok;
+            };
+            i 1 + -> i;
+        };
+        seen :bytes_free;
+        ok;
+    }:{
+        0;
+    };
+};
+
+// Decode a single ASCII hex nibble; returns 0..15 or 255 on invalid character.
+:fs_hex_nibble<ch:word> -> word {
+    ch 48 >= ch 57 <= :and ?{
+        ch 48 -;
+    }:{
+        ch 97 >= ch 102 <= :and ?{
+            ch 97 - 10 +;
+        }:{
+            ch 65 >= ch 70 <= :and ?{
+                ch 65 - 10 +;
+            }:{
+                255;
+            };
+        };
+    };
+};
+
+// Decode a 93-byte "FIRL:<88-hex>" token into 44 raw bytes.
+// Returns 44-byte buffer on valid prefix/hex/magic, or empty bytes on error.
+:fs_firl_decode_raw<token:bytes> -> bytes {
+    token :bytes_len_u16 93 :u16_from_word :u16_eq ?{
+        // Check ASCII prefix "FIRL:" = 70, 73, 82, 76, 58
+        [pfx_ok::
+            token 0 :bytes_get 70 =
+            token 1 :bytes_get 73 = :and
+            token 2 :bytes_get 82 = :and
+            token 3 :bytes_get 76 = :and
+            token 4 :bytes_get 58 = :and
+        ];
+        pfx_ok ?{
+            [raw::44 :bytes_new];
+            [ok::1];
+            [i::0];
+            44 #{
+                [tpos::5 i 2 * +];
+                [hi::token tpos :bytes_get :fs_hex_nibble];
+                [lo::token tpos 1 + :bytes_get :fs_hex_nibble];
+                hi 16 < lo 16 < :and ?{
+                    raw i hi 16 * lo + :bytes_set;
+                }:{
+                    0 -> ok;
+                };
+                i 1 + -> i;
+            };
+            ok 1 = ?{
+                // Check inner magic "FIRL" = 70, 73, 82, 76
+                [mag_ok::
+                    raw 0 :bytes_get 70 =
+                    raw 1 :bytes_get 73 = :and
+                    raw 2 :bytes_get 82 = :and
+                    raw 3 :bytes_get 76 = :and
+                ];
+                mag_ok ?{
+                    raw;
+                }:{
+                    raw :bytes_free;
+                    0 :bytes_new;
+                };
+            }:{
+                raw :bytes_free;
+                0 :bytes_new;
+            };
+        }:{
+            0 :bytes_new;
+        };
+    }:{
+        0 :bytes_new;
+    };
+};
+
+// Verify a FIRL server lease token with detailed status code:
+//   0 = valid (format, magic, MAC64, and TTL all pass)
+//   1 = malformed format, prefix, hex encoding, or inner magic
+//   2 = MAC64 authentication failure (tampered token or wrong auth key)
+//   3 = expired token (expires_at != 0 and now_ts > expires_at)
+:firl_verify_lease_code<token:bytes auth_k0:u64 auth_k1:u64 now_ts:u64> -> word {
+    [raw::token :fs_firl_decode_raw];
+    raw :bytes_len_u16 44 :u16_from_word :u16_eq ?{
+        // Domain tag 0x4c31 = 76 * 256 + 49
+        [tag_id::76 :u16_from_word 8 :u16_from_word :u16_shl 49 :u16_from_word :u16_or];
+        [exp_tag::auth_k0 auth_k1 tag_id raw 36 :u16_from_word :fs_speck128_mac64_len];
+        [got_tag::raw 36 :u16_from_word :fs_rd_u64_le];
+        exp_tag got_tag :u64_eq ?{
+            [exp_at::raw 4 :u16_from_word :fs_rd_u64_le];
+            [zero::0 :u64_from_word];
+            exp_at zero :u64_ne now_ts exp_at :u64_gt :and ?{
+                raw :bytes_free;
+                3;
+            }:{
+                raw :bytes_free;
+                0;
+            };
+        }:{
+            raw :bytes_free;
+            2;
+        };
+    }:{
+        raw :bytes_free;
+        1;
+    };
+};
+
+// Verify a FIRL server lease token. Returns 1 if valid, 0 if rejected.
+:firl_verify_lease<token:bytes auth_k0:u64 auth_k1:u64 now_ts:u64> -> word {
+    token auth_k0 auth_k1 now_ts :firl_verify_lease_code 0 = ?{ 1 }:{ 0 };
+};
+
+// Verify a FIRL server lease token and unmask the 16-byte server share.
+// Returns 16 LE bytes [server_share_0, server_share_1] if valid, or empty bytes if rejected.
+:firl_unmask_share<token:bytes mask_k0:u64 mask_k1:u64 auth_k0:u64 auth_k1:u64 now_ts:u64> -> bytes {
+    token auth_k0 auth_k1 now_ts :firl_verify_lease_code 0 = ?{
+        [raw::token :fs_firl_decode_raw];
+        [exp_at::raw 4 :u16_from_word :fs_rd_u64_le];
+        [nonce::raw 12 :u16_from_word :fs_rd_u64_le];
+        [m0::raw 20 :u16_from_word :fs_rd_u64_le];
+        [m1::raw 28 :u16_from_word :fs_rd_u64_le];
+        [pad::2 :array_u64_new];
+        mask_k0 mask_k1 nonce exp_at pad :fs_speck128_into;
+        [out::16 :u16_from_word :bytes_new_u16];
+        out 0 :u16_from_word m0 pad 0 :array_u64_get :u64_xor :fs_wr_u64_le;
+        out 8 :u16_from_word m1 pad 1 :array_u64_get :u64_xor :fs_wr_u64_le;
+        pad :array_u64_free;
+        raw :bytes_free;
+        out;
+    }:{
+        0 :bytes_new;
+    };
+};

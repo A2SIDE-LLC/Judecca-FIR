@@ -1,0 +1,3245 @@
+%u8;
+
+// JUDECCA 5-Tier Surface Full Self-Hosted Core written in pure JUDECCA (.jud).
+// Covers:
+//   - Tier 1 (.jds): word u8/u64, const, fn, let/let mut, if/else, while,
+//                    for i in a..b, return, print, GUI hostcalls -> $hc<id,argc>
+//   - Tier 2 (.jai): S-expression (judecca-ai ...) -> .jud lowering
+//   - Tier 3 (.jud): Canonical pass-through
+//   - Tier 4 (.j9):  2D Boustrophedon Rune Maze encoder/decoder (lossless)
+//   - Tier 5 (Ghost): Zero-Width Unicode steganography encoder/decoder (lossless)
+//   - Auto-detection (surface_detect_kind) and unified entry (surface_normalize_to_jud)
+
+// =========================================================================
+// Section 0: Core u16/u64, byte slice, and emitter utilities
+// =========================================================================
+
+:sf_u16_256<> -> u16 {
+    255 :u16_from_word 1 :u16_from_word :u16_add;
+};
+
+:sf_get_u16<buf:bytes off:u16> -> u16 {
+    [lo::buf off :bytes_get_u16];
+    [hi::buf off 1 :u16_from_word :u16_add :bytes_get_u16];
+    hi :u16_from_word :sf_u16_256 :u16_mul lo :u16_from_word :u16_add;
+};
+
+:sf_set_u16<buf:bytes off:u16 val:u16> {
+    [b256:: :sf_u16_256];
+    buf off val b256 :u16_rem :u16_to_word :bytes_set_u16;
+    buf off 1 :u16_from_word :u16_add val b256 :u16_div :u16_to_word :bytes_set_u16;
+};
+
+:sf_u64_const<b7:word b6:word b5:word b4:word b3:word b2:word b1:word b0:word> -> u64 {
+    [sh8::8 :u64_from_word];
+    [v::b7 :u64_from_word];
+    v sh8 :u64_shl b6 :u64_from_word :u64_or -> v;
+    v sh8 :u64_shl b5 :u64_from_word :u64_or -> v;
+    v sh8 :u64_shl b4 :u64_from_word :u64_or -> v;
+    v sh8 :u64_shl b3 :u64_from_word :u64_or -> v;
+    v sh8 :u64_shl b2 :u64_from_word :u64_or -> v;
+    v sh8 :u64_shl b1 :u64_from_word :u64_or -> v;
+    v sh8 :u64_shl b0 :u64_from_word :u64_or;
+};
+
+:sf_is_space<b:word> -> bool {
+    b 32 = b 9 = :or b 10 = :or b 13 = :or;
+};
+
+:sf_is_digit<b:word> -> bool {
+    b 48 >= b 57 <= :and;
+};
+
+:sf_is_ident_start<b:word> -> bool {
+    b 65 >= b 90 <= :and
+    b 97 >= b 122 <= :and :or
+    b 95 = :or;
+};
+
+:sf_is_ident_cont<b:word> -> bool {
+    b :sf_is_ident_start b :sf_is_digit :or;
+};
+
+:sf_match2<src:bytes pos:u16 c0:word c1:word> -> bool {
+    src pos :bytes_get_u16 c0 =
+    src pos 1 :u16_from_word :u16_add :bytes_get_u16 c1 = :and;
+};
+
+:sf_match3<src:bytes pos:u16 c0:word c1:word c2:word> -> bool {
+    src pos c0 c1 :sf_match2
+    src pos 2 :u16_from_word :u16_add :bytes_get_u16 c2 = :and;
+};
+
+:sf_match4<src:bytes pos:u16 c0:word c1:word c2:word c3:word> -> bool {
+    src pos c0 c1 c2 :sf_match3
+    src pos 3 :u16_from_word :u16_add :bytes_get_u16 c3 = :and;
+};
+
+:sf_match5<src:bytes pos:u16 c0:word c1:word c2:word c3:word c4:word> -> bool {
+    src pos c0 c1 c2 c3 :sf_match4
+    src pos 4 :u16_from_word :u16_add :bytes_get_u16 c4 = :and;
+};
+
+:sf_match6<src:bytes pos:u16 c0:word c1:word c2:word c3:word c4:word c5:word> -> bool {
+    src pos c0 c1 c2 c3 c4 :sf_match5
+    src pos 5 :u16_from_word :u16_add :bytes_get_u16 c5 = :and;
+};
+
+:sf_slice_eq<a:bytes aoff:u16 alen:u16 b:bytes boff:u16 blen:u16> -> bool {
+    [eq::alen blen :u16_eq];
+    eq ?{
+        [i::0 :u16_from_word];
+        64 #{
+            eq i alen :u16_lt :and ?{
+                a aoff i :u16_add :bytes_get_u16
+                b boff i :u16_add :bytes_get_u16 = ?{
+                    i 1 :u16_from_word :u16_add -> i;
+                }:{
+                    false -> eq;
+                };
+            }:{
+                0 :drop;
+            };
+        };
+    }:{
+        0 :drop;
+    };
+    eq;
+};
+
+:sf_parse_u16_dec<src:bytes start:u16 tlen:u16> -> u16 {
+    [acc::0 :u16_from_word];
+    [ten::10 :u16_from_word];
+    [i::0 :u16_from_word];
+    16 #{
+        i tlen :u16_lt ?{
+            [d::src start i :u16_add :bytes_get_u16 48 -];
+            acc ten :u16_mul d :u16_from_word :u16_add -> acc;
+            i 1 :u16_from_word :u16_add -> i;
+        }:{
+            0 :drop;
+        };
+    };
+    acc;
+};
+
+// State layout st (8 bytes):
+//   0..1 = ti (token index)
+//   2..3 = out_len
+//   4    = ok (1=ok, 0=fail)
+//   5    = flags
+//   6..7 = tok_count
+
+:sf_fail<st:bytes> {
+    st 4 :u16_from_word 0 :bytes_set_u16;
+};
+
+:sf_is_ok<st:bytes> -> bool {
+    st 4 :u16_from_word :bytes_get_u16 1 =;
+};
+
+:sf_get_ti<st:bytes> -> u16 {
+    st 0 :u16_from_word :sf_get_u16;
+};
+
+:sf_bump<st:bytes> {
+    [ti::st :sf_get_ti];
+    st 0 :u16_from_word ti 1 :u16_from_word :u16_add :sf_set_u16;
+};
+
+:sf_emit_b<out:bytes st:bytes b:word> {
+    st :sf_is_ok ?{
+        [olen::st 2 :u16_from_word :sf_get_u16];
+        [cap::out :bytes_len_u16];
+        olen cap :u16_lt ?{
+            out olen b :bytes_set_u16;
+            st 2 :u16_from_word olen 1 :u16_from_word :u16_add :sf_set_u16;
+        }:{
+            st :sf_fail;
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:sf_emit_space<out:bytes st:bytes> {
+    out st 32 :sf_emit_b;
+};
+
+:sf_emit_nl<out:bytes st:bytes> {
+    out st 10 :sf_emit_b;
+};
+
+:sf_emit_slice<src:bytes start:u16 slen:u16 out:bytes st:bytes> {
+    [i::0 :u16_from_word];
+    64 #{
+        i slen :u16_lt st :sf_is_ok :and ?{
+            out st src start i :u16_add :bytes_get_u16 :sf_emit_b;
+            i 1 :u16_from_word :u16_add -> i;
+        }:{
+            0 :drop;
+        };
+    };
+};
+
+:sf_emit_u16_dec<out:bytes st:bytes val:u16> {
+    [ten::10 :u16_from_word];
+    [zero::0 :u16_from_word];
+    val zero :u16_eq ?{
+        out st 48 :sf_emit_b;
+    }:{
+        [digits::6 :u16_from_word :bytes_new_u16];
+        [cnt::0 :u16_from_word];
+        [v::val];
+        6 #{
+            v zero :u16_gt ?{
+                [d::v ten :u16_rem :u16_to_word 48 +];
+                digits cnt d :bytes_set_u16;
+                cnt 1 :u16_from_word :u16_add -> cnt;
+                v ten :u16_div -> v;
+            }:{
+                0 :drop;
+            };
+        };
+        6 #{
+            cnt zero :u16_gt ?{
+                cnt 1 :u16_from_word :u16_sub -> cnt;
+                out st digits cnt :bytes_get_u16 :sf_emit_b;
+            }:{
+                0 :drop;
+            };
+        };
+        digits :bytes_free;
+    };
+};
+
+:sf_copy_prefix<src:bytes n:u16> -> bytes {
+    [res::n :bytes_new_u16];
+    [i::0 :u16_from_word];
+    [u1::1 :u16_from_word];
+    255 #{
+        i n :u16_lt ?{
+            255 #{
+                i n :u16_lt ?{
+                    res i src i :bytes_get_u16 :bytes_set_u16;
+                    i u1 :u16_add -> i;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+    res;
+};
+
+// Token buffer helpers (shared layout: [0]=ok, [2..3]=count, [4+i*5..]=(kind, start, len))
+
+:sf_tok_off<idx:u16> -> u16 {
+    4 :u16_from_word idx 5 :u16_from_word :u16_mul :u16_add;
+};
+
+:sf_put_tok<toks:bytes idx:u16 kind:word start:u16 tlen:u16> {
+    [off::idx :sf_tok_off];
+    toks off kind :bytes_set_u16;
+    toks off 1 :u16_from_word :u16_add start :sf_set_u16;
+    toks off 3 :u16_from_word :u16_add tlen :sf_set_u16;
+};
+
+:sf_tok_kind<toks:bytes idx:u16> -> word {
+    toks idx :sf_tok_off :bytes_get_u16;
+};
+
+:sf_tok_start<toks:bytes idx:u16> -> u16 {
+    toks idx :sf_tok_off 1 :u16_from_word :u16_add :sf_get_u16;
+};
+
+:sf_tok_len<toks:bytes idx:u16> -> u16 {
+    toks idx :sf_tok_off 3 :u16_from_word :u16_add :sf_get_u16;
+};
+
+:sf_peek_at<toks:bytes st:bytes delta:u16> -> word {
+    [ti::st :sf_get_ti delta :u16_add];
+    [tc::st 6 :u16_from_word :sf_get_u16];
+    ti tc :u16_lt ?{
+        toks ti :sf_tok_kind;
+    }:{
+        0;
+    };
+};
+
+:sf_peek<toks:bytes st:bytes> -> word {
+    toks st 0 :u16_from_word :sf_peek_at;
+};
+
+:sf_expect<toks:bytes st:bytes want:word> {
+    st :sf_is_ok ?{
+        toks st :sf_peek want = ?{
+            st :sf_bump;
+        }:{
+            st :sf_fail;
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:sf_emit_tok<src:bytes toks:bytes out:bytes st:bytes idx:u16> {
+    [start::toks idx :sf_tok_start];
+    [tlen::toks idx :sf_tok_len];
+    src start tlen out st :sf_emit_slice;
+};
+
+// =========================================================================
+// Section 1: Compile-time constant table (up to 32 entries)
+// Layout: [0..1]=count, [2 + i*6 ..] = (name_start:u16, name_len:u16, val:u16)
+// =========================================================================
+
+:sf_const_new<> -> bytes {
+    2 :u16_from_word 32 :u16_from_word 6 :u16_from_word :u16_mul :u16_add :bytes_new_u16;
+};
+
+:sf_const_add<consts:bytes start:u16 nlen:u16 val:u16> {
+    [cnt::consts 0 :u16_from_word :sf_get_u16];
+    cnt 32 :u16_from_word :u16_lt ?{
+        [off::2 :u16_from_word cnt 6 :u16_from_word :u16_mul :u16_add];
+        consts off start :sf_set_u16;
+        consts off 2 :u16_from_word :u16_add nlen :sf_set_u16;
+        consts off 4 :u16_from_word :u16_add val :sf_set_u16;
+        consts 0 :u16_from_word cnt 1 :u16_from_word :u16_add :sf_set_u16;
+    }:{
+        0 :drop;
+    };
+};
+
+:sf_const_find<src:bytes consts:bytes start:u16 nlen:u16> -> u16 {
+    [cnt::consts 0 :u16_from_word :sf_get_u16];
+    [found::255 :u16_from_word :sf_u16_256 :u16_mul 255 :u16_from_word :u16_add];
+    [i::0 :u16_from_word];
+    32 #{
+        i cnt :u16_lt ?{
+            [off::2 :u16_from_word i 6 :u16_from_word :u16_mul :u16_add];
+            [cs::consts off :sf_get_u16];
+            [cl::consts off 2 :u16_from_word :u16_add :sf_get_u16];
+            src cs cl src start nlen :sf_slice_eq ?{
+                i -> found;
+                cnt -> i;
+            }:{
+                i 1 :u16_from_word :u16_add -> i;
+            };
+        }:{
+            0 :drop;
+        };
+    };
+    found;
+};
+
+:sf_const_val<consts:bytes idx:u16> -> u16 {
+    [off::2 :u16_from_word idx 6 :u16_from_word :u16_mul :u16_add];
+    consts off 4 :u16_from_word :u16_add :sf_get_u16;
+};
+
+:sf_not_found_u16<> -> u16 {
+    255 :u16_from_word :sf_u16_256 :u16_mul 255 :u16_from_word :u16_add;
+};
+
+// =========================================================================
+// Section 2: GUI built-in hostcall matcher -> $hc<id,argc>
+//   1: gui_open(2)   2: gui_clear(1)   3: gui_rect(5)
+//   4: gui_pixel(3)  5: gui_num(4)     6: gui_present(0)
+//   7: gui_key(1)    8: gui_sleep(1)   9: gui_close(0)
+// =========================================================================
+
+:sf_gui_hc_id<src:bytes start:u16 tlen:u16> -> word {
+    [id::0];
+    tlen 7 :u16_from_word :u16_ge ?{
+        // Check prefix "gui_" = 103 117 105 95
+        src start 103 117 105 95 :sf_match4 ?{
+            [p::start 4 :u16_from_word :u16_add];
+            tlen 7 :u16_from_word :u16_eq ?{
+                // "num" = 110 117 109
+                src p 110 117 109 :sf_match3 ?{ 5 -> id; }:{
+                // "key" = 107 101 121
+                src p 107 101 121 :sf_match3 ?{ 7 -> id; }:{ 0 :drop; }; };
+            }:{
+                tlen 8 :u16_from_word :u16_eq ?{
+                    // "open" = 111 112 101 110
+                    src p 111 112 101 110 :sf_match4 ?{ 1 -> id; }:{
+                    // "rect" = 114 101 99 116
+                    src p 114 101 99 116 :sf_match4 ?{ 3 -> id; }:{ 0 :drop; }; };
+                }:{
+                    tlen 9 :u16_from_word :u16_eq ?{
+                        // "clear" = 99 108 101 97 114
+                        src p 99 108 101 97 114 :sf_match5 ?{ 2 -> id; }:{
+                        // "pixel" = 112 105 120 101 108
+                        src p 112 105 120 101 108 :sf_match5 ?{ 4 -> id; }:{
+                        // "sleep" = 115 108 101 101 112
+                        src p 115 108 101 101 112 :sf_match5 ?{ 8 -> id; }:{
+                        // "close" = 99 108 111 115 101
+                        src p 99 108 111 115 101 :sf_match5 ?{ 9 -> id; }:{ 0 :drop; }; }; }; };
+                    }:{
+                        tlen 11 :u16_from_word :u16_eq ?{
+                            // "present" = 112 114 101 115 101 110 116
+                            src p 112 114 101 115 101 110 :sf_match6
+                            src p 6 :u16_from_word :u16_add :bytes_get_u16 116 = :and ?{
+                                6 -> id;
+                            }:{
+                                0 :drop;
+                            };
+                        }:{
+                            0 :drop;
+                        };
+                    };
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    }:{
+        0 :drop;
+    };
+    id;
+};
+
+:sf_gui_hc_argc<hc_id:word> -> word {
+    hc_id 1 = ?{ 2; }:{
+    hc_id 2 = ?{ 1; }:{
+    hc_id 3 = ?{ 5; }:{
+    hc_id 4 = ?{ 3; }:{
+    hc_id 5 = ?{ 4; }:{
+    hc_id 6 = ?{ 0; }:{
+    hc_id 7 = ?{ 1; }:{
+    hc_id 8 = ?{ 1; }:{
+        0;
+    }; }; }; }; }; }; }; };
+};
+
+:sf_emit_gui_hc<out:bytes st:bytes hc_id:word hc_argc:word> {
+    // Emit "$hc<id,argc> "
+    out st 36 :sf_emit_b;
+    out st 104 :sf_emit_b;
+    out st 99 :sf_emit_b;
+    out st 60 :sf_emit_b;
+    out st 48 hc_id + :sf_emit_b;
+    out st 44 :sf_emit_b;
+    out st 48 hc_argc + :sf_emit_b;
+    out st 62 :sf_emit_b;
+    out st :sf_emit_space;
+};
+
+// =========================================================================
+// Section 3: Tier 1 (.jds) Extended Lexer and Lowering
+// Token kinds:
+//   1=fn  2=let  3=if  4=else  5=return  6=word  7=print
+//   8=ident  9=number
+//  10=(  11=)  12={  13=}  14=:  15=;  16=,
+//  17=-> 18=== 19=!= 20=<= 21=>= 22==
+//  23=<  24=>  25=+  26=-  27=*  28=/  29=%
+//  30=const  31=mut  32=while  33=max  34=for  35=in  36=true  37=false
+//  38=..  39=..=  40=^  41=&  42=|  43=<<  44=>>  45=&&  46=||  47=!
+//  48=+=  49=-=  50=*=  51=/=  52=%=
+// =========================================================================
+
+:jds_classify_kw<src:bytes start:u16 tlen:u16> -> word {
+    [kind::8];
+    tlen 2 :u16_from_word :u16_eq ?{
+        // fn=102,110  if=105,102  in=105,110
+        src start 102 110 :sf_match2 ?{ 1 -> kind; }:{
+        src start 105 102 :sf_match2 ?{ 3 -> kind; }:{
+        src start 105 110 :sf_match2 ?{ 35 -> kind; }:{ 0 :drop; }; }; };
+    }:{
+        tlen 3 :u16_from_word :u16_eq ?{
+            // let=108,101,116  mut=109,117,116  max=109,97,120  for=102,111,114
+            src start 108 101 116 :sf_match3 ?{ 2 -> kind; }:{
+            src start 109 117 116 :sf_match3 ?{ 31 -> kind; }:{
+            src start 109 97 120 :sf_match3 ?{ 33 -> kind; }:{
+            src start 102 111 114 :sf_match3 ?{ 34 -> kind; }:{ 0 :drop; }; }; }; };
+        }:{
+            tlen 4 :u16_from_word :u16_eq ?{
+                // else=101,108,115,101  word=119,111,114,100  true=116,114,117,101
+                src start 101 108 115 101 :sf_match4 ?{ 4 -> kind; }:{
+                src start 119 111 114 100 :sf_match4 ?{ 6 -> kind; }:{
+                src start 116 114 117 101 :sf_match4 ?{ 36 -> kind; }:{ 0 :drop; }; }; };
+            }:{
+                tlen 5 :u16_from_word :u16_eq ?{
+                    // print=112,114,105,110,116  const=99,111,110,115,116
+                    // while=119,104,105,108,101  false=102,97,108,115,101
+                    src start 112 114 105 110 116 :sf_match5 ?{ 7 -> kind; }:{
+                    src start 99 111 110 115 116 :sf_match5 ?{ 30 -> kind; }:{
+                    src start 119 104 105 108 101 :sf_match5 ?{ 32 -> kind; }:{
+                    src start 102 97 108 115 101 :sf_match5 ?{ 37 -> kind; }:{ 0 :drop; }; }; }; };
+                }:{
+                    tlen 6 :u16_from_word :u16_eq ?{
+                        // return=114,101,116,117,114,110
+                        src start 114 101 116 117 114 110 :sf_match6 ?{ 5 -> kind; }:{ 0 :drop; };
+                    }:{
+                        0 :drop;
+                    };
+                };
+            };
+        };
+    };
+    kind;
+};
+
+:jds_scan_ident_len<src:bytes start:u16 slen:u16> -> u16 {
+    [p::start];
+    [done::false];
+    64 #{
+        done ?{
+            0 :drop;
+        }:{
+            p slen :u16_lt ?{
+                src p :bytes_get_u16 :sf_is_ident_cont ?{
+                    p 1 :u16_from_word :u16_add -> p;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+    p start :u16_sub;
+};
+
+:jds_scan_num_len<src:bytes start:u16 slen:u16> -> u16 {
+    [p::start];
+    [done::false];
+    32 #{
+        done ?{
+            0 :drop;
+        }:{
+            p slen :u16_lt ?{
+                src p :bytes_get_u16 :sf_is_digit ?{
+                    p 1 :u16_from_word :u16_add -> p;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+    p start :u16_sub;
+};
+
+:jds_match_punct_23<b:word b2:word b3:word> -> word {
+    // Returns (width * 64 + kind) for 2-char and 3-char operators, or 0 if no match.
+    b 46 = b2 46 = :and b3 61 = :and ?{ 231; }:{
+    b 46 = b2 46 = :and ?{ 166; }:{
+    b 45 = b2 62 = :and ?{ 145; }:{
+    b 61 = b2 61 = :and ?{ 146; }:{
+    b 33 = b2 61 = :and ?{ 147; }:{
+    b 60 = b2 61 = :and ?{ 148; }:{
+    b 62 = b2 61 = :and ?{ 149; }:{
+    b 60 = b2 60 = :and ?{ 171; }:{
+    b 62 = b2 62 = :and ?{ 172; }:{
+    b 38 = b2 38 = :and ?{ 173; }:{
+    b 124 = b2 124 = :and ?{ 174; }:{
+    b 43 = b2 61 = :and ?{ 176; }:{
+    b 45 = b2 61 = :and ?{ 177; }:{
+    b 42 = b2 61 = :and ?{ 178; }:{
+    b 37 = b2 61 = :and ?{ 180; }:{
+        0;
+    }; }; }; }; }; }; }; }; }; }; }; }; }; }; };
+};
+
+:jds_match_punct_1<b:word> -> word {
+    // Returns token kind for single-char delimiters and operators, or 0 if no match.
+    b 40 = ?{ 10; }:{
+    b 41 = ?{ 11; }:{
+    b 123 = ?{ 12; }:{
+    b 125 = ?{ 13; }:{
+    b 58 = ?{ 14; }:{
+    b 59 = ?{ 15; }:{
+    b 44 = ?{ 16; }:{
+    b 61 = ?{ 22; }:{
+    b 60 = ?{ 23; }:{
+    b 62 = ?{ 24; }:{
+    b 43 = ?{ 25; }:{
+    b 45 = ?{ 26; }:{
+    b 42 = ?{ 27; }:{
+    b 47 = ?{ 28; }:{
+    b 37 = ?{ 29; }:{
+    b 94 = ?{ 40; }:{
+    b 38 = ?{ 41; }:{
+    b 124 = ?{ 42; }:{
+    b 33 = ?{ 47; }:{
+        0;
+    }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; };
+};
+
+:jds_lex_step<src:bytes slen:u16 toks:bytes lstate:bytes> {
+    [pos::lstate 0 :u16_from_word :sf_get_u16];
+    [count::lstate 2 :u16_from_word :sf_get_u16];
+    [ok::lstate 4 :u16_from_word :bytes_get_u16];
+    [in_comment::lstate 5 :u16_from_word :bytes_get_u16];
+    [max_tok::250 :u16_from_word 4 :u16_from_word :u16_mul];
+    [u1::1 :u16_from_word];
+    [u2::2 :u16_from_word];
+    [u3::3 :u16_from_word];
+
+    ok 1 = pos slen :u16_lt :and ?{
+        [b::src pos :bytes_get_u16];
+        [next::pos u1 :u16_add];
+        in_comment 1 = ?{
+            b 10 = ?{ 0 -> in_comment; }:{ 0 :drop; };
+            next -> pos;
+        }:{
+            b :sf_is_space ?{
+                next -> pos;
+            }:{
+                // Line comment //
+                b 47 = next slen :u16_lt :and ?{
+                    src next :bytes_get_u16 47 = ?{
+                        1 -> in_comment;
+                        pos u2 :u16_add -> pos;
+                    }:{
+                        src next :bytes_get_u16 61 = ?{
+                            count max_tok :u16_lt ?{
+                                toks count 51 pos u2 :sf_put_tok;
+                                count u1 :u16_add -> count;
+                                pos u2 :u16_add -> pos;
+                            }:{
+                                0 -> ok;
+                            };
+                        }:{
+                            count max_tok :u16_lt ?{
+                                toks count 28 pos u1 :sf_put_tok;
+                                count u1 :u16_add -> count;
+                                next -> pos;
+                            }:{
+                                0 -> ok;
+                            };
+                        };
+                    };
+                }:{
+                    b :sf_is_ident_start ?{
+                        [tlen::src pos slen :jds_scan_ident_len];
+                        [kw::src pos tlen :jds_classify_kw];
+                        count max_tok :u16_lt ?{
+                            toks count kw pos tlen :sf_put_tok;
+                            count u1 :u16_add -> count;
+                            pos tlen :u16_add -> pos;
+                        }:{
+                            0 -> ok;
+                        };
+                    }:{
+                        b :sf_is_digit ?{
+                            [tlen::src pos slen :jds_scan_num_len];
+                            count max_tok :u16_lt ?{
+                                toks count 9 pos tlen :sf_put_tok;
+                                count u1 :u16_add -> count;
+                                pos tlen :u16_add -> pos;
+                            }:{
+                                0 -> ok;
+                            };
+                        }:{
+                            [has2::next slen :u16_lt];
+                            [b2::has2 ?{ src next :bytes_get_u16; }:{ 0; }];
+                            [has3::pos u2 :u16_add slen :u16_lt];
+                            [b3::has3 ?{ src pos u2 :u16_add :bytes_get_u16; }:{ 0; }];
+                            [p23::b b2 b3 :jds_match_punct_23];
+                            [tk::p23 0 != ?{ p23 64 %; }:{ b :jds_match_punct_1; }];
+                            [tw::p23 0 != ?{ p23 64 / :u16_from_word; }:{ u1; }];
+                            tk 0 = ?{ 0 -> ok; }:{ 0 :drop; };
+
+                            ok 1 = tk 0 != :and count max_tok :u16_lt :and ?{
+                                toks count tk pos tw :sf_put_tok;
+                                count u1 :u16_add -> count;
+                                pos tw :u16_add -> pos;
+                            }:{
+                                0 -> ok;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    }:{
+        0 :drop;
+    };
+
+    lstate 0 :u16_from_word pos :sf_set_u16;
+    lstate 2 :u16_from_word count :sf_set_u16;
+    lstate 4 :u16_from_word ok :bytes_set_u16;
+    lstate 5 :u16_from_word in_comment :bytes_set_u16;
+};
+
+:jds_lex<src:bytes> -> bytes {
+    [slen::src :bytes_len_u16];
+    // Capacity: 4 + 1000 * 5 = 5004 bytes
+    [cap::4 :u16_from_word 250 :u16_from_word 20 :u16_from_word :u16_mul :u16_add];
+    [toks::cap :bytes_new_u16];
+    [lstate::6 :u16_from_word :bytes_new_u16];
+    lstate 4 :u16_from_word 1 :bytes_set_u16;
+
+    32 #{
+        [pos::lstate 0 :u16_from_word :sf_get_u16];
+        [ok::lstate 4 :u16_from_word :bytes_get_u16];
+        ok 1 = pos slen :u16_lt :and ?{
+            255 #{
+                src slen toks lstate :jds_lex_step;
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    [final_pos::lstate 0 :u16_from_word :sf_get_u16];
+    [final_ok::lstate 4 :u16_from_word :bytes_get_u16];
+    final_pos slen :u16_lt ?{ 0 -> final_ok; }:{ 0 :drop; };
+    toks 0 :u16_from_word final_ok :bytes_set_u16;
+    toks 2 :u16_from_word lstate 2 :u16_from_word :sf_get_u16 :sf_set_u16;
+    lstate :bytes_free;
+    toks;
+};
+
+// Resolve a compile-time u16 constant (number literal or const identifier)
+:jds_eval_const_tok<src:bytes toks:bytes consts:bytes st:bytes> -> u16 {
+    [val::0 :u16_from_word];
+    st :sf_is_ok ?{
+        [k::toks st :sf_peek];
+        [ti::st :sf_get_ti];
+        k 9 = ?{
+            src toks ti :sf_tok_start toks ti :sf_tok_len :sf_parse_u16_dec -> val;
+            st :sf_bump;
+        }:{
+            k 8 = ?{
+                [idx::src consts toks ti :sf_tok_start toks ti :sf_tok_len :sf_const_find];
+                idx :sf_not_found_u16 :u16_ne ?{
+                    consts idx :sf_const_val -> val;
+                    st :sf_bump;
+                }:{
+                    st :sf_fail;
+                };
+            }:{
+                st :sf_fail;
+            };
+        };
+    }:{
+        0 :drop;
+    };
+    val;
+};
+
+// Expression lowering: primary -> unary -> mul -> add -> shift -> cmp -> bitand -> bitxor -> bitor -> and -> or
+
+:jds_lower_primary<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    st :sf_is_ok ?{
+        [k::toks st :sf_peek];
+        k 9 = ?{
+            [ti::st :sf_get_ti];
+            src toks out st ti :sf_emit_tok;
+            out st :sf_emit_space;
+            st :sf_bump;
+        }:{
+            k 36 = k 37 = :or ?{
+                [ti::st :sf_get_ti];
+                src toks out st ti :sf_emit_tok;
+                out st :sf_emit_space;
+                st :sf_bump;
+            }:{
+                k 8 = ?{
+                    [ti::st :sf_get_ti];
+                    [k1::toks st 1 :u16_from_word :sf_peek_at];
+                    k1 10 = ?{
+                        // Function call or GUI hostcall
+                        [hc_id::src toks ti :sf_tok_start toks ti :sf_tok_len :sf_gui_hc_id];
+                        st :sf_bump;
+                        st :sf_bump;
+                        [argc::0];
+                        [done::false];
+                        16 #{
+                            done ?{
+                                0 :drop;
+                            }:{
+                                st :sf_is_ok toks st :sf_peek 11 != :and toks st :sf_peek 0 != :and ?{
+                                    src toks consts out st :jds_lower_expr;
+                                    argc 1 + -> argc;
+                                    toks st :sf_peek 16 = ?{
+                                        st :sf_bump;
+                                    }:{
+                                        true -> done;
+                                    };
+                                }:{
+                                    true -> done;
+                                };
+                            };
+                        };
+                        toks st 11 :sf_expect;
+                        hc_id 0 != ?{
+                            [want_argc::hc_id :sf_gui_hc_argc];
+                            argc want_argc = ?{
+                                out st hc_id want_argc :sf_emit_gui_hc;
+                            }:{
+                                st :sf_fail;
+                            };
+                        }:{
+                            out st 58 :sf_emit_b;
+                            src toks out st ti :sf_emit_tok;
+                            out st :sf_emit_space;
+                        };
+                    }:{
+                        // Variable or const reference
+                        [cidx::src consts toks ti :sf_tok_start toks ti :sf_tok_len :sf_const_find];
+                        cidx :sf_not_found_u16 :u16_ne ?{
+                            out st consts cidx :sf_const_val :sf_emit_u16_dec;
+                        }:{
+                            src toks out st ti :sf_emit_tok;
+                        };
+                        out st :sf_emit_space;
+                        st :sf_bump;
+                    };
+                }:{
+                    k 10 = ?{
+                        st :sf_bump;
+                        src toks consts out st :jds_lower_expr;
+                        toks st 11 :sf_expect;
+                    }:{
+                        st :sf_fail;
+                    };
+                };
+            };
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:jds_lower_unary<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    st :sf_is_ok ?{
+        toks st :sf_peek 47 = ?{
+            st :sf_bump;
+            src toks consts out st :jds_lower_unary;
+            // Emit ":not "
+            out st 58 :sf_emit_b;
+            out st 110 :sf_emit_b;
+            out st 111 :sf_emit_b;
+            out st 116 :sf_emit_b;
+            out st :sf_emit_space;
+        }:{
+            src toks consts out st :jds_lower_primary;
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:jds_lower_mul<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_unary;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                [k::toks st :sf_peek];
+                k 27 = k 28 = :or k 29 = :or ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_unary;
+                    k 27 = ?{ out st 42 :sf_emit_b; }:{
+                    k 28 = ?{ out st 47 :sf_emit_b; }:{
+                        out st 37 :sf_emit_b;
+                    }; };
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jds_lower_add<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_mul;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                [k::toks st :sf_peek];
+                k 25 = k 26 = :or ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_mul;
+                    k 25 = ?{ out st 43 :sf_emit_b; }:{ out st 45 :sf_emit_b; };
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jds_lower_shift<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_add;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                [k::toks st :sf_peek];
+                k 43 = k 44 = :or ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_add;
+                    k 43 = ?{
+                        out st 60 :sf_emit_b;
+                        out st 60 :sf_emit_b;
+                    }:{
+                        out st 62 :sf_emit_b;
+                        out st 62 :sf_emit_b;
+                    };
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jds_lower_cmp<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_shift;
+    st :sf_is_ok ?{
+        [k::toks st :sf_peek];
+        k 18 = k 19 = :or k 20 = :or k 21 = :or k 23 = :or k 24 = :or ?{
+            st :sf_bump;
+            src toks consts out st :jds_lower_shift;
+            k 18 = ?{ out st 61 :sf_emit_b; }:{
+            k 19 = ?{ out st 33 :sf_emit_b; out st 61 :sf_emit_b; }:{
+            k 20 = ?{ out st 60 :sf_emit_b; out st 61 :sf_emit_b; }:{
+            k 21 = ?{ out st 62 :sf_emit_b; out st 61 :sf_emit_b; }:{
+            k 23 = ?{ out st 60 :sf_emit_b; }:{
+                out st 62 :sf_emit_b;
+            }; }; }; }; };
+            out st :sf_emit_space;
+        }:{
+            0 :drop;
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:jds_lower_bit<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_cmp;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                [k::toks st :sf_peek];
+                k 40 = k 41 = :or k 42 = :or ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_cmp;
+                    k 40 = ?{ out st 94 :sf_emit_b; }:{
+                    k 41 = ?{ out st 38 :sf_emit_b; }:{
+                        out st 124 :sf_emit_b;
+                    }; };
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jds_lower_expr<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_bit;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                [k::toks st :sf_peek];
+                k 45 = k 46 = :or ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_bit;
+                    out st 58 :sf_emit_b;
+                    k 45 = ?{
+                        out st 97 :sf_emit_b;
+                        out st 110 :sf_emit_b;
+                        out st 100 :sf_emit_b;
+                    }:{
+                        out st 111 :sf_emit_b;
+                        out st 114 :sf_emit_b;
+                    };
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+// Statement and block lowering
+
+:jds_lower_block<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    toks st 12 :sf_expect;
+    [done::false];
+    64 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok toks st :sf_peek 13 != :and toks st :sf_peek 0 != :and ?{
+                src toks consts out st :jds_lower_stmt;
+            }:{
+                true -> done;
+            };
+        };
+    };
+    toks st 13 :sf_expect;
+};
+
+:jds_lower_if<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    st :sf_bump;
+    src toks consts out st :jds_lower_expr;
+    out st 63 :sf_emit_b;
+    out st 123 :sf_emit_b;
+    out st :sf_emit_nl;
+    src toks consts out st :jds_lower_block;
+    out st 125 :sf_emit_b;
+    out st 58 :sf_emit_b;
+    out st 123 :sf_emit_b;
+    out st :sf_emit_nl;
+    toks st :sf_peek 4 = ?{
+        st :sf_bump;
+        toks st :sf_peek 3 = ?{
+            src toks consts out st :jds_lower_if;
+        }:{
+            src toks consts out st :jds_lower_block;
+        };
+    }:{
+        0 :drop;
+    };
+    out st 125 :sf_emit_b;
+    out st 59 :sf_emit_b;
+    out st :sf_emit_nl;
+};
+
+:jds_lower_while<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    // while <cond> [max <N>] { <body> }
+    st :sf_bump;
+    // Save cond start token index? Easier: lower cond into a small temp buffer first
+    // so we can emit `<limit>#{ <cond> ?{ <body> }:{} };`
+    [cond_buf::2 :u16_from_word :sf_u16_256 :u16_mul :bytes_new_u16];
+    [cond_st::8 :u16_from_word :bytes_new_u16];
+    cond_st 0 :u16_from_word st :sf_get_ti :sf_set_u16;
+    cond_st 4 :u16_from_word 1 :bytes_set_u16;
+    cond_st 6 :u16_from_word st 6 :u16_from_word :sf_get_u16 :sf_set_u16;
+
+    src toks consts cond_buf cond_st :jds_lower_expr;
+    st 0 :u16_from_word cond_st :sf_get_ti :sf_set_u16;
+    cond_st :sf_is_ok :not ?{ st :sf_fail; }:{ 0 :drop; };
+
+    [limit::255 :u16_from_word];
+    toks st :sf_peek 33 = ?{
+        st :sf_bump;
+        src toks consts st :jds_eval_const_tok -> limit;
+    }:{
+        0 :drop;
+    };
+
+    out st limit :sf_emit_u16_dec;
+    out st 35 :sf_emit_b;
+    out st 123 :sf_emit_b;
+    out st :sf_emit_nl;
+    [clen::cond_st 2 :u16_from_word :sf_get_u16];
+    [ci::0 :u16_from_word];
+    255 #{
+        ci clen :u16_lt st :sf_is_ok :and ?{
+            out st cond_buf ci :bytes_get_u16 :sf_emit_b;
+            ci 1 :u16_from_word :u16_add -> ci;
+        }:{
+            0 :drop;
+        };
+    };
+    cond_buf :bytes_free;
+    cond_st :bytes_free;
+
+    out st 63 :sf_emit_b;
+    out st 123 :sf_emit_b;
+    out st :sf_emit_nl;
+    src toks consts out st :jds_lower_block;
+    out st 125 :sf_emit_b;
+    out st 58 :sf_emit_b;
+    out st 123 :sf_emit_b;
+    out st 125 :sf_emit_b;
+    out st 59 :sf_emit_b;
+    out st :sf_emit_nl;
+    out st 125 :sf_emit_b;
+    out st 59 :sf_emit_b;
+    out st :sf_emit_nl;
+    toks st :sf_peek 15 = ?{ st :sf_bump; }:{ 0 :drop; };
+};
+
+:jds_lower_for<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    // for <var> in <start>..<end> { <body> }  (or ..=)
+    st :sf_bump;
+    toks st :sf_peek 8 = ?{
+        [var_ti::st :sf_get_ti];
+        st :sf_bump;
+        toks st 35 :sf_expect;
+        [sval::src toks consts st :jds_eval_const_tok];
+        [rk::toks st :sf_peek];
+        [incl::rk 39 =];
+        rk 38 = rk 39 = :or ?{
+            st :sf_bump;
+            [eval::src toks consts st :jds_eval_const_tok];
+            [cnt::0 :u16_from_word];
+            incl ?{
+                eval sval :u16_ge ?{
+                    eval sval :u16_sub 1 :u16_from_word :u16_add -> cnt;
+                }:{
+                    0 :drop;
+                };
+            }:{
+                eval sval :u16_gt ?{
+                    eval sval :u16_sub -> cnt;
+                }:{
+                    0 :drop;
+                };
+            };
+            // Emit [<var>::<sval>];
+            out st 91 :sf_emit_b;
+            src toks out st var_ti :sf_emit_tok;
+            out st 58 :sf_emit_b;
+            out st 58 :sf_emit_b;
+            out st sval :sf_emit_u16_dec;
+            out st 93 :sf_emit_b;
+            out st 59 :sf_emit_b;
+            out st :sf_emit_nl;
+            // Emit <cnt>#{ <body> <var> 1 + -> <var>; };
+            out st cnt :sf_emit_u16_dec;
+            out st 35 :sf_emit_b;
+            out st 123 :sf_emit_b;
+            out st :sf_emit_nl;
+            src toks consts out st :jds_lower_block;
+            src toks out st var_ti :sf_emit_tok;
+            out st :sf_emit_space;
+            out st 49 :sf_emit_b;
+            out st :sf_emit_space;
+            out st 43 :sf_emit_b;
+            out st :sf_emit_space;
+            out st 45 :sf_emit_b;
+            out st 62 :sf_emit_b;
+            out st :sf_emit_space;
+            src toks out st var_ti :sf_emit_tok;
+            out st 59 :sf_emit_b;
+            out st :sf_emit_nl;
+            out st 125 :sf_emit_b;
+            out st 59 :sf_emit_b;
+            out st :sf_emit_nl;
+            toks st :sf_peek 15 = ?{ st :sf_bump; }:{ 0 :drop; };
+        }:{
+            st :sf_fail;
+        };
+    }:{
+        st :sf_fail;
+    };
+};
+
+:jds_lower_stmt<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    st :sf_is_ok ?{
+        [k::toks st :sf_peek];
+        k 2 = ?{
+            // let [mut] <name> [: <ty>] = <expr>;
+            st :sf_bump;
+            toks st :sf_peek 31 = ?{ st :sf_bump; }:{ 0 :drop; };
+            toks st :sf_peek 8 = ?{
+                [name_ti::st :sf_get_ti];
+                st :sf_bump;
+                toks st :sf_peek 14 = ?{
+                    st :sf_bump;
+                    st :sf_bump;
+                }:{
+                    0 :drop;
+                };
+                toks st 22 :sf_expect;
+                out st 91 :sf_emit_b;
+                src toks out st name_ti :sf_emit_tok;
+                out st 58 :sf_emit_b;
+                out st 58 :sf_emit_b;
+                src toks consts out st :jds_lower_expr;
+                toks st 15 :sf_expect;
+                out st 93 :sf_emit_b;
+                out st 59 :sf_emit_b;
+                out st :sf_emit_nl;
+            }:{
+                st :sf_fail;
+            };
+        }:{
+            k 3 = ?{
+                src toks consts out st :jds_lower_if;
+            }:{
+                k 32 = ?{
+                    src toks consts out st :jds_lower_while;
+                }:{
+                    k 34 = ?{
+                        src toks consts out st :jds_lower_for;
+                    }:{
+                        k 5 = ?{
+                            st :sf_bump;
+                            src toks consts out st :jds_lower_expr;
+                            toks st 15 :sf_expect;
+                            out st 59 :sf_emit_b;
+                            out st :sf_emit_nl;
+                        }:{
+                            k 7 = ?{
+                                st :sf_bump;
+                                toks st 10 :sf_expect;
+                                src toks consts out st :jds_lower_expr;
+                                toks st 11 :sf_expect;
+                                toks st 15 :sf_expect;
+                                out st 33 :sf_emit_b;
+                                out st 59 :sf_emit_b;
+                                out st :sf_emit_nl;
+                            }:{
+                                [k1::toks st 1 :u16_from_word :sf_peek_at];
+                                k 8 = k1 22 = :and ?{
+                                    // Assignment: name = expr;
+                                    [name_ti::st :sf_get_ti];
+                                    st :sf_bump;
+                                    st :sf_bump;
+                                    src toks consts out st :jds_lower_expr;
+                                    toks st 15 :sf_expect;
+                                    out st 45 :sf_emit_b;
+                                    out st 62 :sf_emit_b;
+                                    out st :sf_emit_space;
+                                    src toks out st name_ti :sf_emit_tok;
+                                    out st 59 :sf_emit_b;
+                                    out st :sf_emit_nl;
+                                }:{
+                                    k 8 = k1 48 >= :and k1 52 <= :and ?{
+                                        // Compound assign: name op= expr; -> name expr op -> name;
+                                        [name_ti::st :sf_get_ti];
+                                        st :sf_bump;
+                                        st :sf_bump;
+                                        src toks out st name_ti :sf_emit_tok;
+                                        out st :sf_emit_space;
+                                        src toks consts out st :jds_lower_expr;
+                                        toks st 15 :sf_expect;
+                                        k1 48 = ?{ out st 43 :sf_emit_b; }:{
+                                        k1 49 = ?{ out st 45 :sf_emit_b; }:{
+                                        k1 50 = ?{ out st 42 :sf_emit_b; }:{
+                                        k1 51 = ?{ out st 47 :sf_emit_b; }:{
+                                            out st 37 :sf_emit_b;
+                                        }; }; }; };
+                                        out st :sf_emit_space;
+                                        out st 45 :sf_emit_b;
+                                        out st 62 :sf_emit_b;
+                                        out st :sf_emit_space;
+                                        src toks out st name_ti :sf_emit_tok;
+                                        out st 59 :sf_emit_b;
+                                        out st :sf_emit_nl;
+                                    }:{
+                                        // Expression statement; check if standalone GUI hostcall
+                                        [ti0::st :sf_get_ti];
+                                        [is_gui_stmt::k 8 = k1 10 = :and ?{
+                                            src toks ti0 :sf_tok_start toks ti0 :sf_tok_len :sf_gui_hc_id 0 !=;
+                                        }:{
+                                            false;
+                                        }];
+                                        src toks consts out st :jds_lower_expr;
+                                        toks st :sf_peek 15 = ?{
+                                            st :sf_bump;
+                                            is_gui_stmt ?{
+                                                // Emit ":drop"
+                                                out st 58 :sf_emit_b;
+                                                out st 100 :sf_emit_b;
+                                                out st 114 :sf_emit_b;
+                                                out st 111 :sf_emit_b;
+                                                out st 112 :sf_emit_b;
+                                            }:{
+                                                0 :drop;
+                                            };
+                                        }:{
+                                            0 :drop;
+                                        };
+                                        out st 59 :sf_emit_b;
+                                        out st :sf_emit_nl;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:jds_lower_word_decl<src:bytes toks:bytes out:bytes st:bytes> {
+    st :sf_bump;
+    toks st :sf_peek 8 = ?{
+        [w_ti::st :sf_get_ti];
+        st :sf_bump;
+        toks st 15 :sf_expect;
+        out st 37 :sf_emit_b;
+        src toks out st w_ti :sf_emit_tok;
+        out st 59 :sf_emit_b;
+        out st :sf_emit_nl;
+    }:{
+        st :sf_fail;
+    };
+};
+
+:jds_lower_const_decl<src:bytes toks:bytes consts:bytes st:bytes> {
+    // const NAME = NUM;
+    st :sf_bump;
+    toks st :sf_peek 8 = ?{
+        [n_ti::st :sf_get_ti];
+        st :sf_bump;
+        toks st 22 :sf_expect;
+        [val::src toks consts st :jds_eval_const_tok];
+        toks st 15 :sf_expect;
+        st :sf_is_ok ?{
+            consts toks n_ti :sf_tok_start toks n_ti :sf_tok_len val :sf_const_add;
+        }:{
+            0 :drop;
+        };
+    }:{
+        st :sf_fail;
+    };
+};
+
+:jds_lower_fn<src:bytes toks:bytes consts:bytes out:bytes st:bytes> {
+    st :sf_bump;
+    toks st :sf_peek 8 = ?{
+        [fn_ti::st :sf_get_ti];
+        st :sf_bump;
+        out st 58 :sf_emit_b;
+        src toks out st fn_ti :sf_emit_tok;
+        out st 60 :sf_emit_b;
+        toks st 10 :sf_expect;
+
+        [done::false];
+        [first::true];
+        16 #{
+            done ?{ 0 :drop; }:{
+                st :sf_is_ok toks st :sf_peek 11 != :and toks st :sf_peek 0 != :and ?{
+                    first ?{ false -> first; }:{ out st :sf_emit_space; };
+                    toks st :sf_peek 8 = ?{
+                        [p_ti::st :sf_get_ti];
+                        st :sf_bump;
+                        src toks out st p_ti :sf_emit_tok;
+                        toks st 14 :sf_expect;
+                        out st 58 :sf_emit_b;
+                        [tk::toks st :sf_peek];
+                        tk 6 = tk 8 = :or ?{
+                            [t_ti::st :sf_get_ti];
+                            st :sf_bump;
+                            src toks out st t_ti :sf_emit_tok;
+                        }:{
+                            st :sf_fail;
+                        };
+                        toks st :sf_peek 16 = ?{ st :sf_bump; }:{ true -> done; };
+                    }:{
+                        st :sf_fail;
+                        true -> done;
+                    };
+                }:{
+                    true -> done;
+                };
+            };
+        };
+
+        toks st 11 :sf_expect;
+        out st 62 :sf_emit_b;
+
+        toks st :sf_peek 17 = ?{
+            st :sf_bump;
+            out st :sf_emit_space;
+            out st 45 :sf_emit_b;
+            out st 62 :sf_emit_b;
+            out st :sf_emit_space;
+            [rk::toks st :sf_peek];
+            rk 6 = rk 8 = :or ?{
+                [r_ti::st :sf_get_ti];
+                st :sf_bump;
+                src toks out st r_ti :sf_emit_tok;
+            }:{
+                st :sf_fail;
+            };
+        }:{
+            0 :drop;
+        };
+
+        out st :sf_emit_space;
+        out st 123 :sf_emit_b;
+        out st :sf_emit_nl;
+        src toks consts out st :jds_lower_block;
+        out st 125 :sf_emit_b;
+        out st 59 :sf_emit_b;
+        out st :sf_emit_nl;
+    }:{
+        st :sf_fail;
+    };
+};
+
+// Public Tier 1 entry point: lower .jds source bytes to canonical .jud bytes.
+:jds_lower_to_jud<src:bytes> -> bytes {
+    [toks::src :jds_lex];
+    [lex_ok::toks 0 :u16_from_word :bytes_get_u16];
+    [tcount::toks 2 :u16_from_word :sf_get_u16];
+    [out_cap::32 :u16_from_word :sf_u16_256 :u16_mul];
+    [out::out_cap :bytes_new_u16];
+    [st::8 :u16_from_word :bytes_new_u16];
+    [consts:: :sf_const_new];
+
+    st 4 :u16_from_word lex_ok :bytes_set_u16;
+    st 6 :u16_from_word tcount :sf_set_u16;
+
+    [done::false];
+    128 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok st :sf_get_ti tcount :u16_lt :and ?{
+                [k::toks st :sf_peek];
+                k 6 = ?{
+                    src toks out st :jds_lower_word_decl;
+                }:{
+                    k 30 = ?{
+                        src toks consts st :jds_lower_const_decl;
+                    }:{
+                        k 1 = ?{
+                            src toks consts out st :jds_lower_fn;
+                        }:{
+                            src toks consts out st :jds_lower_stmt;
+                        };
+                    };
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+
+    [final_len::st :sf_is_ok ?{ st 2 :u16_from_word :sf_get_u16; }:{ 0 :u16_from_word; }];
+    [res::out final_len :sf_copy_prefix];
+    toks :bytes_free;
+    out :bytes_free;
+    st :bytes_free;
+    consts :bytes_free;
+    res;
+};
+
+// =========================================================================
+// Section 4: Tier 2 (.jai) S-Expression Lexer and Lowering
+// Token kinds: 1=(  2=)  3=atom  4=number
+// =========================================================================
+
+:jai_is_atom_char<b:word> -> bool {
+    b :sf_is_space :not
+    b 40 != :and
+    b 41 != :and
+    b 59 != :and;
+};
+
+:jai_scan_atom_len<src:bytes start:u16 slen:u16> -> u16 {
+    [p::start];
+    [done::false];
+    64 #{
+        done ?{ 0 :drop; }:{
+            p slen :u16_lt ?{
+                src p :bytes_get_u16 :jai_is_atom_char ?{
+                    p 1 :u16_from_word :u16_add -> p;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+    p start :u16_sub;
+};
+
+:jai_is_all_digits<src:bytes start:u16 tlen:u16> -> bool {
+    [ok::tlen 0 :u16_from_word :u16_gt];
+    [i::0 :u16_from_word];
+    32 #{
+        ok i tlen :u16_lt :and ?{
+            src start i :u16_add :bytes_get_u16 :sf_is_digit ?{
+                i 1 :u16_from_word :u16_add -> i;
+            }:{
+                false -> ok;
+            };
+        }:{
+            0 :drop;
+        };
+    };
+    ok;
+};
+
+:jai_lex_step<src:bytes slen:u16 toks:bytes lstate:bytes> {
+    [pos::lstate 0 :u16_from_word :sf_get_u16];
+    [count::lstate 2 :u16_from_word :sf_get_u16];
+    [ok::lstate 4 :u16_from_word :bytes_get_u16];
+    [in_comment::lstate 5 :u16_from_word :bytes_get_u16];
+    [max_tok::250 :u16_from_word 4 :u16_from_word :u16_mul];
+    [u1::1 :u16_from_word];
+    [u2::2 :u16_from_word];
+
+    ok 1 = pos slen :u16_lt :and ?{
+        [b::src pos :bytes_get_u16];
+        [next::pos u1 :u16_add];
+        in_comment 1 = ?{
+            b 10 = ?{ 0 -> in_comment; }:{ 0 :drop; };
+            next -> pos;
+        }:{
+            b :sf_is_space ?{
+                next -> pos;
+            }:{
+                // ';' comment
+                b 59 = ?{
+                    1 -> in_comment;
+                    next -> pos;
+                }:{
+                    // '//' comment
+                    b 47 = next slen :u16_lt :and ?{
+                        src next :bytes_get_u16 47 = ?{
+                            1 -> in_comment;
+                            pos u2 :u16_add -> pos;
+                        }:{
+                            // '/' as atom
+                            count max_tok :u16_lt ?{
+                                toks count 3 pos u1 :sf_put_tok;
+                                count u1 :u16_add -> count;
+                                next -> pos;
+                            }:{
+                                0 -> ok;
+                            };
+                        };
+                    }:{
+                        b 40 = ?{
+                            count max_tok :u16_lt ?{
+                                toks count 1 pos u1 :sf_put_tok;
+                                count u1 :u16_add -> count;
+                                next -> pos;
+                            }:{
+                                0 -> ok;
+                            };
+                        }:{
+                            b 41 = ?{
+                                count max_tok :u16_lt ?{
+                                    toks count 2 pos u1 :sf_put_tok;
+                                    count u1 :u16_add -> count;
+                                    next -> pos;
+                                }:{
+                                    0 -> ok;
+                                };
+                            }:{
+                                [tlen::src pos slen :jai_scan_atom_len];
+                                tlen 0 :u16_from_word :u16_gt count max_tok :u16_lt :and ?{
+                                    [tk::src pos tlen :jai_is_all_digits ?{ 4; }:{ 3; }];
+                                    toks count tk pos tlen :sf_put_tok;
+                                    count u1 :u16_add -> count;
+                                    pos tlen :u16_add -> pos;
+                                }:{
+                                    0 -> ok;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    }:{
+        0 :drop;
+    };
+
+    lstate 0 :u16_from_word pos :sf_set_u16;
+    lstate 2 :u16_from_word count :sf_set_u16;
+    lstate 4 :u16_from_word ok :bytes_set_u16;
+    lstate 5 :u16_from_word in_comment :bytes_set_u16;
+};
+
+:jai_lex<src:bytes> -> bytes {
+    [slen::src :bytes_len_u16];
+    [cap::4 :u16_from_word 250 :u16_from_word 20 :u16_from_word :u16_mul :u16_add];
+    [toks::cap :bytes_new_u16];
+    [lstate::6 :u16_from_word :bytes_new_u16];
+    lstate 4 :u16_from_word 1 :bytes_set_u16;
+
+    32 #{
+        [pos::lstate 0 :u16_from_word :sf_get_u16];
+        [ok::lstate 4 :u16_from_word :bytes_get_u16];
+        ok 1 = pos slen :u16_lt :and ?{
+            255 #{
+                src slen toks lstate :jai_lex_step;
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    [final_pos::lstate 0 :u16_from_word :sf_get_u16];
+    [final_ok::lstate 4 :u16_from_word :bytes_get_u16];
+    final_pos slen :u16_lt ?{ 0 -> final_ok; }:{ 0 :drop; };
+    toks 0 :u16_from_word final_ok :bytes_set_u16;
+    toks 2 :u16_from_word lstate 2 :u16_from_word :sf_get_u16 :sf_set_u16;
+    lstate :bytes_free;
+    toks;
+};
+
+// Skip a balanced S-expression (atom, number, or parenthesized list)
+:jai_skip_sexpr<toks:bytes st:bytes> {
+    st :sf_is_ok ?{
+        [k::toks st :sf_peek];
+        k 1 = ?{
+            st :sf_bump;
+            [depth::1];
+            255 #{
+                depth 0 > st :sf_is_ok :and ?{
+                    [ck::toks st :sf_peek];
+                    ck 1 = ?{
+                        depth 1 + -> depth;
+                        st :sf_bump;
+                    }:{
+                        ck 2 = ?{
+                            depth 1 - -> depth;
+                            st :sf_bump;
+                        }:{
+                            ck 0 = ?{
+                                st :sf_fail;
+                            }:{
+                                st :sf_bump;
+                            };
+                        };
+                    };
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            k 3 = k 4 = :or ?{
+                st :sf_bump;
+            }:{
+                st :sf_fail;
+            };
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+// Classify JAI head atom at token index idx:
+//  0=other/fn-call
+//  1=let  2=set  3=print  4=return  5=drop  6=while  7=repeat  8=for
+//  9=if  10=call  11=and  12=or  13=not  14=then/else/do
+//  15=binop (+ - * / % ^ & | << >> != < <= > >=)  16=eq (== or =)
+//  17=fn  18=main  19=const  20=word  21=meta
+:jai_classify_head<src:bytes toks:bytes idx:u16> -> word {
+    [s::toks idx :sf_tok_start];
+    [l::toks idx :sf_tok_len];
+    [res::0];
+    l 1 :u16_from_word :u16_eq ?{
+        [b::src s :bytes_get_u16];
+        b 61 = ?{ 16 -> res; }:{
+        b 43 = b 45 = :or b 42 = :or b 47 = :or b 37 = :or
+        b 94 = :or b 38 = :or b 124 = :or b 60 = :or b 62 = :or ?{
+            15 -> res;
+        }:{ 0 :drop; }; };
+    }:{
+        l 2 :u16_from_word :u16_eq ?{
+            // ==(16), != <= >= << >> (15), if(9), or(12), do(14), fn(17)
+            src s 61 61 :sf_match2 ?{ 16 -> res; }:{
+            src s 33 61 :sf_match2 src s 60 61 :sf_match2 :or
+            src s 62 61 :sf_match2 :or src s 60 60 :sf_match2 :or
+            src s 62 62 :sf_match2 :or ?{ 15 -> res; }:{
+            src s 105 102 :sf_match2 ?{ 9 -> res; }:{
+            src s 111 114 :sf_match2 ?{ 12 -> res; }:{
+            src s 100 111 :sf_match2 ?{ 14 -> res; }:{
+            src s 102 110 :sf_match2 ?{ 17 -> res; }:{ 0 :drop; }; }; }; }; }; };
+        }:{
+            l 3 :u16_from_word :u16_eq ?{
+                // let(1), set(2), for(8), and(11), not(13)
+                src s 108 101 116 :sf_match3 ?{ 1 -> res; }:{
+                src s 115 101 116 :sf_match3 ?{ 2 -> res; }:{
+                src s 102 111 114 :sf_match3 ?{ 8 -> res; }:{
+                src s 97 110 100 :sf_match3 ?{ 11 -> res; }:{
+                src s 110 111 116 :sf_match3 ?{ 13 -> res; }:{ 0 :drop; }; }; }; }; };
+            }:{
+                l 4 :u16_from_word :u16_eq ?{
+                    // drop(5), call(10), then(14), else(14), main(18), word(20), meta(21)
+                    src s 100 114 111 112 :sf_match4 ?{ 5 -> res; }:{
+                    src s 99 97 108 108 :sf_match4 ?{ 10 -> res; }:{
+                    src s 116 104 101 110 :sf_match4 ?{ 14 -> res; }:{
+                    src s 101 108 115 101 :sf_match4 ?{ 14 -> res; }:{
+                    src s 109 97 105 110 :sf_match4 ?{ 18 -> res; }:{
+                    src s 119 111 114 100 :sf_match4 ?{ 20 -> res; }:{
+                    src s 109 101 116 97 :sf_match4 ?{ 21 -> res; }:{ 0 :drop; }; }; }; }; }; }; };
+                }:{
+                    l 5 :u16_from_word :u16_eq ?{
+                        // print(3), while(6), const(19)
+                        src s 112 114 105 110 116 :sf_match5 ?{ 3 -> res; }:{
+                        src s 119 104 105 108 101 :sf_match5 ?{ 6 -> res; }:{
+                        src s 99 111 110 115 116 :sf_match5 ?{ 19 -> res; }:{ 0 :drop; }; }; };
+                    }:{
+                        l 6 :u16_from_word :u16_eq ?{
+                            // return(4), repeat(7)
+                            src s 114 101 116 117 114 110 :sf_match6 ?{ 4 -> res; }:{
+                            src s 114 101 112 101 97 116 :sf_match6 ?{ 7 -> res; }:{ 0 :drop; }; };
+                        }:{
+                            0 :drop;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    res;
+};
+
+:jai_eval_num<src:bytes toks:bytes consts:bytes st:bytes> -> u16 {
+    [val::0 :u16_from_word];
+    st :sf_is_ok ?{
+        [k::toks st :sf_peek];
+        [ti::st :sf_get_ti];
+        k 4 = ?{
+            src toks ti :sf_tok_start toks ti :sf_tok_len :sf_parse_u16_dec -> val;
+            st :sf_bump;
+        }:{
+            k 3 = ?{
+                [idx::src consts toks ti :sf_tok_start toks ti :sf_tok_len :sf_const_find];
+                idx :sf_not_found_u16 :u16_ne ?{
+                    consts idx :sf_const_val -> val;
+                    st :sf_bump;
+                }:{
+                    st :sf_fail;
+                };
+            }:{
+                st :sf_fail;
+            };
+        };
+    }:{
+        0 :drop;
+    };
+    val;
+};
+
+:jai_lower_body<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    // Lowers forms until matching ')' (does not consume ')')
+    [done::false];
+    64 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok toks st :sf_peek 2 != :and toks st :sf_peek 0 != :and ?{
+                src toks consts out st :jai_lower_stmt;
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jai_lower_branch<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    // Handles (then ...), (else ...), (do ...), or a single expr/stmt
+    st :sf_is_ok ?{
+        toks st :sf_peek 1 = toks st 1 :u16_from_word :sf_peek_at 3 = :and ?{
+            [hti::st :sf_get_ti 1 :u16_from_word :u16_add];
+            src toks hti :jai_classify_head 14 = ?{
+                st :sf_bump;
+                st :sf_bump;
+                src toks consts out st :jai_lower_body;
+                toks st 2 :sf_expect;
+            }:{
+                src toks consts out st :jai_lower_expr;
+            };
+        }:{
+            src toks consts out st :jai_lower_expr;
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:jai_lower_expr<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    st :sf_is_ok ?{
+        [k::toks st :sf_peek];
+        k 4 = ?{
+            [ti::st :sf_get_ti];
+            src toks out st ti :sf_emit_tok;
+            out st :sf_emit_space;
+            st :sf_bump;
+        }:{
+            k 3 = ?{
+                [ti::st :sf_get_ti];
+                [cidx::src consts toks ti :sf_tok_start toks ti :sf_tok_len :sf_const_find];
+                cidx :sf_not_found_u16 :u16_ne ?{
+                    out st consts cidx :sf_const_val :sf_emit_u16_dec;
+                }:{
+                    src toks out st ti :sf_emit_tok;
+                };
+                out st :sf_emit_space;
+                st :sf_bump;
+            }:{
+                k 1 = ?{
+                    st :sf_bump;
+                    toks st :sf_peek 3 = ?{
+                        [hti::st :sf_get_ti];
+                        [hk::src toks hti :jai_classify_head];
+                        st :sf_bump;
+                        // Binary operators
+                        hk 15 = hk 16 = :or ?{
+                            src toks consts out st :jai_lower_expr;
+                            src toks consts out st :jai_lower_expr;
+                            toks st 2 :sf_expect;
+                            hk 16 = ?{
+                                out st 61 :sf_emit_b;
+                            }:{
+                                src toks out st hti :sf_emit_tok;
+                            };
+                            out st :sf_emit_space;
+                        }:{
+                            // and / or
+                            hk 11 = hk 12 = :or ?{
+                                src toks consts out st :jai_lower_expr;
+                                src toks consts out st :jai_lower_expr;
+                                toks st 2 :sf_expect;
+                                out st 58 :sf_emit_b;
+                                src toks out st hti :sf_emit_tok;
+                                out st :sf_emit_space;
+                            }:{
+                                // not
+                                hk 13 = ?{
+                                    src toks consts out st :jai_lower_expr;
+                                    toks st 2 :sf_expect;
+                                    out st 58 :sf_emit_b;
+                                    out st 110 :sf_emit_b;
+                                    out st 111 :sf_emit_b;
+                                    out st 116 :sf_emit_b;
+                                    out st :sf_emit_space;
+                                }:{
+                                    // if
+                                    hk 9 = ?{
+                                        src toks consts out st :jai_lower_expr;
+                                        out st 63 :sf_emit_b;
+                                        out st 123 :sf_emit_b;
+                                        out st :sf_emit_space;
+                                        src toks consts out st :jai_lower_branch;
+                                        out st :sf_emit_space;
+                                        out st 125 :sf_emit_b;
+                                        out st 58 :sf_emit_b;
+                                        out st 123 :sf_emit_b;
+                                        out st :sf_emit_space;
+                                        toks st :sf_peek 2 != ?{
+                                            src toks consts out st :jai_lower_branch;
+                                        }:{
+                                            0 :drop;
+                                        };
+                                        toks st 2 :sf_expect;
+                                        out st :sf_emit_space;
+                                        out st 125 :sf_emit_b;
+                                        out st :sf_emit_space;
+                                    }:{
+                                        // (call fname args...) or (fname args...)
+                                        [fn_ti::hti];
+                                        hk 10 = ?{
+                                            toks st :sf_peek 3 = ?{
+                                                st :sf_get_ti -> fn_ti;
+                                                st :sf_bump;
+                                            }:{
+                                                st :sf_fail;
+                                            };
+                                        }:{
+                                            0 :drop;
+                                        };
+                                        [hc_id::src toks fn_ti :sf_tok_start toks fn_ti :sf_tok_len :sf_gui_hc_id];
+                                        [argc::0];
+                                        [done::false];
+                                        16 #{
+                                            done ?{ 0 :drop; }:{
+                                                st :sf_is_ok toks st :sf_peek 2 != :and toks st :sf_peek 0 != :and ?{
+                                                    src toks consts out st :jai_lower_expr;
+                                                    argc 1 + -> argc;
+                                                }:{
+                                                    true -> done;
+                                                };
+                                            };
+                                        };
+                                        toks st 2 :sf_expect;
+                                        hc_id 0 != ?{
+                                            [want_argc::hc_id :sf_gui_hc_argc];
+                                            argc want_argc = ?{
+                                                out st hc_id want_argc :sf_emit_gui_hc;
+                                            }:{
+                                                st :sf_fail;
+                                            };
+                                        }:{
+                                            [fs::toks fn_ti :sf_tok_start];
+                                            [fl::toks fn_ti :sf_tok_len];
+                                            // Avoid double ':' if atom already starts with ':'
+                                            src fs :bytes_get_u16 58 != ?{
+                                                out st 58 :sf_emit_b;
+                                            }:{
+                                                0 :drop;
+                                            };
+                                            src fs fl out st :sf_emit_slice;
+                                            out st :sf_emit_space;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    }:{
+                        st :sf_fail;
+                    };
+                }:{
+                    st :sf_fail;
+                };
+            };
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:jai_lower_stmt<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    st :sf_is_ok ?{
+        toks st :sf_peek 1 = toks st 1 :u16_from_word :sf_peek_at 3 = :and ?{
+            [hti::st :sf_get_ti 1 :u16_from_word :u16_add];
+            [hk::src toks hti :jai_classify_head];
+            hk 1 = ?{
+                // (let name expr) -> [name::expr];
+                st :sf_bump;
+                st :sf_bump;
+                toks st :sf_peek 3 = ?{
+                    [nti::st :sf_get_ti];
+                    st :sf_bump;
+                    out st 91 :sf_emit_b;
+                    src toks out st nti :sf_emit_tok;
+                    out st 58 :sf_emit_b;
+                    out st 58 :sf_emit_b;
+                    src toks consts out st :jai_lower_expr;
+                    toks st 2 :sf_expect;
+                    out st 93 :sf_emit_b;
+                    out st 59 :sf_emit_b;
+                    out st :sf_emit_nl;
+                }:{
+                    st :sf_fail;
+                };
+            }:{
+                hk 2 = ?{
+                    // (set name expr) -> expr -> name;
+                    st :sf_bump;
+                    st :sf_bump;
+                    toks st :sf_peek 3 = ?{
+                        [nti::st :sf_get_ti];
+                        st :sf_bump;
+                        src toks consts out st :jai_lower_expr;
+                        toks st 2 :sf_expect;
+                        out st 45 :sf_emit_b;
+                        out st 62 :sf_emit_b;
+                        out st :sf_emit_space;
+                        src toks out st nti :sf_emit_tok;
+                        out st 59 :sf_emit_b;
+                        out st :sf_emit_nl;
+                    }:{
+                        st :sf_fail;
+                    };
+                }:{
+                    hk 3 = ?{
+                        // (print expr) -> expr !;
+                        st :sf_bump;
+                        st :sf_bump;
+                        src toks consts out st :jai_lower_expr;
+                        toks st 2 :sf_expect;
+                        out st 33 :sf_emit_b;
+                        out st 59 :sf_emit_b;
+                        out st :sf_emit_nl;
+                    }:{
+                        hk 4 = ?{
+                            // (return expr) -> expr;
+                            st :sf_bump;
+                            st :sf_bump;
+                            src toks consts out st :jai_lower_expr;
+                            toks st 2 :sf_expect;
+                            out st 59 :sf_emit_b;
+                            out st :sf_emit_nl;
+                        }:{
+                            hk 5 = ?{
+                                // (drop expr) -> expr :drop;
+                                st :sf_bump;
+                                st :sf_bump;
+                                src toks consts out st :jai_lower_expr;
+                                toks st 2 :sf_expect;
+                                out st 58 :sf_emit_b;
+                                out st 100 :sf_emit_b;
+                                out st 114 :sf_emit_b;
+                                out st 111 :sf_emit_b;
+                                out st 112 :sf_emit_b;
+                                out st 59 :sf_emit_b;
+                                out st :sf_emit_nl;
+                            }:{
+                                hk 6 = ?{
+                                    // (while cond max N body...)
+                                    st :sf_bump;
+                                    st :sf_bump;
+                                    [cbuf::2 :u16_from_word :sf_u16_256 :u16_mul :bytes_new_u16];
+                                    [cst::8 :u16_from_word :bytes_new_u16];
+                                    cst 0 :u16_from_word st :sf_get_ti :sf_set_u16;
+                                    cst 4 :u16_from_word 1 :bytes_set_u16;
+                                    cst 6 :u16_from_word st 6 :u16_from_word :sf_get_u16 :sf_set_u16;
+                                    src toks consts cbuf cst :jai_lower_expr;
+                                    st 0 :u16_from_word cst :sf_get_ti :sf_set_u16;
+                                    cst :sf_is_ok :not ?{ st :sf_fail; }:{ 0 :drop; };
+                                    // Skip 'max' atom
+                                    toks st :sf_peek 3 = ?{ st :sf_bump; }:{ st :sf_fail; };
+                                    [limit::src toks consts st :jai_eval_num];
+                                    out st limit :sf_emit_u16_dec;
+                                    out st 35 :sf_emit_b;
+                                    out st 123 :sf_emit_b;
+                                    out st :sf_emit_nl;
+                                    [clen::cst 2 :u16_from_word :sf_get_u16];
+                                    [ci::0 :u16_from_word];
+                                    255 #{
+                                        ci clen :u16_lt st :sf_is_ok :and ?{
+                                            out st cbuf ci :bytes_get_u16 :sf_emit_b;
+                                            ci 1 :u16_from_word :u16_add -> ci;
+                                        }:{
+                                            0 :drop;
+                                        };
+                                    };
+                                    cbuf :bytes_free;
+                                    cst :bytes_free;
+                                    out st 63 :sf_emit_b;
+                                    out st 123 :sf_emit_b;
+                                    out st :sf_emit_nl;
+                                    src toks consts out st :jai_lower_body;
+                                    toks st 2 :sf_expect;
+                                    out st 125 :sf_emit_b;
+                                    out st 58 :sf_emit_b;
+                                    out st 123 :sf_emit_b;
+                                    out st 125 :sf_emit_b;
+                                    out st 59 :sf_emit_b;
+                                    out st :sf_emit_nl;
+                                    out st 125 :sf_emit_b;
+                                    out st 59 :sf_emit_b;
+                                    out st :sf_emit_nl;
+                                }:{
+                                    hk 7 = ?{
+                                        // (repeat N body...)
+                                        st :sf_bump;
+                                        st :sf_bump;
+                                        [cnt::src toks consts st :jai_eval_num];
+                                        out st cnt :sf_emit_u16_dec;
+                                        out st 35 :sf_emit_b;
+                                        out st 123 :sf_emit_b;
+                                        out st :sf_emit_nl;
+                                        src toks consts out st :jai_lower_body;
+                                        toks st 2 :sf_expect;
+                                        out st 125 :sf_emit_b;
+                                        out st 59 :sf_emit_b;
+                                        out st :sf_emit_nl;
+                                    }:{
+                                        hk 8 = ?{
+                                            // (for var start end body...)
+                                            st :sf_bump;
+                                            st :sf_bump;
+                                            toks st :sf_peek 3 = ?{
+                                                [vti::st :sf_get_ti];
+                                                st :sf_bump;
+                                                [sv::src toks consts st :jai_eval_num];
+                                                [ev::src toks consts st :jai_eval_num];
+                                                [cnt::ev sv :u16_gt ?{ ev sv :u16_sub; }:{ 0 :u16_from_word; }];
+                                                out st 91 :sf_emit_b;
+                                                src toks out st vti :sf_emit_tok;
+                                                out st 58 :sf_emit_b;
+                                                out st 58 :sf_emit_b;
+                                                out st sv :sf_emit_u16_dec;
+                                                out st 93 :sf_emit_b;
+                                                out st 59 :sf_emit_b;
+                                                out st :sf_emit_nl;
+                                                out st cnt :sf_emit_u16_dec;
+                                                out st 35 :sf_emit_b;
+                                                out st 123 :sf_emit_b;
+                                                out st :sf_emit_nl;
+                                                src toks consts out st :jai_lower_body;
+                                                toks st 2 :sf_expect;
+                                                src toks out st vti :sf_emit_tok;
+                                                out st :sf_emit_space;
+                                                out st 49 :sf_emit_b;
+                                                out st :sf_emit_space;
+                                                out st 43 :sf_emit_b;
+                                                out st :sf_emit_space;
+                                                out st 45 :sf_emit_b;
+                                                out st 62 :sf_emit_b;
+                                                out st :sf_emit_space;
+                                                src toks out st vti :sf_emit_tok;
+                                                out st 59 :sf_emit_b;
+                                                out st :sf_emit_nl;
+                                                out st 125 :sf_emit_b;
+                                                out st 59 :sf_emit_b;
+                                                out st :sf_emit_nl;
+                                            }:{
+                                                st :sf_fail;
+                                            };
+                                        }:{
+                                            // Expression statement
+                                            src toks consts out st :jai_lower_expr;
+                                            out st 59 :sf_emit_b;
+                                            out st :sf_emit_nl;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        }:{
+            src toks consts out st :jai_lower_expr;
+            out st 59 :sf_emit_b;
+            out st :sf_emit_nl;
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:jai_lower_fn<src:bytes toks:bytes consts:bytes out:bytes st:bytes> {
+    // Assumes '(' and 'fn' already consumed
+    toks st :sf_peek 3 = ?{
+        [fn_ti::st :sf_get_ti];
+        st :sf_bump;
+        out st 58 :sf_emit_b;
+        src toks out st fn_ti :sf_emit_tok;
+        out st 60 :sf_emit_b;
+        toks st 1 :sf_expect;
+
+        [first::true];
+        [done::false];
+        16 #{
+            done ?{ 0 :drop; }:{
+                st :sf_is_ok toks st :sf_peek 2 != :and toks st :sf_peek 0 != :and ?{
+                    first ?{ false -> first; }:{ out st :sf_emit_space; };
+                    toks st 1 :sf_expect;
+                    toks st :sf_peek 3 = ?{
+                        [pti::st :sf_get_ti];
+                        st :sf_bump;
+                        src toks out st pti :sf_emit_tok;
+                        out st 58 :sf_emit_b;
+                        toks st :sf_peek 3 = ?{
+                            [tti::st :sf_get_ti];
+                            st :sf_bump;
+                            src toks out st tti :sf_emit_tok;
+                        }:{
+                            st :sf_fail;
+                        };
+                        toks st 2 :sf_expect;
+                    }:{
+                        st :sf_fail;
+                        true -> done;
+                    };
+                }:{
+                    true -> done;
+                };
+            };
+        };
+        toks st 2 :sf_expect;
+        out st 62 :sf_emit_b;
+
+        // Optional '-> ret_ty'
+        [has_ret::false];
+        toks st :sf_peek 3 = ?{
+            [ati::st :sf_get_ti];
+            toks ati :sf_tok_len 2 :u16_from_word :u16_eq
+            src toks ati :sf_tok_start 45 62 :sf_match2 :and ?{
+                true -> has_ret;
+                st :sf_bump;
+                out st :sf_emit_space;
+                out st 45 :sf_emit_b;
+                out st 62 :sf_emit_b;
+                out st :sf_emit_space;
+                toks st :sf_peek 3 = ?{
+                    [rti::st :sf_get_ti];
+                    st :sf_bump;
+                    src toks out st rti :sf_emit_tok;
+                }:{
+                    st :sf_fail;
+                };
+            }:{
+                0 :drop;
+            };
+        }:{
+            0 :drop;
+        };
+
+        has_ret :not ?{
+            // Default -> void
+            out st :sf_emit_space;
+            out st 45 :sf_emit_b;
+            out st 62 :sf_emit_b;
+            out st :sf_emit_space;
+            out st 118 :sf_emit_b;
+            out st 111 :sf_emit_b;
+            out st 105 :sf_emit_b;
+            out st 100 :sf_emit_b;
+        }:{
+            0 :drop;
+        };
+
+        // Optional (meta ...)
+        toks st :sf_peek 1 = toks st 1 :u16_from_word :sf_peek_at 3 = :and ?{
+            [mti::st :sf_get_ti 1 :u16_from_word :u16_add];
+            src toks mti :jai_classify_head 21 = ?{
+                toks st :jai_skip_sexpr;
+            }:{
+                0 :drop;
+            };
+        }:{
+            0 :drop;
+        };
+
+        out st :sf_emit_space;
+        out st 123 :sf_emit_b;
+        out st :sf_emit_nl;
+        src toks consts out st :jai_lower_body;
+        toks st 2 :sf_expect;
+        out st 125 :sf_emit_b;
+        out st 59 :sf_emit_b;
+        out st :sf_emit_nl;
+    }:{
+        st :sf_fail;
+    };
+};
+
+// Public Tier 2 entry point: lower .jai S-expression source bytes to .jud bytes.
+:jai_lower_to_jud<src:bytes> -> bytes {
+    [toks::src :jai_lex];
+    [lex_ok::toks 0 :u16_from_word :bytes_get_u16];
+    [tcount::toks 2 :u16_from_word :sf_get_u16];
+    [out_cap::32 :u16_from_word :sf_u16_256 :u16_mul];
+    [out::out_cap :bytes_new_u16];
+    [st::8 :u16_from_word :bytes_new_u16];
+    [consts:: :sf_const_new];
+
+    st 4 :u16_from_word lex_ok :bytes_set_u16;
+    st 6 :u16_from_word tcount :sf_set_u16;
+
+    // Expect '(' 'judecca-ai'
+    toks st 1 :sf_expect;
+    st :sf_is_ok toks st :sf_peek 3 = :and ?{
+        [hti::st :sf_get_ti];
+        [hs::toks hti :sf_tok_start];
+        [hl::toks hti :sf_tok_len];
+        // "judecca-ai" = len 10, check "judecc" + "a-ai"
+        hl 10 :u16_from_word :u16_eq
+        src hs 106 117 100 101 99 99 :sf_match6 :and
+        src hs 6 :u16_from_word :u16_add 97 45 97 105 :sf_match4 :and ?{
+            st :sf_bump;
+        }:{
+            st :sf_fail;
+        };
+    }:{
+        st :sf_fail;
+    };
+
+    // Optional version atom/number ('v1' or '1')
+    st :sf_is_ok ?{
+        [vk::toks st :sf_peek];
+        vk 3 = vk 4 = :or ?{ st :sf_bump; }:{ 0 :drop; };
+    }:{
+        0 :drop;
+    };
+
+    // Check optional leading (word u8|u64) directive
+    [emitted_word::false];
+    st :sf_is_ok toks st :sf_peek 1 = :and toks st 1 :u16_from_word :sf_peek_at 3 = :and ?{
+        [wti::st :sf_get_ti 1 :u16_from_word :u16_add];
+        src toks wti :jai_classify_head 20 = ?{
+            st :sf_bump;
+            st :sf_bump;
+            toks st :sf_peek 3 = ?{
+                [wval::st :sf_get_ti];
+                st :sf_bump;
+                out st 37 :sf_emit_b;
+                src toks out st wval :sf_emit_tok;
+                out st 59 :sf_emit_b;
+                out st :sf_emit_nl;
+                true -> emitted_word;
+            }:{
+                st :sf_fail;
+            };
+            toks st 2 :sf_expect;
+        }:{
+            0 :drop;
+        };
+    }:{
+        0 :drop;
+    };
+
+    emitted_word :not st :sf_is_ok :and ?{
+        // Default "%u8;\n"
+        out st 37 :sf_emit_b;
+        out st 117 :sf_emit_b;
+        out st 56 :sf_emit_b;
+        out st 59 :sf_emit_b;
+        out st :sf_emit_nl;
+    }:{
+        0 :drop;
+    };
+
+    // Top-level items inside (judecca-ai ...)
+    [done::false];
+    64 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok toks st :sf_peek 2 != :and toks st :sf_peek 0 != :and ?{
+                toks st :sf_peek 1 = toks st 1 :u16_from_word :sf_peek_at 3 = :and ?{
+                    [iti::st :sf_get_ti 1 :u16_from_word :u16_add];
+                    [ik::src toks iti :jai_classify_head];
+                    ik 17 = ?{
+                        st :sf_bump;
+                        st :sf_bump;
+                        src toks consts out st :jai_lower_fn;
+                    }:{
+                        ik 18 = ?{
+                            // (main stmt...)
+                            st :sf_bump;
+                            st :sf_bump;
+                            src toks consts out st :jai_lower_body;
+                            toks st 2 :sf_expect;
+                        }:{
+                            ik 19 = ?{
+                                // (const name val)
+                                st :sf_bump;
+                                st :sf_bump;
+                                toks st :sf_peek 3 = ?{
+                                    [cti::st :sf_get_ti];
+                                    st :sf_bump;
+                                    [cval::src toks consts st :jai_eval_num];
+                                    toks st 2 :sf_expect;
+                                    st :sf_is_ok ?{
+                                        consts toks cti :sf_tok_start toks cti :sf_tok_len cval :sf_const_add;
+                                    }:{
+                                        0 :drop;
+                                    };
+                                }:{
+                                    st :sf_fail;
+                                };
+                            }:{
+                                ik 20 = ?{
+                                    toks st :jai_skip_sexpr;
+                                }:{
+                                    src toks consts out st :jai_lower_stmt;
+                                };
+                            };
+                        };
+                    };
+                }:{
+                    src toks consts out st :jai_lower_stmt;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+
+    toks st 2 :sf_expect;
+
+    [final_len::st :sf_is_ok ?{ st 2 :u16_from_word :sf_get_u16; }:{ 0 :u16_from_word; }];
+    [res::out final_len :sf_copy_prefix];
+    toks :bytes_free;
+    out :bytes_free;
+    st :bytes_free;
+    consts :bytes_free;
+    res;
+};
+
+// =========================================================================
+// Section 5: Tier 4 (.j9) 2D Boustrophedon Rune Maze Encoder & Decoder
+// =========================================================================
+
+:j9_mask<pos:u16> -> word {
+    [p64::pos :sf_u16_256 :u16_div :u16_to_word :u64_from_word
+          8 :u64_from_word :u64_shl
+          pos :sf_u16_256 :u16_rem :u16_to_word :u64_from_word :u64_or];
+    [c1::158 55 121 185 127 74 124 21 :sf_u64_const];
+    [c2::106 9 230 103 243 188 201 8 :sf_u64_const];
+    [c3::191 88 71 109 28 228 229 185 :sf_u64_const];
+    [c4::148 208 73 187 19 49 17 235 :sf_u64_const];
+    [x::p64 c1 :u64_mul c2 :u64_xor];
+    x x 30 :u64_from_word :u64_shr :u64_xor -> x;
+    x c3 :u64_mul -> x;
+    x x 27 :u64_from_word :u64_shr :u64_xor -> x;
+    x c4 :u64_mul -> x;
+    x x 31 :u64_from_word :u64_shr :u64_xor -> x;
+    x 255 :u64_from_word :u64_and :u64_to_word;
+};
+
+:sf_emit_u3<out:bytes st:bytes b0:word b1:word b2:word> {
+    out st b0 :sf_emit_b;
+    out st b1 :sf_emit_b;
+    out st b2 :sf_emit_b;
+};
+
+:j9_emit_rune<out:bytes st:bytes nib:word> {
+    [n::nib 16 %];
+    n 0 = ?{ out st 226 151 136 :sf_emit_u3; }:{
+    n 1 = ?{ out st 226 151 135 :sf_emit_u3; }:{
+    n 2 = ?{ out st 226 157 150 :sf_emit_u3; }:{
+    n 3 = ?{ out st 226 159 144 :sf_emit_u3; }:{
+    n 4 = ?{ out st 226 138 149 :sf_emit_u3; }:{
+    n 5 = ?{ out st 226 138 150 :sf_emit_u3; }:{
+    n 6 = ?{ out st 226 138 151 :sf_emit_u3; }:{
+    n 7 = ?{ out st 226 138 152 :sf_emit_u3; }:{
+    n 8 = ?{ out st 226 138 187 :sf_emit_u3; }:{
+    n 9 = ?{ out st 226 138 188 :sf_emit_u3; }:{
+    n 10 = ?{ out st 226 138 189 :sf_emit_u3; }:{
+    n 11 = ?{ out st 226 159 160 :sf_emit_u3; }:{
+    n 12 = ?{ out st 226 159 163 :sf_emit_u3; }:{
+    n 13 = ?{ out st 226 159 164 :sf_emit_u3; }:{
+    n 14 = ?{ out st 226 159 170 :sf_emit_u3; }:{
+        out st 226 159 171 :sf_emit_u3;
+    }; }; }; }; }; }; }; }; }; }; }; }; }; }; };
+};
+
+// Map 3-byte UTF-8 sequence starting with 226 (0xE2) to cell code:
+//  0..15 = rune nibble, 16 = diamond terminator, 17 = right, 18 = left,
+//  19 = down, 20 = up, 21 = other
+:j9_classify_e2<b1:word b2:word> -> word {
+    b1 151 = ?{
+        b2 136 = ?{ 0; }:{
+        b2 135 = ?{ 1; }:{
+        b2 134 = ?{ 16; }:{ 21; }; }; };
+    }:{
+        b1 157 = ?{
+            b2 150 = ?{ 2; }:{ 21; };
+        }:{
+            b1 159 = ?{
+                b2 144 = ?{ 3; }:{
+                b2 160 = ?{ 11; }:{
+                b2 163 = ?{ 12; }:{
+                b2 164 = ?{ 13; }:{
+                b2 170 = ?{ 14; }:{
+                b2 171 = ?{ 15; }:{ 21; }; }; }; }; }; };
+            }:{
+                b1 138 = ?{
+                    b2 149 = ?{ 4; }:{
+                    b2 150 = ?{ 5; }:{
+                    b2 151 = ?{ 6; }:{
+                    b2 152 = ?{ 7; }:{
+                    b2 187 = ?{ 8; }:{
+                    b2 188 = ?{ 9; }:{
+                    b2 189 = ?{ 10; }:{ 21; }; }; }; }; }; }; };
+                }:{
+                    b1 134 = ?{
+                        b2 146 = ?{ 17; }:{
+                        b2 144 = ?{ 18; }:{
+                        b2 147 = ?{ 19; }:{
+                        b2 145 = ?{ 20; }:{ 21; }; }; }; };
+                    }:{
+                        21;
+                    };
+                };
+            };
+        };
+    };
+};
+
+:j9_emit_cell<out:bytes st:bytes code:word> {
+    code 16 < ?{
+        out st code :j9_emit_rune;
+    }:{
+        code 16 = ?{ out st 226 151 134 :sf_emit_u3; }:{
+        code 17 = ?{ out st 226 134 146 :sf_emit_u3; }:{
+        code 18 = ?{ out st 226 134 144 :sf_emit_u3; }:{
+        code 19 = ?{ out st 226 134 147 :sf_emit_u3; }:{
+        code 22 = ?{ out st 226 148 130 :sf_emit_u3; }:{
+            out st 226 148 130 :sf_emit_u3;
+        }; }; }; }; };
+    };
+};
+
+:j9_emit_header<out:bytes st:bytes> {
+    // "//" + diamond-rune + "JUDECCA-9" + diamond-rune + " [2D-BOUSTROPHEDON-RUNE-MAZE]\n"
+    out st 47 :sf_emit_b;
+    out st 47 :sf_emit_b;
+    out st 226 151 136 :sf_emit_u3;
+    out st 74 :sf_emit_b;
+    out st 85 :sf_emit_b;
+    out st 68 :sf_emit_b;
+    out st 69 :sf_emit_b;
+    out st 67 :sf_emit_b;
+    out st 67 :sf_emit_b;
+    out st 65 :sf_emit_b;
+    out st 45 :sf_emit_b;
+    out st 57 :sf_emit_b;
+    out st 226 151 136 :sf_emit_u3;
+    out st 32 :sf_emit_b;
+    out st 91 :sf_emit_b;
+    out st 50 :sf_emit_b;
+    out st 68 :sf_emit_b;
+    out st 45 :sf_emit_b;
+    out st 66 :sf_emit_b;
+    out st 79 :sf_emit_b;
+    out st 85 :sf_emit_b;
+    out st 83 :sf_emit_b;
+    out st 84 :sf_emit_b;
+    out st 82 :sf_emit_b;
+    out st 79 :sf_emit_b;
+    out st 80 :sf_emit_b;
+    out st 72 :sf_emit_b;
+    out st 69 :sf_emit_b;
+    out st 68 :sf_emit_b;
+    out st 79 :sf_emit_b;
+    out st 78 :sf_emit_b;
+    out st 45 :sf_emit_b;
+    out st 82 :sf_emit_b;
+    out st 85 :sf_emit_b;
+    out st 78 :sf_emit_b;
+    out st 69 :sf_emit_b;
+    out st 45 :sf_emit_b;
+    out st 77 :sf_emit_b;
+    out st 65 :sf_emit_b;
+    out st 90 :sf_emit_b;
+    out st 69 :sf_emit_b;
+    out st 93 :sf_emit_b;
+    out st :sf_emit_nl;
+};
+
+// Public Tier 4 encoder: .jud bytes -> .j9 2D Boustrophedon Rune Maze bytes.
+:j9_encode_from_jud<src:bytes> -> bytes {
+    [slen::src :bytes_len_u16];
+    [u1::1 :u16_from_word];
+    [u2::2 :u16_from_word];
+    [cols::36 :u16_from_word];
+    [rcnt::slen u2 :u16_mul];
+    [nibbles::rcnt :bytes_new_u16];
+
+    // Mask each byte with j9_mask(idx) and split into 2 nibbles
+    [idx::0 :u16_from_word];
+    32 #{
+        idx slen :u16_lt ?{
+            255 #{
+                idx slen :u16_lt ?{
+                    [m::src idx :bytes_get_u16 idx :j9_mask ^];
+                    [ni::idx u2 :u16_mul];
+                    nibbles ni m 16 / :bytes_set_u16;
+                    nibbles ni u1 :u16_add m 16 % :bytes_set_u16;
+                    idx u1 :u16_add -> idx;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    // Estimate output capacity: slen * 8 + 1024
+    [out_cap::slen 8 :u16_from_word :u16_mul 4 :u16_from_word :sf_u16_256 :u16_mul :u16_add];
+    [out::out_cap :bytes_new_u16];
+    [st::8 :u16_from_word :bytes_new_u16];
+    st 4 :u16_from_word 1 :bytes_set_u16;
+
+    out st :j9_emit_header;
+    // Top border: ┌ + 38x ─ + ┐\n
+    out st 226 148 140 :sf_emit_u3;
+    38 #{ out st 226 148 128 :sf_emit_u3; };
+    out st 226 148 144 :sf_emit_u3;
+    out st :sf_emit_nl;
+
+    [row_buf::38 :u16_from_word :bytes_new_u16];
+    [cursor::0 :u16_from_word];
+    [row_idx::0 :u16_from_word];
+    [c777::3 :u16_from_word :sf_u16_256 :u16_mul 9 :u16_from_word :u16_add];
+    [c999::3 :u16_from_word :sf_u16_256 :u16_mul 231 :u16_from_word :u16_add];
+
+    255 #{
+        cursor rcnt :u16_lt st :sf_is_ok :and ?{
+            [remain::rcnt cursor :u16_sub];
+            [take::remain cols :u16_lt ?{ remain; }:{ cols; }];
+            [is_last::cursor take :u16_add rcnt :u16_ge];
+            [ltr::row_idx u2 :u16_rem :u16_to_word 0 =];
+
+            ltr ?{
+                row_buf 0 :u16_from_word 17 :bytes_set_u16;
+                [c::0 :u16_from_word];
+                36 #{
+                    c take :u16_lt ?{
+                        row_buf u1 c :u16_add nibbles cursor c :u16_add :bytes_get_u16 :bytes_set_u16;
+                        c u1 :u16_add -> c;
+                    }:{
+                        0 :drop;
+                    };
+                };
+                is_last ?{
+                    take cols :u16_lt ?{
+                        row_buf u1 take :u16_add 16 :bytes_set_u16;
+                        [dc::take u1 :u16_add];
+                        36 #{
+                            dc cols :u16_lt ?{
+                                [decoy::cursor dc :u16_add c777 :u16_add :j9_mask 16 %];
+                                row_buf u1 dc :u16_add decoy :bytes_set_u16;
+                                dc u1 :u16_add -> dc;
+                            }:{
+                                0 :drop;
+                            };
+                        };
+                        row_buf 37 :u16_from_word 22 :bytes_set_u16;
+                    }:{
+                        row_buf 37 :u16_from_word 16 :bytes_set_u16;
+                    };
+                }:{
+                    row_buf 37 :u16_from_word 19 :bytes_set_u16;
+                };
+            }:{
+                row_buf 37 :u16_from_word 18 :bytes_set_u16;
+                [c::0 :u16_from_word];
+                36 #{
+                    c take :u16_lt ?{
+                        row_buf cols c :u16_sub nibbles cursor c :u16_add :bytes_get_u16 :bytes_set_u16;
+                        c u1 :u16_add -> c;
+                    }:{
+                        0 :drop;
+                    };
+                };
+                is_last ?{
+                    take cols :u16_lt ?{
+                        row_buf cols take :u16_sub 16 :bytes_set_u16;
+                        [dc::take u1 :u16_add];
+                        36 #{
+                            dc cols :u16_lt ?{
+                                [decoy::cursor dc :u16_add c999 :u16_add :j9_mask 16 %];
+                                row_buf cols dc :u16_sub decoy :bytes_set_u16;
+                                dc u1 :u16_add -> dc;
+                            }:{
+                                0 :drop;
+                            };
+                        };
+                        row_buf 0 :u16_from_word 22 :bytes_set_u16;
+                    }:{
+                        row_buf 0 :u16_from_word 16 :bytes_set_u16;
+                    };
+                }:{
+                    row_buf 0 :u16_from_word 19 :bytes_set_u16;
+                };
+            };
+
+            // Emit │ + 38 cells + │\n
+            out st 226 148 130 :sf_emit_u3;
+            [ec::0 :u16_from_word];
+            38 #{
+                out st row_buf ec :bytes_get_u16 :j9_emit_cell;
+                ec u1 :u16_add -> ec;
+            };
+            out st 226 148 130 :sf_emit_u3;
+            out st :sf_emit_nl;
+
+            cursor take :u16_add -> cursor;
+            row_idx u1 :u16_add -> row_idx;
+        }:{
+            0 :drop;
+        };
+    };
+
+    // Bottom border: └ + 38x ─ + ┘\n
+    out st 226 148 148 :sf_emit_u3;
+    38 #{ out st 226 148 128 :sf_emit_u3; };
+    out st 226 148 152 :sf_emit_u3;
+    out st :sf_emit_nl;
+
+    [final_len::st :sf_is_ok ?{ st 2 :u16_from_word :sf_get_u16; }:{ 0 :u16_from_word; }];
+    [res::out final_len :sf_copy_prefix];
+    nibbles :bytes_free;
+    row_buf :bytes_free;
+    out :bytes_free;
+    st :bytes_free;
+    res;
+};
+
+// Public Tier 4 decoder: .j9 2D Boustrophedon Rune Maze bytes -> .jud bytes.
+:j9_decode_to_jud<src:bytes> -> bytes {
+    [slen::src :bytes_len_u16];
+    [u1::1 :u16_from_word];
+    [u2::2 :u16_from_word];
+    [u3::3 :u16_from_word];
+
+    // Parse all lines starting with │ (226 148 130) into a flat 2D grid (max 12288 cells)
+    [grid_cap::48 :u16_from_word :sf_u16_256 :u16_mul];
+    [grid::grid_cap :bytes_new_u16];
+    [g_len::0 :u16_from_word];
+    [g_w::0 :u16_from_word];
+    [g_h::0 :u16_from_word];
+
+    [pos::0 :u16_from_word];
+    255 #{
+        pos slen :u16_lt ?{
+            // Find end of current line
+            [lstart::pos];
+            [lend::pos];
+            [ldone::false];
+            255 #{
+                ldone ?{ 0 :drop; }:{
+                    lend slen :u16_lt ?{
+                        src lend :bytes_get_u16 10 = ?{
+                            true -> ldone;
+                        }:{
+                            lend u1 :u16_add -> lend;
+                        };
+                    }:{
+                        true -> ldone;
+                    };
+                };
+            };
+            // Advance pos past '\n'
+            lend slen :u16_lt ?{ lend u1 :u16_add -> pos; }:{ lend -> pos; };
+            // Strip trailing '\r'
+            [eff_end::lend];
+            eff_end lstart :u16_gt ?{
+                src eff_end u1 :u16_sub :bytes_get_u16 13 = ?{
+                    eff_end u1 :u16_sub -> eff_end;
+                }:{
+                    0 :drop;
+                };
+            }:{
+                0 :drop;
+            };
+
+            // Check if line starts and ends with │ (226 148 130)
+            [llen::eff_end lstart :u16_sub];
+            llen 9 :u16_from_word :u16_ge ?{
+                src lstart 226 148 130 :sf_match3
+                src eff_end u3 :u16_sub 226 148 130 :sf_match3 :and ?{
+                    // Decode inner UTF-8 characters between the two │ borders
+                    [ip::lstart u3 :u16_add];
+                    [iend::eff_end u3 :u16_sub];
+                    [row_w::0 :u16_from_word];
+                    128 #{
+                        ip iend :u16_lt g_len grid_cap :u16_lt :and ?{
+                            [b0::src ip :bytes_get_u16];
+                            [code::21];
+                            [step::u1];
+                            b0 226 = ip u2 :u16_add iend :u16_lt :and ?{
+                                [b1::src ip u1 :u16_add :bytes_get_u16];
+                                [b2::src ip u2 :u16_add :bytes_get_u16];
+                                b1 b2 :j9_classify_e2 -> code;
+                                u3 -> step;
+                            }:{
+                                b0 128 < ?{
+                                    b0 62 = ?{ 17 -> code; }:{
+                                    b0 60 = ?{ 18 -> code; }:{
+                                    b0 118 = ?{ 19 -> code; }:{
+                                    b0 94 = ?{ 20 -> code; }:{ 21 -> code; }; }; }; };
+                                    u1 -> step;
+                                }:{
+                                    b0 224 < ?{ u2 -> step; }:{
+                                    b0 240 < ?{ u3 -> step; }:{ 4 :u16_from_word -> step; }; };
+                                };
+                            };
+                            grid g_len code :bytes_set_u16;
+                            g_len u1 :u16_add -> g_len;
+                            row_w u1 :u16_add -> row_w;
+                            ip step :u16_add -> ip;
+                        }:{
+                            0 :drop;
+                        };
+                    };
+                    g_h 0 :u16_from_word :u16_eq ?{ row_w -> g_w; }:{ 0 :drop; };
+                    g_h u1 :u16_add -> g_h;
+                }:{
+                    0 :drop;
+                };
+            }:{
+                0 :drop;
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    // Walk 2D grid starting at (r=0, c=0), dir=(0, +1) until code==16 (diamond)
+    // Directions encoded as: 0=right(+c), 1=left(-c), 2=down(+r), 3=up(-r)
+    [out_cap::32 :u16_from_word :sf_u16_256 :u16_mul];
+    [out::out_cap :bytes_new_u16];
+    [olen::0 :u16_from_word];
+    [ok::g_h 0 :u16_from_word :u16_gt g_w 0 :u16_from_word :u16_gt :and];
+    [r::0 :u16_from_word];
+    [c::0 :u16_from_word];
+    [dir::0];
+    [have_hi::false];
+    [hi_nib::0];
+    [done::ok :not];
+
+    64 #{
+        done ?{ 0 :drop; }:{
+            255 #{
+                done ?{ 0 :drop; }:{
+                    r g_h :u16_lt c g_w :u16_lt :and ?{
+                        [cell::grid r g_w :u16_mul c :u16_add :bytes_get_u16];
+                        cell 16 = ?{
+                            true -> done;
+                        }:{
+                            cell 17 = ?{ 0 -> dir; }:{
+                            cell 18 = ?{ 1 -> dir; }:{
+                            cell 19 = ?{ 2 -> dir; }:{
+                            cell 20 = ?{ 3 -> dir; }:{
+                                cell 16 < ?{
+                                    have_hi ?{
+                                        olen out_cap :u16_lt ?{
+                                            [masked::hi_nib 16 * cell +];
+                                            [plain::masked olen :j9_mask ^];
+                                            out olen plain :bytes_set_u16;
+                                            olen u1 :u16_add -> olen;
+                                            false -> have_hi;
+                                        }:{
+                                            false -> ok;
+                                            true -> done;
+                                        };
+                                    }:{
+                                        cell -> hi_nib;
+                                        true -> have_hi;
+                                    };
+                                }:{
+                                    0 :drop;
+                                };
+                            }; }; }; };
+
+                            done :not ?{
+                                dir 0 = ?{ c u1 :u16_add -> c; }:{
+                                dir 1 = ?{
+                                    c 0 :u16_from_word :u16_gt ?{ c u1 :u16_sub -> c; }:{ false -> ok; true -> done; };
+                                }:{
+                                dir 2 = ?{ r u1 :u16_add -> r; }:{
+                                    r 0 :u16_from_word :u16_gt ?{ r u1 :u16_sub -> r; }:{ false -> ok; true -> done; };
+                                }; }; };
+                            }:{
+                                0 :drop;
+                            };
+                        };
+                    }:{
+                        false -> ok;
+                        true -> done;
+                    };
+                };
+            };
+        };
+    };
+
+    have_hi ?{ false -> ok; }:{ 0 :drop; };
+    [final_len::ok ?{ olen; }:{ 0 :u16_from_word; }];
+    [res::out final_len :sf_copy_prefix];
+    grid :bytes_free;
+    out :bytes_free;
+    res;
+};
+
+// =========================================================================
+// Section 6: Tier 5 (Ghost) Zero-Width Steganography Encoder & Decoder
+//   0 -> U+200B (226 128 139)
+//   1 -> U+200C (226 128 140)
+//   2 -> U+200D (226 128 141)
+//   3 -> U+FEFF (239 187 191)
+// =========================================================================
+
+:ghost_emit_zw<out:bytes st:bytes crumb:word> {
+    crumb 0 = ?{ out st 226 128 139 :sf_emit_u3; }:{
+    crumb 1 = ?{ out st 226 128 140 :sf_emit_u3; }:{
+    crumb 2 = ?{ out st 226 128 141 :sf_emit_u3; }:{
+        out st 239 187 191 :sf_emit_u3;
+    }; }; };
+};
+
+:ghost_match_zw<src:bytes pos:u16 slen:u16> -> word {
+    [res::255];
+    pos 2 :u16_from_word :u16_add slen :u16_lt ?{
+        [b0::src pos :bytes_get_u16];
+        [b1::src pos 1 :u16_from_word :u16_add :bytes_get_u16];
+        [b2::src pos 2 :u16_from_word :u16_add :bytes_get_u16];
+        b0 226 = b1 128 = :and ?{
+            b2 139 = ?{ 0 -> res; }:{
+            b2 140 = ?{ 1 -> res; }:{
+            b2 141 = ?{ 2 -> res; }:{ 0 :drop; }; }; };
+        }:{
+            b0 239 = b1 187 = :and b2 191 = :and ?{
+                3 -> res;
+            }:{
+                0 :drop;
+            };
+        };
+    }:{
+        0 :drop;
+    };
+    res;
+};
+
+:ghost_emit_cover_line<out:bytes st:bytes idx:word> {
+    // Emit benign English comment cover lines
+    out st 47 :sf_emit_b;
+    out st 47 :sf_emit_b;
+    out st 32 :sf_emit_b;
+    idx 0 = ?{
+        // "Config: generated"
+        out st 67 :sf_emit_b; out st 111 :sf_emit_b; out st 110 :sf_emit_b;
+        out st 102 :sf_emit_b; out st 105 :sf_emit_b; out st 103 :sf_emit_b;
+        out st 58 :sf_emit_b; out st 32 :sf_emit_b; out st 111 :sf_emit_b;
+        out st 107 :sf_emit_b;
+    }:{
+    idx 1 = ?{
+        // "Runtime: ready"
+        out st 82 :sf_emit_b; out st 117 :sf_emit_b; out st 110 :sf_emit_b;
+        out st 116 :sf_emit_b; out st 105 :sf_emit_b; out st 109 :sf_emit_b;
+        out st 101 :sf_emit_b; out st 58 :sf_emit_b; out st 32 :sf_emit_b;
+        out st 111 :sf_emit_b; out st 107 :sf_emit_b;
+    }:{
+    idx 2 = ?{
+        // "Version: 1.0"
+        out st 86 :sf_emit_b; out st 101 :sf_emit_b; out st 114 :sf_emit_b;
+        out st 58 :sf_emit_b; out st 32 :sf_emit_b; out st 49 :sf_emit_b;
+        out st 46 :sf_emit_b; out st 48 :sf_emit_b;
+    }:{
+        // "Status: clean"
+        out st 83 :sf_emit_b; out st 116 :sf_emit_b; out st 97 :sf_emit_b;
+        out st 116 :sf_emit_b; out st 117 :sf_emit_b; out st 115 :sf_emit_b;
+        out st 58 :sf_emit_b; out st 32 :sf_emit_b; out st 111 :sf_emit_b;
+        out st 107 :sf_emit_b;
+    }; }; };
+};
+
+// Low-level Ghost encoder: any byte buffer -> Zero-Width stealth buffer.
+:ghost_encode_bytes<src:bytes> -> bytes {
+    [slen::src :bytes_len_u16];
+    [u1::1 :u16_from_word];
+    [out_cap::slen 12 :u16_from_word :u16_mul 255 :u16_from_word :u16_add];
+    [out::out_cap :bytes_new_u16];
+    [st::8 :u16_from_word :bytes_new_u16];
+    st 4 :u16_from_word 1 :bytes_set_u16;
+
+    [chunk::slen 4 :u16_from_word :u16_div];
+    [i::0 :u16_from_word];
+    [line::0];
+    4 #{
+        out st line :ghost_emit_cover_line;
+        [end::line 3 = ?{ slen; }:{
+            [cand::line 1 + :u16_from_word chunk :u16_mul];
+            cand slen :u16_lt ?{ cand; }:{ slen; };
+        }];
+        32 #{
+            i end :u16_lt st :sf_is_ok :and ?{
+                255 #{
+                    i end :u16_lt st :sf_is_ok :and ?{
+                        [b::src i :bytes_get_u16];
+                        out st b 64 / :ghost_emit_zw;
+                        out st b 16 / 4 % :ghost_emit_zw;
+                        out st b 4 / 4 % :ghost_emit_zw;
+                        out st b 4 % :ghost_emit_zw;
+                        i u1 :u16_add -> i;
+                    }:{
+                        0 :drop;
+                    };
+                };
+            }:{
+                0 :drop;
+            };
+        };
+        out st :sf_emit_nl;
+        line 1 + -> line;
+    };
+
+    [final_len::st :sf_is_ok ?{ st 2 :u16_from_word :sf_get_u16; }:{ 0 :u16_from_word; }];
+    [res::out final_len :sf_copy_prefix];
+    out :bytes_free;
+    st :bytes_free;
+    res;
+};
+
+// Low-level Ghost decoder: Zero-Width stealth buffer -> original byte buffer.
+:ghost_decode_bytes<src:bytes> -> bytes {
+    [slen::src :bytes_len_u16];
+    [u1::1 :u16_from_word];
+    [u3::3 :u16_from_word];
+    [out_cap::slen 12 :u16_from_word :u16_div 4 :u16_from_word :u16_add];
+    [out::out_cap :bytes_new_u16];
+    [olen::0 :u16_from_word];
+    [pos::0 :u16_from_word];
+    [phase::0];
+    [acc::0];
+    [ok::true];
+
+    255 #{
+        pos slen :u16_lt ok :and ?{
+            255 #{
+                pos slen :u16_lt ok :and ?{
+                    [cr::src pos slen :ghost_match_zw];
+                    cr 4 < ?{
+                        acc 4 * cr + -> acc;
+                        phase 1 + -> phase;
+                        phase 4 = ?{
+                            olen out_cap :u16_lt ?{
+                                out olen acc :bytes_set_u16;
+                                olen u1 :u16_add -> olen;
+                            }:{
+                                false -> ok;
+                            };
+                            0 -> phase;
+                            0 -> acc;
+                        }:{
+                            0 :drop;
+                        };
+                        pos u3 :u16_add -> pos;
+                    }:{
+                        pos u1 :u16_add -> pos;
+                    };
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    phase 0 != olen 0 :u16_from_word :u16_eq :or ?{ false -> ok; }:{ 0 :drop; };
+    [final_len::ok ?{ olen; }:{ 0 :u16_from_word; }];
+    [res::out final_len :sf_copy_prefix];
+    out :bytes_free;
+    res;
+};
+
+:sf_is_j9_header<src:bytes pos:u16 slen:u16> -> bool {
+    // Check "//◈JUDECCA-9◈" (2 + 3 + 9 + 3 = 17 bytes)
+    pos 17 :u16_from_word :u16_add slen :u16_le ?{
+        src pos 47 47 :sf_match2
+        src pos 2 :u16_from_word :u16_add 226 151 136 :sf_match3 :and
+        src pos 5 :u16_from_word :u16_add 74 85 68 69 67 67 :sf_match6 :and
+        src pos 11 :u16_from_word :u16_add 65 45 57 :sf_match3 :and
+        src pos 14 :u16_from_word :u16_add 226 151 136 :sf_match3 :and;
+    }:{
+        false;
+    };
+};
+
+// Public Tier 5 encoder: .jud -> .j9 maze -> Zero-Width Ghost stealth.
+:ghost_encode_from_jud<src:bytes> -> bytes {
+    [maze::src :j9_encode_from_jud];
+    [stealth::maze :ghost_encode_bytes];
+    maze :bytes_free;
+    stealth;
+};
+
+// Public Tier 5 decoder: Zero-Width Ghost stealth -> .jud bytes.
+:ghost_decode_to_jud<src:bytes> -> bytes {
+    [decoded::src :ghost_decode_bytes];
+    [dlen::decoded :bytes_len_u16];
+    dlen 0 :u16_from_word :u16_gt ?{
+        decoded 0 :u16_from_word dlen :sf_is_j9_header ?{
+            [jud::decoded :j9_decode_to_jud];
+            decoded :bytes_free;
+            jud;
+        }:{
+            decoded;
+        };
+    }:{
+        decoded;
+    };
+};
+
+// =========================================================================
+// Section 7: Auto-Detection & Unified Normalization Entry Points
+// Surface kind codes:
+//   0 = .jud  (Tier 3 canonical)
+//   1 = .jds  (Tier 1 Heaven)
+//   2 = .jai  (Tier 2 AI S-expr)
+//   3 = .j9   (Tier 4 Rune Maze)
+//   4 = Ghost (Tier 5 Zero-Width Stealth)
+// =========================================================================
+
+:sf_line_starts_jds<src:bytes pos:u16 slen:u16> -> bool {
+    [rem::slen pos :u16_sub];
+    [hit::false];
+    rem 3 :u16_from_word :u16_ge ?{
+        // "fn " | "if "
+        src pos 102 110 32 :sf_match3
+        src pos 105 102 32 :sf_match3 :or ?{ true -> hit; }:{ 0 :drop; };
+    }:{ 0 :drop; };
+    hit :not rem 4 :u16_from_word :u16_ge :and ?{
+        // "let " | "for "
+        src pos 108 101 116 32 :sf_match4
+        src pos 102 111 114 32 :sf_match4 :or ?{ true -> hit; }:{ 0 :drop; };
+    }:{ 0 :drop; };
+    hit :not rem 5 :u16_from_word :u16_ge :and ?{
+        // "word " | "enum "
+        src pos 119 111 114 100 32 :sf_match5
+        src pos 101 110 117 109 32 :sf_match5 :or ?{ true -> hit; }:{ 0 :drop; };
+    }:{ 0 :drop; };
+    hit :not rem 6 :u16_from_word :u16_ge :and ?{
+        // "const " | "while " | "print(" | "match " | "repeat"
+        src pos 99 111 110 115 116 32 :sf_match6
+        src pos 119 104 105 108 101 32 :sf_match6 :or
+        src pos 112 114 105 110 116 40 :sf_match6 :or
+        src pos 109 97 116 99 104 32 :sf_match6 :or
+        src pos 114 101 112 101 97 116 :sf_match6 :or ?{ true -> hit; }:{ 0 :drop; };
+    }:{ 0 :drop; };
+    hit :not rem 7 :u16_from_word :u16_ge :and ?{
+        // "return " | "struct " | "assert("
+        src pos 114 101 116 117 114 110 :sf_match6 src pos 6 :u16_from_word :u16_add :bytes_get_u16 32 = :and
+        src pos 115 116 114 117 99 116 :sf_match6 src pos 6 :u16_from_word :u16_add :bytes_get_u16 32 = :and :or
+        src pos 97 115 115 101 114 116 :sf_match6 src pos 6 :u16_from_word :u16_add :bytes_get_u16 40 = :and :or ?{
+            true -> hit;
+        }:{ 0 :drop; };
+    }:{ 0 :drop; };
+    hit;
+};
+
+:surface_detect_kind<src:bytes> -> word {
+    [slen::src :bytes_len_u16];
+    [u1::1 :u16_from_word];
+    [u3::3 :u16_from_word];
+
+    // 1. Check for >= 16 Zero-Width characters -> 4 (Ghost)
+    [zw_cnt::0];
+    [zp::0 :u16_from_word];
+    32 #{
+        zp slen :u16_lt zw_cnt 16 < :and ?{
+            255 #{
+                zp slen :u16_lt zw_cnt 16 < :and ?{
+                    src zp slen :ghost_match_zw 4 < ?{
+                        zw_cnt 1 + -> zw_cnt;
+                        zp u3 :u16_add -> zp;
+                    }:{
+                        zp u1 :u16_add -> zp;
+                    };
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    zw_cnt 16 >= ?{
+        4;
+    }:{
+        // Skip leading whitespace
+        [p::0 :u16_from_word];
+        [ws_done::false];
+        128 #{
+            ws_done ?{ 0 :drop; }:{
+                p slen :u16_lt ?{
+                    src p :bytes_get_u16 :sf_is_space ?{
+                        p u1 :u16_add -> p;
+                    }:{
+                        true -> ws_done;
+                    };
+                }:{
+                    true -> ws_done;
+                };
+            };
+        };
+
+        // 2. Check J9 Maze header "//◈JUDECCA-9◈" -> 3
+        src p slen :sf_is_j9_header ?{
+            3;
+        }:{
+            // 3. Check JAI header "(judecca-ai" (11 bytes) -> 2
+            p 11 :u16_from_word :u16_add slen :u16_le
+            src p 40 106 117 100 101 99 :sf_match6 :and
+            src p 6 :u16_from_word :u16_add 99 97 45 97 105 :sf_match5 :and ?{
+                2;
+            }:{
+                // 4. Scan first non-empty, non-comment line for %u (.jud) vs .jds keywords
+                [kind::0];
+                [lp::p];
+                [found::false];
+                64 #{
+                    found lp slen :u16_ge :or ?{
+                        0 :drop;
+                    }:{
+                        // Skip leading spaces/tabs on line
+                        [sp_done::false];
+                        64 #{
+                            sp_done ?{ 0 :drop; }:{
+                                lp slen :u16_lt ?{
+                                    [ch::src lp :bytes_get_u16];
+                                    ch 32 = ch 9 = :or ch 13 = :or ?{
+                                        lp u1 :u16_add -> lp;
+                                    }:{
+                                        true -> sp_done;
+                                    };
+                                }:{
+                                    true -> sp_done;
+                                };
+                            };
+                        };
+
+                        lp slen :u16_lt ?{
+                            [b::src lp :bytes_get_u16];
+                            b 10 = ?{
+                                lp u1 :u16_add -> lp;
+                            }:{
+                                // Skip // comment line
+                                b 47 = lp u1 :u16_add slen :u16_lt :and ?{
+                                    src lp u1 :u16_add :bytes_get_u16 47 = ?{
+                                        [cdone::false];
+                                        255 #{
+                                            cdone ?{ 0 :drop; }:{
+                                                lp slen :u16_lt ?{
+                                                    src lp :bytes_get_u16 10 = ?{
+                                                        lp u1 :u16_add -> lp;
+                                                        true -> cdone;
+                                                    }:{
+                                                        lp u1 :u16_add -> lp;
+                                                    };
+                                                }:{
+                                                    true -> cdone;
+                                                };
+                                            };
+                                        };
+                                    }:{
+                                        true -> found;
+                                    };
+                                }:{
+                                    // Non-comment line: check "%u" vs JDS keywords
+                                    lp 2 :u16_from_word :u16_add slen :u16_le
+                                    src lp 37 117 :sf_match2 :and ?{
+                                        0 -> kind;
+                                    }:{
+                                        src lp slen :sf_line_starts_jds ?{
+                                            1 -> kind;
+                                        }:{
+                                            0 -> kind;
+                                        };
+                                    };
+                                    true -> found;
+                                };
+                            };
+                        }:{
+                            true -> found;
+                        };
+                    };
+                };
+                kind;
+            };
+        };
+    };
+};
+
+// Public unified normalization entry point: auto-detects Tier 1..5 and lowers to .jud bytes.
+:surface_normalize_to_jud<src:bytes> -> bytes {
+    [k::src :surface_detect_kind];
+    k 1 = ?{
+        src :jds_lower_to_jud;
+    }:{
+    k 2 = ?{
+        src :jai_lower_to_jud;
+    }:{
+    k 3 = ?{
+        src :j9_decode_to_jud;
+    }:{
+    k 4 = ?{
+        src :ghost_decode_to_jud;
+    }:{
+        src src :bytes_len_u16 :sf_copy_prefix;
+    }; }; }; };
+};

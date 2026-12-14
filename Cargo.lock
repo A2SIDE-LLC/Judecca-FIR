@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "judecca"
-version = "0.1.0-fir"
+version = "0.9.0"

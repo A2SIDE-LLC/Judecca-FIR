@@ -491,6 +491,13 @@ extern void judecca_fn_classify_module_line(void);
 extern void judecca_fn_extract_fn_proto(void);
 extern void judecca_fn_extract_fn_callees(void);
 
+/* Optional extended self-hosted entrypoints (linked in standalone judecca-selfhost). */
+extern void judecca_fn_surface_normalize_to_jud(void) __attribute__((weak));
+extern void judecca_fn_j9_encode_from_jud(void) __attribute__((weak));
+extern void judecca_fn_ghost_encode_from_jud(void) __attribute__((weak));
+extern void judecca_fn_fir_forge_seal_vs(void) __attribute__((weak));
+extern void judecca_fn_fir_forge_unseal_vs(void) __attribute__((weak));
+
 typedef struct {
     uint64_t rax;
     uint64_t rdx;
@@ -506,6 +513,48 @@ static JudeccaRet call_judecca_1(void *fn, NativeMemoryContext *ctx, uint64_t ar
         : [fn] "r"(fn), [ctx] "r"(ctx), [arg0] "r"(arg0)
         : "rcx", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "memory", "cc"
     );
+    return ret;
+}
+
+static JudeccaRet call_judecca_2(
+    void *fn,
+    NativeMemoryContext *ctx,
+    uint64_t arg0,
+    uint64_t arg1
+) {
+    JudeccaRet ret;
+    register uint64_t r_fn __asm__("r10") = (uint64_t)(uintptr_t)fn;
+    register uint64_t r_ctx __asm__("r11") = (uint64_t)(uintptr_t)ctx;
+    __asm__ volatile(
+        "mov %%r11, %%r12\n\t"
+        "call *%%r10\n\t"
+        : "=a"(ret.rax), "=d"(ret.rdx), "+D"(arg0), "+S"(arg1), "+r"(r_fn), "+r"(r_ctx)
+        :
+        : "rcx", "r8", "r9", "r12", "memory", "cc"
+    );
+    return ret;
+}
+
+static JudeccaRet call_judecca_4(
+    void *fn,
+    NativeMemoryContext *ctx,
+    uint64_t arg0,
+    uint64_t arg1,
+    uint64_t arg2,
+    uint64_t arg3
+) {
+    JudeccaRet ret;
+    register uint64_t r_fn __asm__("r10") = (uint64_t)(uintptr_t)fn;
+    register uint64_t r_ctx __asm__("r11") = (uint64_t)(uintptr_t)ctx;
+    uint64_t rdx_io = arg2;
+    __asm__ volatile(
+        "mov %%r11, %%r12\n\t"
+        "call *%%r10\n\t"
+        : "=a"(ret.rax), "+d"(rdx_io), "+D"(arg0), "+S"(arg1), "+c"(arg3), "+r"(r_fn), "+r"(r_ctx)
+        :
+        : "r8", "r9", "r12", "memory", "cc"
+    );
+    ret.rdx = rdx_io;
     return ret;
 }
 
@@ -830,10 +879,71 @@ static void ensure_dir(const char *path) {
     }
 }
 
-static int cmd_compile_single(void *fn, const char *in_path, const char *out_path) {
+static int hex_nibble(char c) {
+    if (c >= 48 && c <= 57) return c - 48;
+    if (c >= 97 && c <= 102) return 10 + (c - 97);
+    if (c >= 65 && c <= 70) return 10 + (c - 65);
+    return -1;
+}
+
+static int parse_seed32_hex(const char *hex, uint8_t out[32]) {
+    if (!hex || strlen(hex) != 64) {
+        fprintf(stderr, "seed must be exactly 64 hex characters (32 bytes)\n");
+        return -1;
+    }
+    for (int i = 0; i < 32; i++) {
+        int hi = hex_nibble(hex[i * 2]);
+        int lo = hex_nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            fprintf(stderr, "invalid hex character in seed\n");
+            return -1;
+        }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
+}
+
+static uint64_t derive_forge_nonce64(
+    const uint8_t seed[32],
+    const uint8_t *real_buf,
+    size_t real_len,
+    const uint8_t *decoy_buf,
+    size_t decoy_len
+) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < 32; i++) {
+        h ^= (uint64_t)seed[i];
+        h *= 0x100000001b3ULL;
+    }
+    for (size_t i = 0; i < real_len; i++) {
+        h ^= (uint64_t)real_buf[i];
+        h *= 0x100000001b3ULL;
+    }
+    h ^= 0xffULL;
+    h *= 0x100000001b3ULL;
+    for (size_t i = 0; i < decoy_len; i++) {
+        h ^= (uint64_t)decoy_buf[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h == 0 ? 0x4a55444543434131ULL : h;
+}
+
+static int cmd_compile_single(void *fn, const char *in_path, const char *out_path, int auto_normalize) {
     size_t src_len = 0;
     uint8_t *src = read_entire_file(in_path, &src_len);
     if (!src) return 1;
+    if (auto_normalize && judecca_fn_surface_normalize_to_jud != NULL && src_len > 0 && src_len < 65535) {
+        uint8_t *norm = NULL;
+        size_t norm_len = 0;
+        if (compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, src, src_len, &norm, &norm_len) != 0) {
+            fprintf(stderr, "surface normalization failed for %s\n", in_path);
+            free(src);
+            return 1;
+        }
+        free(src);
+        src = norm;
+        src_len = norm_len;
+    }
     uint8_t *obj = NULL;
     size_t obj_len = 0;
     int rc = compile_source_bytes(fn, src, src_len, &obj, &obj_len);
@@ -847,6 +957,266 @@ static int cmd_compile_single(void *fn, const char *in_path, const char *out_pat
         return 1;
     }
     free(obj);
+    return 0;
+}
+
+static int cmd_normalize(const char *in_path, const char *out_path) {
+    if (judecca_fn_surface_normalize_to_jud == NULL) {
+        fprintf(stderr, "normalize is not linked in this binary\n");
+        return 1;
+    }
+    size_t src_len = 0;
+    uint8_t *src = read_entire_file(in_path, &src_len);
+    if (!src) return 1;
+    uint8_t *jud = NULL;
+    size_t jud_len = 0;
+    int rc = compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, src, src_len, &jud, &jud_len);
+    free(src);
+    if (rc != 0) {
+        fprintf(stderr, "normalize failed for %s\n", in_path);
+        return 1;
+    }
+    int wr = write_entire_file(out_path, jud, jud_len);
+    free(jud);
+    return wr == 0 ? 0 : 1;
+}
+
+static int cmd_transpile(const char *in_path, const char *target, const char *out_path) {
+    if (judecca_fn_surface_normalize_to_jud == NULL) {
+        fprintf(stderr, "transpile is not linked in this binary\n");
+        return 1;
+    }
+    size_t src_len = 0;
+    uint8_t *src = read_entire_file(in_path, &src_len);
+    if (!src) return 1;
+    uint8_t *jud = NULL;
+    size_t jud_len = 0;
+    int rc = compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, src, src_len, &jud, &jud_len);
+    free(src);
+    if (rc != 0) {
+        fprintf(stderr, "transpile normalize step failed for %s\n", in_path);
+        return 1;
+    }
+
+    if (strcmp(target, "jud") == 0) {
+        int wr = write_entire_file(out_path, jud, jud_len);
+        free(jud);
+        return wr == 0 ? 0 : 1;
+    }
+
+    void *enc_fn = NULL;
+    if (strcmp(target, "j9") == 0) {
+        enc_fn = (void *)judecca_fn_j9_encode_from_jud;
+    } else if (strcmp(target, "ghost") == 0) {
+        enc_fn = (void *)judecca_fn_ghost_encode_from_jud;
+    } else {
+        fprintf(stderr, "unknown transpile target: %s (expected jud, j9, or ghost)\n", target);
+        free(jud);
+        return 2;
+    }
+    if (enc_fn == NULL) {
+        fprintf(stderr, "transpile target %s is not linked in this binary\n", target);
+        free(jud);
+        return 1;
+    }
+
+    uint8_t *out_buf = NULL;
+    size_t out_len = 0;
+    rc = compile_source_bytes(enc_fn, jud, jud_len, &out_buf, &out_len);
+    free(jud);
+    if (rc != 0) {
+        fprintf(stderr, "transpile encode (%s) failed for %s\n", target, in_path);
+        return 1;
+    }
+    int wr = write_entire_file(out_path, out_buf, out_len);
+    free(out_buf);
+    return wr == 0 ? 0 : 1;
+}
+
+static int cmd_forge_seal(
+    const char *real_path,
+    const char *decoy_path,
+    const char *seed_hex,
+    const char *out_path
+) {
+    if (judecca_fn_fir_forge_seal_vs == NULL) {
+        fprintf(stderr, "forge-seal is not linked in this binary\n");
+        return 1;
+    }
+    uint8_t seed[32];
+    if (parse_seed32_hex(seed_hex, seed) != 0) return 2;
+
+    size_t real_len = 0, decoy_len = 0;
+    uint8_t *real_buf = read_entire_file(real_path, &real_len);
+    if (!real_buf) return 1;
+    uint8_t *decoy_buf = read_entire_file(decoy_path, &decoy_len);
+    if (!decoy_buf) { free(real_buf); return 1; }
+
+    uint64_t nonce64 = derive_forge_nonce64(seed, real_buf, real_len, decoy_buf, decoy_len);
+
+    NativeMemoryContext ctx;
+    ctx_init(&ctx);
+    uint64_t h_real = ctx_alloc_bytes(&ctx, real_buf, real_len);
+    uint64_t h_decoy = ctx_alloc_bytes(&ctx, decoy_buf, decoy_len);
+    uint64_t h_seed = ctx_alloc_bytes(&ctx, seed, 32);
+    free(real_buf);
+    free(decoy_buf);
+    if (h_real == UINT64_MAX || h_decoy == UINT64_MAX || h_seed == UINT64_MAX) {
+        fprintf(stderr, "forge-seal allocation failed\n");
+        ctx_destroy(&ctx);
+        return 1;
+    }
+
+    JudeccaRet r = call_judecca_4((void *)judecca_fn_fir_forge_seal_vs, &ctx, h_real, h_decoy, h_seed, nonce64);
+    if (r.rdx != 0) {
+        fprintf(stderr, "forge-seal trapped: rdx=0x%llx\n", (unsigned long long)r.rdx);
+        ctx_destroy(&ctx);
+        return 1;
+    }
+    MemSlot *res = ctx_resolve(&ctx, r.rax);
+    if (!res || res->len == 0) {
+        fprintf(stderr, "forge-seal returned empty output\n");
+        ctx_destroy(&ctx);
+        return 1;
+    }
+    int wr = write_entire_file(out_path, res->data, res->len);
+    ctx_destroy(&ctx);
+    return wr == 0 ? 0 : 1;
+}
+
+static int cmd_forge_unseal(
+    const char *sealed_path,
+    const char *seed_hex,
+    const char *out_path
+) {
+    if (judecca_fn_fir_forge_unseal_vs == NULL) {
+        fprintf(stderr, "forge-unseal is not linked in this binary\n");
+        return 1;
+    }
+    uint8_t seed[32];
+    if (parse_seed32_hex(seed_hex, seed) != 0) return 2;
+
+    size_t sealed_len = 0;
+    uint8_t *sealed_buf = read_entire_file(sealed_path, &sealed_len);
+    if (!sealed_buf) return 1;
+
+    NativeMemoryContext ctx;
+    ctx_init(&ctx);
+    uint64_t h_sealed = ctx_alloc_bytes(&ctx, sealed_buf, sealed_len);
+    uint64_t h_seed = ctx_alloc_bytes(&ctx, seed, 32);
+    free(sealed_buf);
+    if (h_sealed == UINT64_MAX || h_seed == UINT64_MAX) {
+        fprintf(stderr, "forge-unseal allocation failed\n");
+        ctx_destroy(&ctx);
+        return 1;
+    }
+
+    JudeccaRet r = call_judecca_2((void *)judecca_fn_fir_forge_unseal_vs, &ctx, h_sealed, h_seed);
+    if (r.rdx != 0) {
+        fprintf(stderr, "forge-unseal trapped: rdx=0x%llx\n", (unsigned long long)r.rdx);
+        ctx_destroy(&ctx);
+        return 1;
+    }
+    MemSlot *res = ctx_resolve(&ctx, r.rax);
+    if (!res) {
+        fprintf(stderr, "forge-unseal invalid handle\n");
+        ctx_destroy(&ctx);
+        return 1;
+    }
+    int wr = write_entire_file(out_path, res->data, res->len);
+    ctx_destroy(&ctx);
+    return wr == 0 ? 0 : 1;
+}
+
+static int cmd_compile_modules(
+    const char *out_dir,
+    const char *out_obj,
+    int n_mods,
+    char **mod_paths
+) {
+    StrBuf records;
+    sb_init(&records);
+    FnDef *defs = NULL;
+    size_t n_defs = 0;
+    size_t cap_defs = 0;
+
+    NativeMemoryContext ctx;
+    ctx_init(&ctx);
+
+    for (int m = 0; m < n_mods; m++) {
+        size_t len = 0;
+        uint8_t *data = read_entire_file(mod_paths[m], &len);
+        if (!data) { ctx_destroy(&ctx); return 1; }
+        load_module_units(&ctx, (const char *)data, &records, &defs, &n_defs, &cap_defs);
+        free(data);
+    }
+
+    ensure_dir(out_dir);
+    char units_dir[4096];
+    snprintf(units_dir, sizeof(units_dir), "%s/units", out_dir);
+    ensure_dir(units_dir);
+
+    char **obj_paths = (char **)calloc(n_defs, sizeof(char *));
+    if (!obj_paths) { perror("calloc"); ctx_destroy(&ctx); return 1; }
+
+    for (size_t i = 0; i < n_defs; i++) {
+        StrBuf unit_src;
+        sb_init(&unit_src);
+        assemble_unit_source(&ctx, defs, n_defs, i, records.data, &unit_src);
+
+        ctx_reset(&ctx);
+        uint64_t h = ctx_alloc_bytes(&ctx, (const uint8_t *)unit_src.data, unit_src.len);
+        if (h == UINT64_MAX) {
+            fprintf(stderr, "alloc failed for module unit %zu (%s)\n", i, defs[i].name);
+            return 1;
+        }
+        JudeccaRet r = call_judecca_1((void *)judecca_fn_compile_unit_symbol_object, &ctx, h);
+        if (r.rdx != 0) {
+            fprintf(stderr, "trap compiling module unit %zu (%s): rdx=0x%llx\n",
+                    i, defs[i].name, (unsigned long long)r.rdx);
+            return 1;
+        }
+        MemSlot *res = ctx_resolve(&ctx, r.rax);
+        if (!res || res->len == 0) {
+            fprintf(stderr, "empty object compiling module unit %zu (%s, unitB=%zu)\n",
+                    i, defs[i].name, unit_src.len);
+            return 1;
+        }
+        char opath[4608];
+        snprintf(opath, sizeof(opath), "%s/%04u_%s.o", units_dir, (unsigned)i, defs[i].name);
+        if (write_entire_file(opath, res->data, res->len) != 0) {
+            return 1;
+        }
+        obj_paths[i] = xstrndup(opath, strlen(opath));
+        free(unit_src.data);
+    }
+    ctx_destroy(&ctx);
+
+    char **ld_argv = (char **)calloc(n_defs + 5, sizeof(char *));
+    ld_argv[0] = "ld";
+    ld_argv[1] = "-r";
+    ld_argv[2] = "-o";
+    ld_argv[3] = (char *)out_obj;
+    for (size_t i = 0; i < n_defs; i++) {
+        ld_argv[4 + i] = obj_paths[i];
+    }
+    ld_argv[4 + n_defs] = NULL;
+    if (run_process(ld_argv) != 0) {
+        return 1;
+    }
+    free(ld_argv);
+
+    printf("selfhost compiled %zu module functions -> %s\n", n_defs, out_obj);
+
+    for (size_t i = 0; i < n_defs; i++) {
+        free(obj_paths[i]);
+        free(defs[i].name);
+        free(defs[i].proto);
+        free(defs[i].body);
+    }
+    free(obj_paths);
+    free(defs);
+    free(records.data);
     return 0;
 }
 
@@ -976,16 +1346,36 @@ int main(int argc, char **argv) {
         fprintf(stderr,
             "Usage:\n"
             "  %s compile-unit <in.jud> <out.o>\n"
-            "  %s compile-program <in.jud> <out.o>\n"
-            "  %s compile-self <compiler-self-dir> <out-dir> [--driver-obj <driver.o> --out-exe <exe>]\n",
-            argv[0], argv[0], argv[0]);
+            "  %s compile-program <in> <out.o>\n"
+            "  %s compile-self <compiler-self-dir> <out-dir> [--driver-obj <driver.o> --out-exe <exe>]\n"
+            "  %s compile-modules <out-dir> <out.o> <mod1.jud> [mod2.jud ...]\n"
+            "  %s normalize <in> <out.jud>\n"
+            "  %s transpile <in> <jud|j9|ghost> <out>\n"
+            "  %s forge-seal <real> <decoy> <seed64hex> <out.j9>\n"
+            "  %s forge-unseal <sealed.j9> <seed64hex> <out>\n",
+            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "compile-unit") == 0 && argc == 4) {
-        return cmd_compile_single((void *)judecca_fn_compile_unit_symbol_object, argv[2], argv[3]);
+        return cmd_compile_single((void *)judecca_fn_compile_unit_symbol_object, argv[2], argv[3], 0);
     }
     if (strcmp(argv[1], "compile-program") == 0 && argc == 4) {
-        return cmd_compile_single((void *)judecca_fn_compile_program_symbol_object, argv[2], argv[3]);
+        return cmd_compile_single((void *)judecca_fn_compile_program_symbol_object, argv[2], argv[3], 1);
+    }
+    if (strcmp(argv[1], "normalize") == 0 && argc == 4) {
+        return cmd_normalize(argv[2], argv[3]);
+    }
+    if (strcmp(argv[1], "transpile") == 0 && argc == 5) {
+        return cmd_transpile(argv[2], argv[3], argv[4]);
+    }
+    if (strcmp(argv[1], "forge-seal") == 0 && argc == 6) {
+        return cmd_forge_seal(argv[2], argv[3], argv[4], argv[5]);
+    }
+    if (strcmp(argv[1], "forge-unseal") == 0 && argc == 5) {
+        return cmd_forge_unseal(argv[2], argv[3], argv[4]);
+    }
+    if (strcmp(argv[1], "compile-modules") == 0 && argc >= 5) {
+        return cmd_compile_modules(argv[2], argv[3], argc - 4, &argv[4]);
     }
     if (strcmp(argv[1], "compile-self") == 0 && argc >= 4) {
         const char *driver_obj = NULL;
