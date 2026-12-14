@@ -6,6 +6,15 @@
   </picture>
 </p>
 
+## Documentation
+
+- **[Getting Started](docs/Getting-Started.md)** — Prerequisites, build, 60-second quickstart, CLI reference
+- **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — , , , , Ghost stealth, 
+- **[Personal Forge ()](docs/Personal-Forge.md)** — Per-builder 256-bit seed, dual-layer  sealing, 
+- **[FIR2 Shield & Server Lease ()](docs/FIR2-Shield-and-Server-Lease.md)** — Speck128 VM, Linux/Windows , 2-of-2 server leases
+- **[Stdlib: , FS, Sockets & GUI](docs/Stdlib-f64-and-GUI.md)** — Pure  60 FPS GUI (),  AOT, FS & TCP
+- **[Tools, IDE & Self-Hosting](docs/Tools-and-IDE.md)** — VS Code extension, JSON diagnostics, Web Studio, bootstrap
+
 # Judecca FIR
 
 **Judecca FIR** is an open-source **5-Tier Multi-Syntax Language, Compiler & Obfuscated Binary Builder** — a single deterministic IR and toolchain supporting five distinct surface syntaxes with lossless bi-directional transpilation, cross-syntax module imports, standalone `FIR2` protected executables, and per-builder **Personal Forge (`FIRF1`)** customization.
