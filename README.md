@@ -220,9 +220,6 @@ The only external host dependency is the system C linker (`cc` + `libc`) for the
 ### Q. Does it use LLVM?
 **No.** `compiler-self/codegen.jud`, `object.jud`, and `fir_pe_self.jud` emit x86-64 machine code, ELF64 relocatable objects, and Windows PE32+ `.exe` containers directly.
 
-### Q. If I publish a `forge-seal`ed `.j9` file on GitHub, is it still "open source"?
-Anyone can read the visible source, inspect the repo, and compile it — they just get the surface decoy unless they have your builder's seed. When you want standard deterministic open-source collaboration, simply publish plain `.jds`/`.jud` (or set `JUDECCA_PORTABLE=1`).
-
 ### Q. Can I build real programs with it, or is it just a toy?
 You already have `f64` math, filesystem I/O, TCP sockets, 60 FPS SDL2/X11 GUI (`examples/galaga.jds`), Linux ELF64 & Windows PE64 `.exe` cross-compilation, IDE JSON diagnostics (`check --json`), and a code formatter (`fmt`) — all inside one 1.9 MB binary.
 
