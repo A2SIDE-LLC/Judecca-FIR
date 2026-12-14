@@ -68,7 +68,9 @@ That is why:
 
 ## What does "FIR" mean?
 
-**FIR** stands for **Forge-Isolated Release** — the open-source MIT edition of JUDECCA. Every word in **FIR** maps directly to a concrete layer in the compiler:
+> Officially: **Forge-Isolated Release**. Unofficially: **F\*ck Illegal Reversers**.
+
+Every word in the official name maps directly to a concrete layer in the compiler:
 
 1. **F — Forge (`FIRF1`, Personal Forge)**
    - Every compiler instance carries a unique **256-bit cryptographic seed**.
