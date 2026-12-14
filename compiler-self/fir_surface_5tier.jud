@@ -213,6 +213,105 @@
     };
 };
 
+
+:sf_is_hex_digit<b:word> -> bool {
+    b 48 >= b 57 <= :and
+    b 65 >= b 70 <= :and :or
+    b 97 >= b 102 <= :and :or;
+};
+
+:sf_hex_val<b:word> -> word {
+    b 48 >= b 57 <= :and ?{ b 48 -; }:{
+    b 65 >= b 70 <= :and ?{ b 55 -; }:{
+        b 87 -;
+    }; };
+};
+
+:sf_emit_u64_dec<out:bytes st:bytes val:u64> {
+    [ten::10 :u64_from_word];
+    [zero::0 :u64_from_word];
+    [u1::1 :u16_from_word];
+    val zero :u64_eq ?{
+        out st 48 :sf_emit_b;
+    }:{
+        [digits::24 :u16_from_word :bytes_new_u16];
+        [cnt::0 :u16_from_word];
+        [v::val];
+        24 #{
+            v zero :u64_gt ?{
+                [d::v ten :u64_rem :u64_to_word 48 +];
+                digits cnt d :bytes_set_u16;
+                cnt u1 :u16_add -> cnt;
+                v ten :u64_div -> v;
+            }:{
+                0 :drop;
+            };
+        };
+        24 #{
+            cnt 0 :u16_from_word :u16_gt ?{
+                cnt u1 :u16_sub -> cnt;
+                out st digits cnt :bytes_get_u16 :sf_emit_b;
+            }:{
+                0 :drop;
+            };
+        };
+        digits :bytes_free;
+    };
+};
+
+:sf_emit_num_tok<src:bytes toks:bytes out:bytes st:bytes ti:u16> {
+    [start::toks ti :sf_tok_start];
+    [tlen::toks ti :sf_tok_len];
+    [u1::1 :u16_from_word];
+    [u2::2 :u16_from_word];
+    [is_hex::false];
+    tlen u2 :u16_gt ?{
+        [b0::src start :bytes_get_u16];
+        [b1::src start u1 :u16_add :bytes_get_u16];
+        b0 48 = b1 120 = b1 88 = :or :and ?{
+            true -> is_hex;
+        }:{
+            0 :drop;
+        };
+    }:{
+        0 :drop;
+    };
+    is_hex ?{
+        [acc::0 :u64_from_word];
+        [sh4::4 :u64_from_word];
+        [i::u2];
+        24 #{
+            i tlen :u16_lt ?{
+                [ch::src start i :u16_add :bytes_get_u16];
+                ch 95 != ?{
+                    acc sh4 :u64_shl ch :sf_hex_val :u64_from_word :u64_or -> acc;
+                }:{
+                    0 :drop;
+                };
+                i u1 :u16_add -> i;
+            }:{
+                0 :drop;
+            };
+        };
+        out st acc :sf_emit_u64_dec;
+    }:{
+        [i::0 :u16_from_word];
+        32 #{
+            i tlen :u16_lt st :sf_is_ok :and ?{
+                [ch::src start i :u16_add :bytes_get_u16];
+                ch 95 != ?{
+                    out st ch :sf_emit_b;
+                }:{
+                    0 :drop;
+                };
+                i u1 :u16_add -> i;
+            }:{
+                0 :drop;
+            };
+        };
+    };
+};
+
 :sf_copy_prefix<src:bytes n:u16> -> bytes {
     [res::n :bytes_new_u16];
     [i::0 :u16_from_word];
@@ -351,6 +450,115 @@
 //   7: gui_key(1)    8: gui_sleep(1)   9: gui_close(0)
 // =========================================================================
 
+:sf_f64_hc_id<src:bytes start:u16 tlen:u16> -> word {
+    [id::0];
+    // Prefix "f64_" = 102 54 52 95
+    tlen 7 :u16_from_word :u16_ge ?{
+        src start 102 54 52 95 :sf_match4 ?{
+            [p::start 4 :u16_from_word :u16_add];
+            tlen 7 :u16_from_word :u16_eq ?{
+                // add=97,100,100  sub=115,117,98  mul=109,117,108  div=100,105,118  cmp=99,109,112
+                src p 97 100 100 :sf_match3 ?{ 20 -> id; }:{
+                src p 115 117 98 :sf_match3 ?{ 21 -> id; }:{
+                src p 109 117 108 :sf_match3 ?{ 22 -> id; }:{
+                src p 100 105 118 :sf_match3 ?{ 23 -> id; }:{
+                src p 99 109 112 :sf_match3 ?{ 27 -> id; }:{ 0 :drop; }; }; }; }; };
+            }:{
+                tlen 8 :u16_from_word :u16_eq ?{
+                    // sqrt=115,113,114,116  ftoi=102,116,111,105  itof=105,116,111,102
+                    src p 115 113 114 116 :sf_match4 ?{ 24 -> id; }:{
+                    src p 102 116 111 105 :sf_match4 ?{ 25 -> id; }:{
+                    src p 105 116 111 102 :sf_match4 ?{ 26 -> id; }:{ 0 :drop; }; }; };
+                }:{
+                    tlen 10 :u16_from_word :u16_eq ?{
+                        // unmask=117,110,109,97,115,107
+                        src p 117 110 109 97 115 107 :sf_match6 ?{ 28 -> id; }:{ 0 :drop; };
+                    }:{
+                        0 :drop;
+                    };
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    }:{
+        0 :drop;
+    };
+    id;
+};
+
+:sf_fs_net_hc_id<src:bytes start:u16 tlen:u16> -> word {
+    [id::0];
+    // Prefix "fs_" = 102 115 95
+    tlen 7 :u16_from_word :u16_ge ?{
+        src start 102 115 95 :sf_match3 ?{
+            [p::start 3 :u16_from_word :u16_add];
+            tlen 7 :u16_from_word :u16_eq ?{
+                // read=114,101,97,100  size=115,105,122,101
+                src p 114 101 97 100 :sf_match4 ?{ 31 -> id; }:{
+                src p 115 105 122 101 :sf_match4 ?{ 33 -> id; }:{ 0 :drop; }; };
+            }:{
+                tlen 8 :u16_from_word :u16_eq ?{
+                    // write=119,114,105,116,101
+                    src p 119 114 105 116 101 :sf_match5 ?{ 30 -> id; }:{ 0 :drop; };
+                }:{
+                    tlen 9 :u16_from_word :u16_eq ?{
+                        // exists=101,120,105,115,116,115  delete=100,101,108,101,116,101
+                        src p 101 120 105 115 116 115 :sf_match6 ?{ 32 -> id; }:{
+                        src p 100 101 108 101 116 101 :sf_match6 ?{ 34 -> id; }:{ 0 :drop; }; };
+                    }:{
+                        0 :drop;
+                    };
+                };
+            };
+        }:{
+            // Prefix "net_" = 110 101 116 95
+            tlen 8 :u16_from_word :u16_ge ?{
+                src start 110 101 116 95 :sf_match4 ?{
+                    [p::start 4 :u16_from_word :u16_add];
+                    tlen 8 :u16_from_word :u16_eq ?{
+                        // send=115,101,110,100  recv=114,101,99,118
+                        src p 115 101 110 100 :sf_match4 ?{ 44 -> id; }:{
+                        src p 114 101 99 118 :sf_match4 ?{ 45 -> id; }:{ 0 :drop; }; };
+                    }:{
+                        tlen 9 :u16_from_word :u16_eq ?{
+                            // close=99,108,111,115,101
+                            src p 99 108 111 115 101 :sf_match5 ?{ 46 -> id; }:{ 0 :drop; };
+                        }:{
+                            tlen 10 :u16_from_word :u16_eq ?{
+                                // listen=108,105,115,116,101,110  accept=97,99,99,101,112,116
+                                src p 108 105 115 116 101 110 :sf_match6 ?{ 40 -> id; }:{
+                                src p 97 99 99 101 112 116 :sf_match6 ?{ 43 -> id; }:{ 0 :drop; }; };
+                            }:{
+                                tlen 11 :u16_from_word :u16_eq ?{
+                                    // connect=99,111,110,110,101,99,116
+                                    src p 99 111 110 110 101 99 :sf_match6
+                                    src p 6 :u16_from_word :u16_add :bytes_get_u16 116 = :and ?{ 42 -> id; }:{ 0 :drop; };
+                                }:{
+                                    tlen 14 :u16_from_word :u16_eq ?{
+                                        // local_port=108,111,99,97,108,95,112,111,114,116
+                                        src p 108 111 99 97 108 95 :sf_match6
+                                        src p 6 :u16_from_word :u16_add 112 111 114 116 :sf_match4 :and ?{ 41 -> id; }:{ 0 :drop; };
+                                    }:{
+                                        0 :drop;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                }:{
+                    0 :drop;
+                };
+            }:{
+                0 :drop;
+            };
+        };
+    }:{
+        0 :drop;
+    };
+    id;
+};
+
 :sf_gui_hc_id<src:bytes start:u16 tlen:u16> -> word {
     [id::0];
     tlen 7 :u16_from_word :u16_ge ?{
@@ -367,7 +575,9 @@
                     // "open" = 111 112 101 110
                     src p 111 112 101 110 :sf_match4 ?{ 1 -> id; }:{
                     // "rect" = 114 101 99 116
-                    src p 114 101 99 116 :sf_match4 ?{ 3 -> id; }:{ 0 :drop; }; };
+                    src p 114 101 99 116 :sf_match4 ?{ 3 -> id; }:{
+                    // "line" = 108 105 110 101
+                    src p 108 105 110 101 :sf_match4 ?{ 10 -> id; }:{ 0 :drop; }; }; };
                 }:{
                     tlen 9 :u16_from_word :u16_eq ?{
                         // "clear" = 99 108 101 97 114
@@ -388,13 +598,36 @@
                                 0 :drop;
                             };
                         }:{
-                            0 :drop;
+                            tlen 12 :u16_from_word :u16_eq ?{
+                                // "ticks_ms" = 116 105 99 107 115 95 109 115
+                                src p 116 105 99 107 115 95 :sf_match6
+                                src p 6 :u16_from_word :u16_add :bytes_get_u16 109 = :and
+                                src p 7 :u16_from_word :u16_add :bytes_get_u16 115 = :and ?{
+                                    11 -> id;
+                                }:{
+                                    // "save_ppm" = 115 97 118 101 95 112 112 109
+                                    src p 115 97 118 101 95 112 :sf_match6
+                                    src p 6 :u16_from_word :u16_add :bytes_get_u16 112 = :and
+                                    src p 7 :u16_from_word :u16_add :bytes_get_u16 109 = :and ?{
+                                        12 -> id;
+                                    }:{
+                                        0 :drop;
+                                    };
+                                };
+                            }:{
+                                0 :drop;
+                            };
                         };
                     };
                 };
             };
         }:{
-            0 :drop;
+            src start tlen :sf_f64_hc_id -> id;
+            id 0 = ?{
+                src start tlen :sf_fs_net_hc_id -> id;
+            }:{
+                0 :drop;
+            };
         };
     }:{
         0 :drop;
@@ -411,8 +644,19 @@
     hc_id 6 = ?{ 0; }:{
     hc_id 7 = ?{ 1; }:{
     hc_id 8 = ?{ 1; }:{
+    hc_id 9 = ?{ 0; }:{
+    hc_id 10 = ?{ 5; }:{
+    hc_id 11 = ?{ 0; }:{
+    hc_id 12 = ?{ 1; }:{
+    hc_id 20 = hc_id 21 = :or hc_id 22 = :or hc_id 23 = :or hc_id 27 = :or ?{ 2; }:{
+    hc_id 24 = hc_id 25 = :or hc_id 26 = :or ?{ 1; }:{
+    hc_id 28 = ?{ 4; }:{
+    hc_id 30 = ?{ 2; }:{
+    hc_id 31 = hc_id 32 = :or hc_id 33 = :or hc_id 34 = :or ?{ 1; }:{
+    hc_id 44 = ?{ 2; }:{
+    hc_id 40 = hc_id 41 = :or hc_id 42 = :or hc_id 43 = :or hc_id 45 = :or hc_id 46 = :or ?{ 1; }:{
         0;
-    }; }; }; }; }; }; }; };
+    }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; };
 };
 
 :sf_emit_gui_hc<out:bytes st:bytes hc_id:word hc_argc:word> {
@@ -421,9 +665,9 @@
     out st 104 :sf_emit_b;
     out st 99 :sf_emit_b;
     out st 60 :sf_emit_b;
-    out st 48 hc_id + :sf_emit_b;
+    out st hc_id :u16_from_word :sf_emit_u16_dec;
     out st 44 :sf_emit_b;
-    out st 48 hc_argc + :sf_emit_b;
+    out st hc_argc :u16_from_word :sf_emit_u16_dec;
     out st 62 :sf_emit_b;
     out st :sf_emit_space;
 };
@@ -506,14 +750,31 @@
 
 :jds_scan_num_len<src:bytes start:u16 slen:u16> -> u16 {
     [p::start];
+    [u1::1 :u16_from_word];
+    [u2::2 :u16_from_word];
+    [is_hex::false];
+    start u1 :u16_add slen :u16_lt ?{
+        [b0::src start :bytes_get_u16];
+        [b1::src start u1 :u16_add :bytes_get_u16];
+        b0 48 = b1 120 = b1 88 = :or :and ?{
+            true -> is_hex;
+            start u2 :u16_add -> p;
+        }:{
+            0 :drop;
+        };
+    }:{
+        0 :drop;
+    };
     [done::false];
     32 #{
         done ?{
             0 :drop;
         }:{
             p slen :u16_lt ?{
-                src p :bytes_get_u16 :sf_is_digit ?{
-                    p 1 :u16_from_word :u16_add -> p;
+                [ch::src p :bytes_get_u16];
+                [ok_d::is_hex ?{ ch :sf_is_hex_digit ch 95 = :or; }:{ ch :sf_is_digit ch 95 = :or; }];
+                ok_d ?{
+                    p u1 :u16_add -> p;
                 }:{
                     true -> done;
                 };
@@ -576,7 +837,7 @@
     [count::lstate 2 :u16_from_word :sf_get_u16];
     [ok::lstate 4 :u16_from_word :bytes_get_u16];
     [in_comment::lstate 5 :u16_from_word :bytes_get_u16];
-    [max_tok::250 :u16_from_word 4 :u16_from_word :u16_mul];
+    [max_tok::250 :u16_from_word 24 :u16_from_word :u16_mul];
     [u1::1 :u16_from_word];
     [u2::2 :u16_from_word];
     [u3::3 :u16_from_word];
@@ -670,13 +931,13 @@
 
 :jds_lex<src:bytes> -> bytes {
     [slen::src :bytes_len_u16];
-    // Capacity: 4 + 1000 * 5 = 5004 bytes
-    [cap::4 :u16_from_word 250 :u16_from_word 20 :u16_from_word :u16_mul :u16_add];
+    // Capacity: 4 + 6000 * 5 = 30004 bytes
+    [cap::4 :u16_from_word 250 :u16_from_word 120 :u16_from_word :u16_mul :u16_add];
     [toks::cap :bytes_new_u16];
     [lstate::6 :u16_from_word :bytes_new_u16];
     lstate 4 :u16_from_word 1 :bytes_set_u16;
 
-    32 #{
+    128 #{
         [pos::lstate 0 :u16_from_word :sf_get_u16];
         [ok::lstate 4 :u16_from_word :bytes_get_u16];
         ok 1 = pos slen :u16_lt :and ?{
@@ -732,9 +993,13 @@
         [k::toks st :sf_peek];
         k 9 = ?{
             [ti::st :sf_get_ti];
-            src toks out st ti :sf_emit_tok;
+            src toks out st ti :sf_emit_num_tok;
             out st :sf_emit_space;
             st :sf_bump;
+        }:{
+        k 3 = ?{
+            src toks consts out st :jds_lower_if_expr;
+            out st :sf_emit_space;
         }:{
             k 36 = k 37 = :or ?{
                 [ti::st :sf_get_ti];
@@ -803,6 +1068,7 @@
                     };
                 };
             };
+        };
         };
     }:{
         0 :drop;
@@ -986,7 +1252,7 @@
 :jds_lower_block<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
     toks st 12 :sf_expect;
     [done::false];
-    64 #{
+    255 #{
         done ?{ 0 :drop; }:{
             st :sf_is_ok toks st :sf_peek 13 != :and toks st :sf_peek 0 != :and ?{
                 src toks consts out st :jds_lower_stmt;
@@ -998,7 +1264,7 @@
     toks st 13 :sf_expect;
 };
 
-:jds_lower_if<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+:jds_lower_if_expr<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
     st :sf_bump;
     src toks consts out st :jds_lower_expr;
     out st 63 :sf_emit_b;
@@ -1020,6 +1286,10 @@
         0 :drop;
     };
     out st 125 :sf_emit_b;
+};
+
+:jds_lower_if<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_if_expr;
     out st 59 :sf_emit_b;
     out st :sf_emit_nl;
 };
@@ -1039,15 +1309,19 @@
     st 0 :u16_from_word cond_st :sf_get_ti :sf_set_u16;
     cond_st :sf_is_ok :not ?{ st :sf_fail; }:{ 0 :drop; };
 
-    [limit::255 :u16_from_word];
     toks st :sf_peek 33 = ?{
         st :sf_bump;
-        src toks consts st :jds_eval_const_tok -> limit;
+        toks st :sf_peek 9 = ?{
+            [lim_ti::st :sf_get_ti];
+            src toks out st lim_ti :sf_emit_num_tok;
+            st :sf_bump;
+        }:{
+            [limit::src toks consts st :jds_eval_const_tok];
+            out st limit :sf_emit_u16_dec;
+        };
     }:{
-        0 :drop;
+        out st 255 :u16_from_word :sf_emit_u16_dec;
     };
-
-    out st limit :sf_emit_u16_dec;
     out st 35 :sf_emit_b;
     out st 123 :sf_emit_b;
     out st :sf_emit_nl;
@@ -1391,7 +1665,7 @@
     [toks::src :jds_lex];
     [lex_ok::toks 0 :u16_from_word :bytes_get_u16];
     [tcount::toks 2 :u16_from_word :sf_get_u16];
-    [out_cap::32 :u16_from_word :sf_u16_256 :u16_mul];
+    [out_cap::160 :u16_from_word :sf_u16_256 :u16_mul];
     [out::out_cap :bytes_new_u16];
     [st::8 :u16_from_word :bytes_new_u16];
     [consts:: :sf_const_new];

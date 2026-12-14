@@ -11,6 +11,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1341,6 +1342,10 @@ static int cmd_compile_self(
     return 0;
 }
 
+#include "fir_stdlib_bridge.c"
+#include "selfhost_firl.c"
+#include "selfhost_cli_tools.c"
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr,
@@ -1352,9 +1357,25 @@ int main(int argc, char **argv) {
             "  %s normalize <in> <out.jud>\n"
             "  %s transpile <in> <jud|j9|ghost> <out>\n"
             "  %s forge-seal <real> <decoy> <seed64hex> <out.j9>\n"
-            "  %s forge-unseal <sealed.j9> <seed64hex> <out>\n",
-            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+            "  %s forge-unseal <sealed.j9> <seed64hex> <out>\n"
+            "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>] -o <out>\n"
+            "  %s build <in> -o <out> --fir [--target linux-x86_64|windows-x86_64] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n"
+            "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>]\n"
+            "  %s stdlib-table <seed-hex>\n"
+            "  %s firl-serve --bind <addr:port> --key-hex <64-hex> [--max-requests N]\n"
+            "  %s check <file> [--json]\n"
+            "  %s fmt <file> [-w|--write]\n"
+            "  %s init <dir>\n"
+            "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]\n"
+            "  %s --version\n",
+            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],
+            argv[0], argv[0], argv[0], argv[0], argv[0],
+            argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
+    }
+    {
+        int cli_rc = dispatch_cli_tools(argc, argv);
+        if (cli_rc >= 0) return cli_rc;
     }
     if (strcmp(argv[1], "compile-unit") == 0 && argc == 4) {
         return cmd_compile_single((void *)judecca_fn_compile_unit_symbol_object, argv[2], argv[3], 0);
@@ -1374,6 +1395,22 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "forge-unseal") == 0 && argc == 5) {
         return cmd_forge_unseal(argv[2], argv[3], argv[4]);
     }
+    if (strcmp(argv[1], "build") == 0 && argc >= 4) {
+        int is_fir_mode = 0;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--fir") == 0 || strcmp(argv[i], "--target") == 0 ||
+                strcmp(argv[i], "--fir-lease") == 0 || strcmp(argv[i], "--fir-key-hex") == 0) {
+                is_fir_mode = 1;
+                break;
+            }
+        }
+        if (is_fir_mode) {
+            return cmd_build_fir(argc, argv);
+        }
+    }
+    if (strcmp(argv[1], "firl-serve") == 0 && argc >= 2) {
+        return cmd_firl_serve(argc, argv);
+    }
     if (strcmp(argv[1], "compile-modules") == 0 && argc >= 5) {
         return cmd_compile_modules(argv[2], argv[3], argc - 4, &argv[4]);
     }
@@ -1389,6 +1426,46 @@ int main(int argc, char **argv) {
             }
         }
         return cmd_compile_self(argv[2], argv[3], driver_obj, out_exe);
+    }
+    if (strcmp(argv[1], "stdlib-table") == 0 && argc == 3) {
+        return cmd_stdlib_table(argv[2]);
+    }
+    if ((strcmp(argv[1], "build") == 0 || strcmp(argv[1], "run") == 0) && argc >= 3) {
+        int do_run = (strcmp(argv[1], "run") == 0);
+        const char *in_path = NULL;
+        const char *out_path = NULL;
+        const char *entry_fn = NULL;
+        int with_stdlib = 0;
+        int print_result = 0;
+        uint64_t explicit_seed = 0;
+        int has_explicit_seed = 0;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--with-stdlib") == 0) {
+                with_stdlib = 1;
+            } else if (strcmp(argv[i], "--print-result") == 0) {
+                print_result = 1;
+            } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
+                out_path = argv[++i];
+            } else if (strcmp(argv[i], "--function") == 0 && i + 1 < argc) {
+                entry_fn = argv[++i];
+            } else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+                explicit_seed = strtoull(argv[++i], NULL, 16);
+                has_explicit_seed = 1;
+            } else if (argv[i][0] == '-') {
+                fprintf(stderr, "unknown option: %s\n", argv[i]);
+                return 2;
+            } else if (!in_path) {
+                in_path = argv[i];
+            } else {
+                fprintf(stderr, "unexpected argument: %s\n", argv[i]);
+                return 2;
+            }
+        }
+        if (!in_path || (!do_run && !out_path)) {
+            fprintf(stderr, "build/run requires input path (and -o <out> for build)\n");
+            return 2;
+        }
+        return cmd_build_or_run(do_run, in_path, out_path, with_stdlib, entry_fn, print_result, explicit_seed, has_explicit_seed);
     }
     fprintf(stderr, "invalid arguments\n");
     return 2;

@@ -1,0 +1,317 @@
+%u8;
+
+// Pure JUDECCA PE32+ (.exe) container builder and FIR2 shielded payload packager.
+//
+// Exports:
+//   - fir_pack_fir2_container<meta:bytes shares:bytes enc_payload:bytes> -> bytes
+//   - fir_emit_pe64_exe<text_code:bytes rdata_blob:bytes> -> bytes
+
+// Build a u16 from two bytes (hi, lo).
+:fpe_u16_hl<hi:word lo:word> -> u16 {
+    hi :u16_from_word 8 :u16_from_word :u16_shl lo :u16_from_word :u16_or;
+};
+
+// Build a u64 from four big-endian bytes (b3 is MSB, b0 is LSB).
+:fpe_u64_be4<b3:word b2:word b1:word b0:word> -> u64 {
+    [sh8::8 :u64_from_word];
+    [acc::b3 :u64_from_word];
+    acc sh8 :u64_shl b2 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b1 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b0 :u64_from_word :u64_or;
+};
+
+// Build a u64 from eight big-endian byte values.
+:fpe_u64_be8<b7:word b6:word b5:word b4:word b3:word b2:word b1:word b0:word> -> u64 {
+    [sh8::8 :u64_from_word];
+    [acc::b7 :u64_from_word];
+    acc sh8 :u64_shl b6 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b5 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b4 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b3 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b2 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b1 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b0 :u64_from_word :u64_or;
+};
+
+// Zero-extend u16 into u64.
+:fpe_u64_from_u16<v:u16> -> u64 {
+    [u256::1 0 :fpe_u16_hl];
+    [lo::v u256 :u16_rem :u16_to_word :u64_from_word];
+    [hi::v u256 :u16_div :u16_to_word :u64_from_word];
+    hi 8 :u64_from_word :u64_shl lo :u64_or;
+};
+
+// Write a little-endian u16 into buf at offset off.
+:fpe_wr_u16_le<buf:bytes off:u16 val:u16> {
+    [u256::1 0 :fpe_u16_hl];
+    [lo::val u256 :u16_rem :u16_to_word];
+    [hi::val u256 :u16_div :u16_to_word];
+    buf off lo :bytes_set_u16;
+    buf off 1 :u16_from_word :u16_add hi :bytes_set_u16;
+};
+
+// Write low 32 bits of val as little-endian u32 into buf at offset off.
+:fpe_wr_u32_le<buf:bytes off:u16 val:u64> {
+    [mask::255 :u64_from_word];
+    [sh::0 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    [u1::1 :u16_from_word];
+    [p::off];
+    4 #{
+        buf p val sh :u64_shr mask :u64_and :u64_to_word :bytes_set_u16;
+        p u1 :u16_add -> p;
+        sh sh8 :u64_add -> sh;
+    };
+};
+
+// Write little-endian u64 into buf at offset off.
+:fpe_wr_u64_le<buf:bytes off:u16 val:u64> {
+    [mask::255 :u64_from_word];
+    [sh::0 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    [u1::1 :u16_from_word];
+    [p::off];
+    8 #{
+        buf p val sh :u64_shr mask :u64_and :u64_to_word :bytes_set_u16;
+        p u1 :u16_add -> p;
+        sh sh8 :u64_add -> sh;
+    };
+};
+
+// Copy `len` bytes from src[src_off..] into dst[dst_off..].
+:fpe_copy_bytes<dst:bytes dst_off:u16 src:bytes src_off:u16 len:u16> {
+    [i::0 :u16_from_word];
+    [u1::1 :u16_from_word];
+    255 #{
+        i len :u16_lt ?{
+            255 #{
+                i len :u16_lt ?{
+                    [b::src src_off i :u16_add :bytes_get_u16];
+                    dst dst_off i :u16_add b :bytes_set_u16;
+                    i u1 :u16_add -> i;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+};
+
+// Align a non-zero u64 up to a power-of-two alignment (min = align if v == 0).
+:fpe_align_up_u64<v:u64 align:u64> -> u64 {
+    [zero::0 :u64_from_word];
+    v zero :u64_eq ?{
+        align;
+    }:{
+        [u1::1 :u64_from_word];
+        [am1::align u1 :u64_sub];
+        v am1 :u64_add align :u64_div align :u64_mul;
+    };
+};
+
+// Align a u16 up to 0x200 (512 bytes), returning at least 0x200.
+:fpe_align_512_u16<v:u16> -> u16 {
+    [a512::2 0 :fpe_u16_hl];
+    [zero::0 :u16_from_word];
+    v zero :u16_eq ?{
+        a512;
+    }:{
+        [am1::1 255 :fpe_u16_hl];
+        v am1 :u16_add a512 :u16_div a512 :u16_mul;
+    };
+};
+
+// Pack a FIR2 shielded container:
+//   meta[32]:        [ver:u16][flags:u16][nonce:u64][mac64:u64][entry_id:u32][reserved:u64]
+//   shares[72]:      4-share split key bundle from fir_split_key_4shares
+//   enc_payload[N]:  Speck128-CTR encrypted payload bytes
+//
+// Output layout (104 + N bytes):
+//   +0..4    "FIR2" magic
+//   +4..6    version (u16 LE)
+//   +6..8    flags (u16 LE; bit 0 = lease_required)
+//   +8..16   nonce (u64 LE)
+//   +16..24  mac64 (u64 LE)
+//   +24..28  payload_len (u32 LE)
+//   +28..32  entry_id (u32 LE)
+//   +32..104 shares (72 bytes)
+//   +104..   encrypted payload (N bytes)
+:fir_pack_fir2_container<meta:bytes shares:bytes enc_payload:bytes> -> bytes {
+    [m_ok::meta :bytes_len_u16 32 :u16_from_word :u16_ge];
+    [s_ok::shares :bytes_len_u16 72 :u16_from_word :u16_eq];
+    m_ok s_ok :and ?{
+        [plen::enc_payload :bytes_len_u16];
+        [hdr::104 :u16_from_word];
+        [max_p::250 0 :fpe_u16_hl];
+        plen max_p :u16_le ?{
+            [total::hdr plen :u16_add];
+            [out::total :bytes_new_u16];
+
+            // Magic "FIR2" = 70, 73, 82, 50
+            out 0 :u16_from_word 70 :bytes_set_u16;
+            out 1 :u16_from_word 73 :bytes_set_u16;
+            out 2 :u16_from_word 82 :bytes_set_u16;
+            out 3 :u16_from_word 50 :bytes_set_u16;
+
+            // Copy ver(2) + flags(2) + nonce(8) + mac64(8) = 20 bytes from meta[0..20] -> out[4..24]
+            out 4 :u16_from_word meta 0 :u16_from_word 20 :u16_from_word :fpe_copy_bytes;
+
+            // Write payload_len (u32 LE) at out[24..28]
+            out 24 :u16_from_word plen :fpe_u64_from_u16 :fpe_wr_u32_le;
+
+            // Copy entry_id (4 bytes) from meta[20..24] -> out[28..32]
+            out 28 :u16_from_word meta 20 :u16_from_word 4 :u16_from_word :fpe_copy_bytes;
+
+            // Copy 72-byte 4-share bundle -> out[32..104]
+            out 32 :u16_from_word shares 0 :u16_from_word 72 :u16_from_word :fpe_copy_bytes;
+
+            // Copy encrypted payload -> out[104..104+plen]
+            out 104 :u16_from_word enc_payload 0 :u16_from_word plen :fpe_copy_bytes;
+
+            out;
+        }:{
+            0 :u16_from_word :bytes_new_u16;
+        };
+    }:{
+        0 :u16_from_word :bytes_new_u16;
+    };
+};
+
+// Emit a complete, deterministic Windows PE32+ (AMD64) .exe executable
+// containing two sections:
+//   - .text  (RVA 0x1000, RX): x86-64 entry stub / runner code
+//   - .rdata (RVA aligned after .text, R): FIR2 shielded container blob
+:fir_emit_pe64_exe<text_code:bytes rdata_blob:bytes> -> bytes {
+    [tlen::text_code :bytes_len_u16];
+    [rlen::rdata_blob :bytes_len_u16];
+    [max_sec::120 0 :fpe_u16_hl];
+    tlen max_sec :u16_le rlen max_sec :u16_le :and ?{
+        [hdr_size::2 0 :fpe_u16_hl];
+        [t_raw::tlen :fpe_align_512_u16];
+        [r_raw::rlen :fpe_align_512_u16];
+        [rdata_off::hdr_size t_raw :u16_add];
+        [total_size::rdata_off r_raw :u16_add];
+        [out::total_size :bytes_new_u16];
+
+        [sec_align::0 0 16 0 :fpe_u64_be4];
+        [file_align::0 0 2 0 :fpe_u64_be4];
+        [text_rva::0 0 16 0 :fpe_u64_be4];
+        [t_vsize::tlen :fpe_u64_from_u16];
+        [r_vsize::rlen :fpe_u64_from_u16];
+        [t_span::t_vsize sec_align :fpe_align_up_u64];
+        [rdata_rva::text_rva t_span :u64_add];
+        [r_span::r_vsize sec_align :fpe_align_up_u64];
+        [image_size::rdata_rva r_span :u64_add];
+
+        // 1. DOS Header (0x00..0x40): "MZ" + e_lfanew = 0x80 at offset 0x3C
+        out 0 :u16_from_word 77 :bytes_set_u16;
+        out 1 :u16_from_word 90 :bytes_set_u16;
+        out 60 :u16_from_word 128 :u64_from_word :fpe_wr_u32_le;
+
+        // 2. PE Signature at 0x80: "PE\0\0"
+        out 128 :u16_from_word 80 :bytes_set_u16;
+        out 129 :u16_from_word 69 :bytes_set_u16;
+        out 130 :u16_from_word 0 :bytes_set_u16;
+        out 131 :u16_from_word 0 :bytes_set_u16;
+
+        // 3. COFF File Header at 0x84 (20 bytes)
+        // Machine = 0x8664 (AMD64)
+        out 132 :u16_from_word 134 100 :fpe_u16_hl :fpe_wr_u16_le;
+        // NumberOfSections = 2 (.text, .rdata)
+        out 134 :u16_from_word 2 :u16_from_word :fpe_wr_u16_le;
+        // TimeDateStamp = 0, PointerToSymbolTable = 0, NumberOfSymbols = 0 (already zeroed)
+        // SizeOfOptionalHeader = 240 (0x00F0) at 0x94 (148)
+        out 148 :u16_from_word 240 :u16_from_word :fpe_wr_u16_le;
+        // Characteristics = 0x0022 (EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE) at 0x96 (150)
+        out 150 :u16_from_word 34 :u16_from_word :fpe_wr_u16_le;
+
+        // 4. Optional Header PE32+ at 0x98 (152, 240 bytes)
+        // Magic = 0x020B (PE32+)
+        out 152 :u16_from_word 2 11 :fpe_u16_hl :fpe_wr_u16_le;
+        // MajorLinkerVersion = 14, MinorLinkerVersion = 0
+        out 154 :u16_from_word 14 :bytes_set_u16;
+        // SizeOfCode at 156 (0x9C)
+        out 156 :u16_from_word t_raw :fpe_u64_from_u16 :fpe_wr_u32_le;
+        // SizeOfInitializedData at 160 (0xA0)
+        out 160 :u16_from_word r_raw :fpe_u64_from_u16 :fpe_wr_u32_le;
+        // AddressOfEntryPoint = 0x1000 at 168 (0xA8)
+        out 168 :u16_from_word text_rva :fpe_wr_u32_le;
+        // BaseOfCode = 0x1000 at 172 (0xAC)
+        out 172 :u16_from_word text_rva :fpe_wr_u32_le;
+        // ImageBase = 0x0000000140000000 at 176 (0xB0)
+        out 176 :u16_from_word 0 0 0 1 64 0 0 0 :fpe_u64_be8 :fpe_wr_u64_le;
+        // SectionAlignment = 0x1000 at 184 (0xB8)
+        out 184 :u16_from_word sec_align :fpe_wr_u32_le;
+        // FileAlignment = 0x0200 at 188 (0xBC)
+        out 188 :u16_from_word file_align :fpe_wr_u32_le;
+        // MajorOperatingSystemVersion = 6 at 192 (0xC0)
+        out 192 :u16_from_word 6 :u16_from_word :fpe_wr_u16_le;
+        // MajorSubsystemVersion = 6 at 200 (0xC8)
+        out 200 :u16_from_word 6 :u16_from_word :fpe_wr_u16_le;
+        // SizeOfImage at 208 (0xD0)
+        out 208 :u16_from_word image_size :fpe_wr_u32_le;
+        // SizeOfHeaders = 0x0200 at 212 (0xD4)
+        out 212 :u16_from_word hdr_size :fpe_u64_from_u16 :fpe_wr_u32_le;
+        // Subsystem = 3 (WINDOWS_CUI) at 220 (0xDC)
+        out 220 :u16_from_word 3 :u16_from_word :fpe_wr_u16_le;
+        // DllCharacteristics = 0x8160 (HIGH_ENTROPY_VA|DYNAMIC_BASE|NX_COMPAT|TS_AWARE) at 222 (0xDE)
+        out 222 :u16_from_word 129 96 :fpe_u16_hl :fpe_wr_u16_le;
+        // SizeOfStackReserve = 0x100000 at 224 (0xE0)
+        out 224 :u16_from_word 0 16 0 0 :fpe_u64_be4 :fpe_wr_u64_le;
+        // SizeOfStackCommit = 0x1000 at 232 (0xE8)
+        out 232 :u16_from_word sec_align :fpe_wr_u64_le;
+        // SizeOfHeapReserve = 0x100000 at 240 (0xF0)
+        out 240 :u16_from_word 0 16 0 0 :fpe_u64_be4 :fpe_wr_u64_le;
+        // SizeOfHeapCommit = 0x1000 at 248 (0xF8)
+        out 248 :u16_from_word sec_align :fpe_wr_u64_le;
+        // NumberOfRvaAndSizes = 16 at 260 (0x104)
+        out 1 4 :fpe_u16_hl 16 :u64_from_word :fpe_wr_u32_le;
+
+        // 5. Section Header 0: ".text" at 0x188 (392, 40 bytes)
+        [s0::1 136 :fpe_u16_hl];
+        out s0 46 :bytes_set_u16;
+        out s0 1 :u16_from_word :u16_add 116 :bytes_set_u16;
+        out s0 2 :u16_from_word :u16_add 101 :bytes_set_u16;
+        out s0 3 :u16_from_word :u16_add 120 :bytes_set_u16;
+        out s0 4 :u16_from_word :u16_add 116 :bytes_set_u16;
+        // VirtualSize (+8)
+        out s0 8 :u16_from_word :u16_add t_vsize :fpe_wr_u32_le;
+        // VirtualAddress (+12)
+        out s0 12 :u16_from_word :u16_add text_rva :fpe_wr_u32_le;
+        // SizeOfRawData (+16)
+        out s0 16 :u16_from_word :u16_add t_raw :fpe_u64_from_u16 :fpe_wr_u32_le;
+        // PointerToRawData (+20) = 0x200
+        out s0 20 :u16_from_word :u16_add hdr_size :fpe_u64_from_u16 :fpe_wr_u32_le;
+        // Characteristics (+36) = 0x60000020 (CNT_CODE | MEM_EXECUTE | MEM_READ)
+        out s0 36 :u16_from_word :u16_add 96 0 0 32 :fpe_u64_be4 :fpe_wr_u32_le;
+
+        // 6. Section Header 1: ".rdata" at 0x1B0 (432, 40 bytes)
+        [s1::1 176 :fpe_u16_hl];
+        out s1 46 :bytes_set_u16;
+        out s1 1 :u16_from_word :u16_add 114 :bytes_set_u16;
+        out s1 2 :u16_from_word :u16_add 100 :bytes_set_u16;
+        out s1 3 :u16_from_word :u16_add 97 :bytes_set_u16;
+        out s1 4 :u16_from_word :u16_add 116 :bytes_set_u16;
+        out s1 5 :u16_from_word :u16_add 97 :bytes_set_u16;
+        // VirtualSize (+8)
+        out s1 8 :u16_from_word :u16_add r_vsize :fpe_wr_u32_le;
+        // VirtualAddress (+12)
+        out s1 12 :u16_from_word :u16_add rdata_rva :fpe_wr_u32_le;
+        // SizeOfRawData (+16)
+        out s1 16 :u16_from_word :u16_add r_raw :fpe_u64_from_u16 :fpe_wr_u32_le;
+        // PointerToRawData (+20) = 0x200 + t_raw
+        out s1 20 :u16_from_word :u16_add rdata_off :fpe_u64_from_u16 :fpe_wr_u32_le;
+        // Characteristics (+36) = 0x40000040 (CNT_INITIALIZED_DATA | MEM_READ)
+        out s1 36 :u16_from_word :u16_add 64 0 0 64 :fpe_u64_be4 :fpe_wr_u32_le;
+
+        // 7. Copy .text and .rdata payloads
+        out hdr_size text_code 0 :u16_from_word tlen :fpe_copy_bytes;
+        out rdata_off rdata_blob 0 :u16_from_word rlen :fpe_copy_bytes;
+
+        out;
+    }:{
+        0 :u16_from_word :bytes_new_u16;
+    };
+};

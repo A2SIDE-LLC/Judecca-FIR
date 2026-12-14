@@ -21,10 +21,13 @@ const MODULES: [&str; 9] = [
     "compiler",
 ];
 
-const EXT_MODULES: [&str; 3] = [
+const EXT_MODULES: [&str; 6] = [
     "fir_surface_5tier",
     "fir_forge_self",
     "fir_shield_self",
+    "fir_stdlib_self",
+    "fir_pe_self",
+    "fir_cli_tools_self",
 ];
 
 struct FnDef {

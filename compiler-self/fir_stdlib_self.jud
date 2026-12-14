@@ -1,0 +1,197 @@
+%u8;
+
+// Pure JUDECCA implementation of FIR Standard Library hostcall table
+// derivation (SplitMix64 Fisher-Yates shuffle) and Speck128/128 f64 bit-masking.
+//
+// Bit-exact parity with src/fir_stdlib.rs:
+//   - fir_stdlib_splitmix64_mix: SplitMix64 finalizer
+//   - fir_stdlib_speck128_block: 32-round Speck128/128 (ror8, rol3)
+//   - fir_stdlib_mask_f64_bits: Speck128/128 XOR pad for IEEE-754 f64 bits
+//   - fir_stdlib_hostcall_table: 24 SplitMix64-shuffled 16-bit hostcall IDs (48B LE)
+//   - fir_stdlib_hostcall_id: single hostcall ID lookup by canonical index (0..23)
+
+:fstd_u64_be8<b7:word b6:word b5:word b4:word b3:word b2:word b1:word b0:word> -> u64 {
+    [acc::b7 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    acc sh8 :u64_shl b6 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b5 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b4 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b3 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b2 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b1 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b0 :u64_from_word :u64_or;
+};
+
+:fstd_ror8<x:u64> -> u64 {
+    x 8 :u64_from_word :u64_shr
+    x 56 :u64_from_word :u64_shl :u64_or;
+};
+
+:fstd_rol3<x:u64> -> u64 {
+    x 3 :u64_from_word :u64_shl
+    x 61 :u64_from_word :u64_shr :u64_or;
+};
+
+:fstd_rd_u64_le<buf:bytes off:u16> -> u64 {
+    [acc::0 :u64_from_word];
+    [sh::0 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    [u1::1 :u16_from_word];
+    [p::off];
+    8 #{
+        [b::buf p :bytes_get_u16 :u64_from_word];
+        acc b sh :u64_shl :u64_or -> acc;
+        sh sh8 :u64_add -> sh;
+        p u1 :u16_add -> p;
+    };
+    acc;
+};
+
+:fstd_wr_u64_le<buf:bytes off:u16 val:u64> {
+    [v::val];
+    [sh8::8 :u64_from_word];
+    [m255::255 :u64_from_word];
+    [u1::1 :u16_from_word];
+    [p::off];
+    8 #{
+        buf p v m255 :u64_and :u64_to_word :bytes_set_u16;
+        v sh8 :u64_shr -> v;
+        p u1 :u16_add -> p;
+    };
+};
+
+// SplitMix64 mixing function (given already-incremented state z).
+:fir_stdlib_splitmix64_mix<z0:u64> -> u64 {
+    [c1::191 88 71 109 28 228 229 185 :fstd_u64_be8];
+    [c2::148 208 73 187 19 49 17 235 :fstd_u64_be8];
+    [z::z0];
+    z z 30 :u64_from_word :u64_shr :u64_xor c1 :u64_mul -> z;
+    z z 27 :u64_from_word :u64_shr :u64_xor c2 :u64_mul -> z;
+    z z 31 :u64_from_word :u64_shr :u64_xor;
+};
+
+// Advance SplitMix64 state stored in st_buf[0..8] LE and return mixed u64.
+:fstd_splitmix64_next<st_buf:bytes> -> u64 {
+    [gamma::158 55 121 185 127 74 124 21 :fstd_u64_be8];
+    [st::st_buf 0 :u16_from_word :fstd_rd_u64_le gamma :u64_add];
+    st_buf 0 :u16_from_word st :fstd_wr_u64_le;
+    st :fir_stdlib_splitmix64_mix;
+};
+
+// Speck128/128 single-block encryption -> 16-byte LE ciphertext [y, x].
+:fir_stdlib_speck128_block<k0:u64 k1:u64 pt0:u64 pt1:u64> -> bytes {
+    [rk::k0];
+    [l::k1];
+    [y::pt0];
+    [x::pt1];
+    [i::0 :u64_from_word];
+    [one::1 :u64_from_word];
+    32 #{
+        x :fstd_ror8 y :u64_add rk :u64_xor -> x;
+        y :fstd_rol3 x :u64_xor -> y;
+        l :fstd_ror8 rk :u64_add i :u64_xor -> l;
+        rk :fstd_rol3 l :u64_xor -> rk;
+        i one :u64_add -> i;
+    };
+    [out::16 :bytes_new];
+    out 0 :u16_from_word y :fstd_wr_u64_le;
+    out 8 :u16_from_word x :fstd_wr_u64_le;
+    out;
+};
+
+// Mask or unmask an IEEE-754 f64 bit pattern with Speck128/128.
+// key16 is a 16-byte buffer containing [k0, k1] in little-endian.
+:fir_stdlib_mask_f64_bits<bits:u64 key16:bytes slot:u64 isa_seed:u64> -> u64 {
+    [k0::key16 0 :u16_from_word :fstd_rd_u64_le];
+    [k1::key16 8 :u16_from_word :fstd_rd_u64_le];
+    [pad::k0 k1 slot isa_seed :fir_stdlib_speck128_block];
+    [p0::pad 0 :u16_from_word :fstd_rd_u64_le];
+    [p1::pad 8 :u16_from_word :fstd_rd_u64_le];
+    pad :bytes_free;
+    bits p0 :u64_xor p1 :u64_xor;
+};
+
+// Derive the 24 SplitMix64-shuffled 16-bit hostcall IDs for `isa_seed`.
+// Returns a 48-byte buffer of 24 little-endian u16 values in canonical order.
+:fir_stdlib_hostcall_table<isa_seed:u64> -> bytes {
+    [tag::70 73 82 83 84 68 76 66 :fstd_u64_be8];
+    [st_buf::8 :bytes_new];
+    st_buf 0 :u16_from_word isa_seed tag :u64_xor :fstd_wr_u64_le;
+
+    [m_raw::st_buf :fstd_splitmix64_next];
+    [m255::255 :u64_from_word];
+    [mask_lo::m_raw m255 :u64_and :u64_to_word];
+    [mask_hi::m_raw 8 :u64_from_word :u64_shr m255 :u64_and :u64_to_word 1 |];
+
+    [u1::1 :u16_from_word];
+    [u2::2 :u16_from_word];
+    [pool_cap::2 :u16_from_word 255 :u16_from_word :u16_mul u2 :u16_add];
+    [pool::pool_cap :bytes_new_u16];
+
+    // Fill 256-entry pool: v = (0x1000 + i) ^ base_mask; if v == 0 -> 0xffff
+    [idx::0 :u16_from_word];
+    [i_lo::0];
+    16 #{
+        16 #{
+            [v_lo::i_lo mask_lo ^];
+            [v_hi::16 mask_hi ^];
+            v_lo 0 = v_hi 0 = :and ?{
+                255 -> v_lo;
+                255 -> v_hi;
+            }:{
+                0 :drop;
+            };
+            [off::idx u2 :u16_mul];
+            pool off v_lo :bytes_set_u16;
+            pool off u1 :u16_add v_hi :bytes_set_u16;
+            idx u1 :u16_add -> idx;
+            i_lo 1 + -> i_lo;
+        };
+    };
+
+    // Fisher-Yates shuffle: i = 255 down to 1
+    [i_u16::255 :u16_from_word];
+    [i_u64::255 :u64_from_word];
+    [one64::1 :u64_from_word];
+    255 #{
+        [r::st_buf :fstd_splitmix64_next];
+        [bound::i_u64 one64 :u64_add];
+        [j_u64::r bound :u64_rem];
+        [j_u16::j_u64 :u64_to_word :u16_from_word];
+        [ioff::i_u16 u2 :u16_mul];
+        [joff::j_u16 u2 :u16_mul];
+        [a0::pool ioff :bytes_get_u16];
+        [a1::pool ioff u1 :u16_add :bytes_get_u16];
+        [b0::pool joff :bytes_get_u16];
+        [b1::pool joff u1 :u16_add :bytes_get_u16];
+        pool ioff b0 :bytes_set_u16;
+        pool ioff u1 :u16_add b1 :bytes_set_u16;
+        pool joff a0 :bytes_set_u16;
+        pool joff u1 :u16_add a1 :bytes_set_u16;
+        i_u16 u1 :u16_sub -> i_u16;
+        i_u64 one64 :u64_sub -> i_u64;
+    };
+
+    // Copy first 24 u16 entries (48 bytes) into output
+    [out::48 :bytes_new];
+    [k::0 :u16_from_word];
+    48 #{
+        out k pool k :bytes_get_u16 :bytes_set_u16;
+        k u1 :u16_add -> k;
+    };
+
+    pool :bytes_free;
+    st_buf :bytes_free;
+    out;
+};
+
+// Return a single shuffled 16-bit hostcall ID (canonical index 0..23).
+:fir_stdlib_hostcall_id<isa_seed:u64 idx:word> -> u16 {
+    [tbl::isa_seed :fir_stdlib_hostcall_table];
+    [off::idx :u16_from_word 2 :u16_from_word :u16_mul];
+    [lo::tbl off :bytes_get_u16 :u16_from_word];
+    [hi::tbl off 1 :u16_from_word :u16_add :bytes_get_u16 :u16_from_word];
+    tbl :bytes_free;
+    [u256::255 :u16_from_word 1 :u16_from_word :u16_add];
+    hi u256 :u16_mul lo :u16_add;
+};

@@ -1,0 +1,599 @@
+%u8;
+
+// Pure JUDECCA CLI developer tools helpers.
+// Provides:
+//   - cli_fmt_jds<src:bytes> -> bytes
+//       Canonical .jds formatter (4-space brace indentation, trimmed lines,
+//       collapsed blank lines, single trailing newline, string/comment aware).
+//   - cli_json_escape<src:bytes> -> bytes
+//       JSON string escaping for diagnostic fields.
+//   - cli_diag_ok_json<path:bytes fn_names:bytes digest_hex:bytes unused:word> -> bytes
+//       Structured JSON output for `check --json` on success.
+//   - cli_diag_err_json<code:bytes line:u16 col:u16 message:bytes> -> bytes
+//       Structured JSON output for `check --json` on failure.
+
+// =========================================================================
+// Section 0: Core u16 and byte-buffer utilities
+// =========================================================================
+
+:ct_u16_256<> -> u16 {
+    255 :u16_from_word 1 :u16_from_word :u16_add;
+};
+
+:ct_get_u16<buf:bytes off:u16> -> u16 {
+    [lo::buf off :bytes_get_u16];
+    [hi::buf off 1 :u16_from_word :u16_add :bytes_get_u16];
+    hi :u16_from_word :ct_u16_256 :u16_mul lo :u16_from_word :u16_add;
+};
+
+:ct_set_u16<buf:bytes off:u16 val:u16> {
+    [b256:: :ct_u16_256];
+    buf off val b256 :u16_rem :u16_to_word :bytes_set_u16;
+    buf off 1 :u16_from_word :u16_add val b256 :u16_div :u16_to_word :bytes_set_u16;
+};
+
+// State layout st (4 bytes):
+//   0..1 = output length (u16)
+//   2    = ok flag (1 = ok, 0 = overflow/error)
+//   3    = reserved
+
+:ct_is_ok<st:bytes> -> bool {
+    st 2 :u16_from_word :bytes_get_u16 1 =;
+};
+
+:ct_fail<st:bytes> {
+    st 2 :u16_from_word 0 :bytes_set_u16;
+};
+
+:ct_emit_b<out:bytes st:bytes b:word> {
+    st :ct_is_ok ?{
+        [olen::st 0 :u16_from_word :ct_get_u16];
+        [cap::out :bytes_len_u16];
+        olen cap :u16_lt ?{
+            out olen b :bytes_set_u16;
+            st 0 :u16_from_word olen 1 :u16_from_word :u16_add :ct_set_u16;
+        }:{
+            st :ct_fail;
+        };
+    }:{
+        0 :drop;
+    };
+};
+
+:ct_emit_2<out:bytes st:bytes b0:word b1:word> {
+    out st b0 :ct_emit_b;
+    out st b1 :ct_emit_b;
+};
+
+:ct_emit_3<out:bytes st:bytes b0:word b1:word b2:word> {
+    out st b0 :ct_emit_b;
+    out st b1 :ct_emit_b;
+    out st b2 :ct_emit_b;
+};
+
+:ct_emit_4<out:bytes st:bytes b0:word b1:word b2:word b3:word> {
+    out st b0 :ct_emit_b;
+    out st b1 :ct_emit_b;
+    out st b2 :ct_emit_b;
+    out st b3 :ct_emit_b;
+};
+
+:ct_emit_u16_dec<out:bytes st:bytes val:u16> {
+    [u0::0 :u16_from_word];
+    [u10::10 :u16_from_word];
+    val u0 :u16_eq ?{
+        out st 48 :ct_emit_b;
+    }:{
+        [digs::8 :u16_from_word :bytes_new_u16];
+        [n::0 :u16_from_word];
+        [v::val];
+        [u1::1 :u16_from_word];
+        8 #{
+            v u0 :u16_gt ?{
+                [d::v u10 :u16_rem :u16_to_word 48 +];
+                digs n d :bytes_set_u16;
+                n u1 :u16_add -> n;
+                v u10 :u16_div -> v;
+            }:{
+                0 :drop;
+            };
+        };
+        8 #{
+            n u0 :u16_gt ?{
+                n u1 :u16_sub -> n;
+                out st digs n :bytes_get_u16 :ct_emit_b;
+            }:{
+                0 :drop;
+            };
+        };
+        digs :bytes_free;
+    };
+};
+
+:ct_copy_prefix<buf:bytes len:u16> -> bytes {
+    [res::len :bytes_new_u16];
+    [u1::1 :u16_from_word];
+    [i::0 :u16_from_word];
+    255 #{
+        i len :u16_lt ?{
+            255 #{
+                i len :u16_lt ?{
+                    res i buf i :bytes_get_u16 :bytes_set_u16;
+                    i u1 :u16_add -> i;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+    res;
+};
+
+// =========================================================================
+// Section 1: JSON string escaping & structured diagnostic serialization
+// =========================================================================
+
+:ct_emit_json_byte<out:bytes st:bytes b:word> {
+    b 34 = ?{
+        out st 92 34 :ct_emit_2;
+    }:{
+        b 92 = ?{
+            out st 92 92 :ct_emit_2;
+        }:{
+            b 10 = ?{
+                out st 92 110 :ct_emit_2;
+            }:{
+                b 13 = ?{
+                    out st 92 114 :ct_emit_2;
+                }:{
+                    b 9 = ?{
+                        out st 92 116 :ct_emit_2;
+                    }:{
+                        b 32 < ?{
+                            out st 32 :ct_emit_b;
+                        }:{
+                            out st b :ct_emit_b;
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+:ct_emit_json_slice<out:bytes st:bytes src:bytes start:u16 slen:u16> {
+    [u1::1 :u16_from_word];
+    [i::0 :u16_from_word];
+    64 #{
+        i slen :u16_lt st :ct_is_ok :and ?{
+            255 #{
+                i slen :u16_lt st :ct_is_ok :and ?{
+                    [b::src start i :u16_add :bytes_get_u16];
+                    out st b :ct_emit_json_byte;
+                    i u1 :u16_add -> i;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+};
+
+// Public: escape arbitrary bytes for embedding inside a JSON string literal.
+:cli_json_escape<src:bytes> -> bytes {
+    [slen::src :bytes_len_u16];
+    [cap::slen 2 :u16_from_word :u16_mul 64 :u16_from_word :u16_add];
+    [out::cap :bytes_new_u16];
+    [st::4 :u16_from_word :bytes_new_u16];
+    st 2 :u16_from_word 1 :bytes_set_u16;
+
+    out st src 0 :u16_from_word slen :ct_emit_json_slice;
+
+    [olen::st :ct_is_ok ?{ st 0 :u16_from_word :ct_get_u16; }:{ 0 :u16_from_word; }];
+    [res::out olen :ct_copy_prefix];
+    out :bytes_free;
+    st :bytes_free;
+    res;
+};
+
+// Public: serialize `check --json` success payload:
+//   {"ok":true,"path":"<escaped>","functions":["f1","f2"],"digest":"<hex>"}
+// fn_names is newline-separated function names.
+:cli_diag_ok_json<path:bytes fn_names:bytes digest_hex:bytes unused:word> -> bytes {
+    unused :drop;
+    [plen::path :bytes_len_u16];
+    [flen::fn_names :bytes_len_u16];
+    [dlen::digest_hex :bytes_len_u16];
+    [cap::plen flen :u16_add dlen :u16_add 2 :u16_from_word :u16_mul :ct_u16_256 :u16_add];
+    [out::cap :bytes_new_u16];
+    [st::4 :u16_from_word :bytes_new_u16];
+    st 2 :u16_from_word 1 :bytes_set_u16;
+
+    // {"ok":true,"path":"
+    out st 123 34 111 107 :ct_emit_4;
+    out st 34 58 116 114 :ct_emit_4;
+    out st 117 101 44 34 :ct_emit_4;
+    out st 112 97 116 104 :ct_emit_4;
+    out st 34 58 34 :ct_emit_3;
+    out st path 0 :u16_from_word plen :ct_emit_json_slice;
+
+    // ","functions":[
+    out st 34 44 34 102 :ct_emit_4;
+    out st 117 110 99 116 :ct_emit_4;
+    out st 105 111 110 115 :ct_emit_4;
+    out st 34 58 91 :ct_emit_3;
+
+    // Emit each non-empty line in fn_names as a JSON string
+    [u0::0 :u16_from_word];
+    [u1::1 :u16_from_word];
+    [pos::0 :u16_from_word];
+    [count::0 :u16_from_word];
+    32 #{
+        pos flen :u16_lt st :ct_is_ok :and ?{
+            255 #{
+                pos flen :u16_lt st :ct_is_ok :and ?{
+                    [lstart::pos];
+                    [done::false];
+                    255 #{
+                        pos flen :u16_lt done :not :and ?{
+                            fn_names pos :bytes_get_u16 10 = ?{
+                                true -> done;
+                            }:{
+                                pos u1 :u16_add -> pos;
+                            };
+                        }:{
+                            0 :drop;
+                        };
+                    };
+                    [llen::pos lstart :u16_sub];
+                    llen u0 :u16_gt ?{
+                        count u0 :u16_gt ?{
+                            out st 44 :ct_emit_b;
+                        }:{
+                            0 :drop;
+                        };
+                        out st 34 :ct_emit_b;
+                        out st fn_names lstart llen :ct_emit_json_slice;
+                        out st 34 :ct_emit_b;
+                        count u1 :u16_add -> count;
+                    }:{
+                        0 :drop;
+                    };
+                    pos flen :u16_lt ?{
+                        pos u1 :u16_add -> pos;
+                    }:{
+                        0 :drop;
+                    };
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    // ],"digest":"
+    out st 93 44 34 100 :ct_emit_4;
+    out st 105 103 101 115 :ct_emit_4;
+    out st 116 34 58 34 :ct_emit_4;
+    out st digest_hex 0 :u16_from_word dlen :ct_emit_json_slice;
+
+    // "}
+    out st 34 125 :ct_emit_2;
+
+    [olen::st :ct_is_ok ?{ st 0 :u16_from_word :ct_get_u16; }:{ 0 :u16_from_word; }];
+    [res::out olen :ct_copy_prefix];
+    out :bytes_free;
+    st :bytes_free;
+    res;
+};
+
+// Public: serialize `check --json` error payload:
+//   {"ok":false,"code":"<code>","line":<line>,"col":<col>,"message":"<msg>"}
+:cli_diag_err_json<code:bytes line:u16 col:u16 message:bytes> -> bytes {
+    [clen::code :bytes_len_u16];
+    [mlen::message :bytes_len_u16];
+    [cap::clen mlen :u16_add 2 :u16_from_word :u16_mul :ct_u16_256 :u16_add];
+    [out::cap :bytes_new_u16];
+    [st::4 :u16_from_word :bytes_new_u16];
+    st 2 :u16_from_word 1 :bytes_set_u16;
+
+    // {"ok":false,"code":"
+    out st 123 34 111 107 :ct_emit_4;
+    out st 34 58 102 97 :ct_emit_4;
+    out st 108 115 101 44 :ct_emit_4;
+    out st 34 99 111 100 :ct_emit_4;
+    out st 101 34 58 34 :ct_emit_4;
+    out st code 0 :u16_from_word clen :ct_emit_json_slice;
+
+    // ","line":
+    out st 34 44 34 108 :ct_emit_4;
+    out st 105 110 101 34 :ct_emit_4;
+    out st 58 :ct_emit_b;
+    out st line :ct_emit_u16_dec;
+
+    // ,"col":
+    out st 44 34 99 111 :ct_emit_4;
+    out st 108 34 58 :ct_emit_3;
+    out st col :ct_emit_u16_dec;
+
+    // ,"message":"
+    out st 44 34 109 101 :ct_emit_4;
+    out st 115 115 97 103 :ct_emit_4;
+    out st 101 34 58 34 :ct_emit_4;
+    out st message 0 :u16_from_word mlen :ct_emit_json_slice;
+
+    // "}
+    out st 34 125 :ct_emit_2;
+
+    [olen::st :ct_is_ok ?{ st 0 :u16_from_word :ct_get_u16; }:{ 0 :u16_from_word; }];
+    [res::out olen :ct_copy_prefix];
+    out :bytes_free;
+    st :bytes_free;
+    res;
+};
+
+// =========================================================================
+// Section 2: Canonical .jds formatter
+// =========================================================================
+
+:ct_is_hws<b:word> -> bool {
+    b 32 = b 9 = :or b 13 = :or;
+};
+
+:ct_emit_indent<out:bytes st:bytes depth:u16> {
+    [u1::1 :u16_from_word];
+    [i::0 :u16_from_word];
+    64 #{
+        i depth :u16_lt st :ct_is_ok :and ?{
+            out st 32 32 32 32 :ct_emit_4;
+            i u1 :u16_add -> i;
+        }:{
+            0 :drop;
+        };
+    };
+};
+
+// Emit raw slice src[start..start+slen] to out.
+:ct_emit_raw_slice<out:bytes st:bytes src:bytes start:u16 slen:u16> {
+    [u1::1 :u16_from_word];
+    [i::0 :u16_from_word];
+    16 #{
+        i slen :u16_lt st :ct_is_ok :and ?{
+            255 #{
+                i slen :u16_lt st :ct_is_ok :and ?{
+                    out st src start i :u16_add :bytes_get_u16 :ct_emit_b;
+                    i u1 :u16_add -> i;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+};
+
+// Scan trimmed line src[start..start+slen] for { and } outside strings and // comments.
+// Writes counts into res_pair (4 bytes): 0..1 = opens, 2..3 = closes.
+:ct_scan_line_braces<src:bytes start:u16 slen:u16 res_pair:bytes> {
+    [u0::0 :u16_from_word];
+    [u1::1 :u16_from_word];
+    [opens::0 :u16_from_word];
+    [closes::0 :u16_from_word];
+    [in_str::false];
+    [esc::false];
+    [in_comment::false];
+    [i::0 :u16_from_word];
+    16 #{
+        i slen :u16_lt in_comment :not :and ?{
+            255 #{
+                i slen :u16_lt in_comment :not :and ?{
+                    [b::src start i :u16_add :bytes_get_u16];
+                    in_str ?{
+                        esc ?{
+                            false -> esc;
+                        }:{
+                            b 92 = ?{
+                                true -> esc;
+                            }:{
+                                b 34 = ?{
+                                    false -> in_str;
+                                }:{
+                                    0 :drop;
+                                };
+                            };
+                        };
+                    }:{
+                        b 34 = ?{
+                            true -> in_str;
+                        }:{
+                            b 47 = i u1 :u16_add slen :u16_lt :and ?{
+                                src start i :u16_add u1 :u16_add :bytes_get_u16 47 = ?{
+                                    true -> in_comment;
+                                }:{
+                                    0 :drop;
+                                };
+                            }:{
+                                b 123 = ?{
+                                    opens u1 :u16_add -> opens;
+                                }:{
+                                    b 125 = ?{
+                                        closes u1 :u16_add -> closes;
+                                    }:{
+                                        0 :drop;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                    i u1 :u16_add -> i;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+    res_pair u0 opens :ct_set_u16;
+    res_pair 2 :u16_from_word closes :ct_set_u16;
+};
+
+// Public: canonical .jds formatter.
+// - Normalizes CRLF -> LF
+// - Strips trailing whitespace
+// - Re-indents to 4 spaces per brace depth
+// - Collapses consecutive blank lines to at most 1 (no leading/trailing blank lines)
+// - Guarantees a single trailing newline
+:cli_fmt_jds<src:bytes> -> bytes {
+    [slen::src :bytes_len_u16];
+    [u0::0 :u16_from_word];
+    [u1::1 :u16_from_word];
+    [u2::2 :u16_from_word];
+
+    // Allocate output buffer: slen * 2 + 1024 (clamped to 64000)
+    [c_max::250 :u16_from_word :ct_u16_256 :u16_mul];
+    [c_half::117 :u16_from_word :ct_u16_256 :u16_mul];
+    [est::slen u2 :u16_mul 4 :u16_from_word :ct_u16_256 :u16_mul :u16_add];
+    [cap::slen c_half :u16_gt ?{ c_max; }:{ est; }];
+    [out::cap :bytes_new_u16];
+    [st::4 :u16_from_word :bytes_new_u16];
+    st u2 1 :bytes_set_u16;
+    [bc::4 :u16_from_word :bytes_new_u16];
+
+    [pos::0 :u16_from_word];
+    [indent::0 :u16_from_word];
+    [has_any::false];
+    [pending_blank::false];
+
+    64 #{
+        pos slen :u16_lt st :ct_is_ok :and ?{
+            255 #{
+                pos slen :u16_lt st :ct_is_ok :and ?{
+                    // Find end of current line
+                    [lstart::pos];
+                    [eol::false];
+                    16 #{
+                        pos slen :u16_lt eol :not :and ?{
+                            255 #{
+                                pos slen :u16_lt eol :not :and ?{
+                                    src pos :bytes_get_u16 10 = ?{
+                                        true -> eol;
+                                    }:{
+                                        pos u1 :u16_add -> pos;
+                                    };
+                                }:{
+                                    0 :drop;
+                                };
+                            };
+                        }:{
+                            0 :drop;
+                        };
+                    };
+                    [lend::pos];
+                    // Advance past \n if present
+                    pos slen :u16_lt ?{
+                        pos u1 :u16_add -> pos;
+                    }:{
+                        0 :drop;
+                    };
+
+                    // Trim leading horizontal whitespace
+                    [tstart::lstart];
+                    [lt_done::false];
+                    255 #{
+                        tstart lend :u16_lt lt_done :not :and ?{
+                            src tstart :bytes_get_u16 :ct_is_hws ?{
+                                tstart u1 :u16_add -> tstart;
+                            }:{
+                                true -> lt_done;
+                            };
+                        }:{
+                            0 :drop;
+                        };
+                    };
+
+                    // Trim trailing horizontal whitespace
+                    [tend::lend];
+                    [rt_done::false];
+                    255 #{
+                        tend tstart :u16_gt rt_done :not :and ?{
+                            src tend u1 :u16_sub :bytes_get_u16 :ct_is_hws ?{
+                                tend u1 :u16_sub -> tend;
+                            }:{
+                                true -> rt_done;
+                            };
+                        }:{
+                            0 :drop;
+                        };
+                    };
+
+                    [tlen::tend tstart :u16_sub];
+                    tlen u0 :u16_eq ?{
+                        has_any ?{
+                            true -> pending_blank;
+                        }:{
+                            0 :drop;
+                        };
+                    }:{
+                        pending_blank ?{
+                            out st 10 :ct_emit_b;
+                            false -> pending_blank;
+                        }:{
+                            0 :drop;
+                        };
+
+                        // Count leading '}' characters on the trimmed line
+                        [lead_close::0 :u16_from_word];
+                        [lc_done::false];
+                        16 #{
+                            lead_close tlen :u16_lt lc_done :not :and ?{
+                                src tstart lead_close :u16_add :bytes_get_u16 125 = ?{
+                                    lead_close u1 :u16_add -> lead_close;
+                                }:{
+                                    true -> lc_done;
+                                };
+                            }:{
+                                0 :drop;
+                            };
+                        };
+
+                        [line_indent::indent lead_close :u16_gt ?{ indent lead_close :u16_sub; }:{ u0; }];
+                        out st line_indent :ct_emit_indent;
+                        out st src tstart tlen :ct_emit_raw_slice;
+                        out st 10 :ct_emit_b;
+                        true -> has_any;
+
+                        // Update indent for subsequent lines
+                        src tstart tlen bc :ct_scan_line_braces;
+                        [opens::bc u0 :ct_get_u16];
+                        [closes::bc u2 :ct_get_u16];
+                        [sum_ind::indent opens :u16_add];
+                        sum_ind closes :u16_gt ?{
+                            sum_ind closes :u16_sub -> indent;
+                        }:{
+                            u0 -> indent;
+                        };
+                    };
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+
+    [olen::st :ct_is_ok ?{ st u0 :ct_get_u16; }:{ u0; }];
+    [res::out olen :ct_copy_prefix];
+    bc :bytes_free;
+    out :bytes_free;
+    st :bytes_free;
+    res;
+};
