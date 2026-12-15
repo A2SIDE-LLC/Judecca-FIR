@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.0.0"
+#define JUDECCA_SELFHOST_VERSION "1.1.0"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -563,7 +563,8 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
             "fir_cli_tools_self",
             "fir_pkg_self",
             "fir_sync_self",
-            "fir_json_http_self"
+            "fir_json_http_self",
+            "fir_arm64_self"
         };
         enum { N_EXT_MODS = (int)(sizeof(EXT_MODS) / sizeof(EXT_MODS[0])) };
         char mod_paths[N_EXT_MODS][4200];

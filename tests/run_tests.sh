@@ -14,7 +14,7 @@ fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/judecca_fir_test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-echo "[1/11] --version"
+echo "[1/12] --version"
 VER="$("$JUDECCA" --version)"
 echo "  $VER"
 case "$VER" in
@@ -22,7 +22,7 @@ case "$VER" in
   *) echo "FAIL: unexpected version string: $VER" >&2; exit 1 ;;
 esac
 
-echo "[2/11] check --json & fmt & init"
+echo "[2/12] check --json & fmt & init"
 cat > "$WORK/t42.jds" << 'JDS'
 word u8;
 
@@ -41,7 +41,7 @@ echo "$JSON" | grep -q '"ok":true'
 "$JUDECCA" init "$WORK/starter" >/dev/null
 test -f "$WORK/starter/src/main.jds"
 
-echo "[3/11] Personal Forge (FIRF1) dual-layer .j9 seal/unseal (Builder A vs Builder B)"
+echo "[3/12] Personal Forge (FIRF1) dual-layer .j9 seal/unseal (Builder A vs Builder B)"
 printf '%%u8;\n:main<> -> word { 77; };\n' > "$WORK/real.jud"
 printf '%%u8;\n:main<> -> word { 13; };\n' > "$WORK/decoy.jud"
 SEED_A="$(printf '%064d' 0 | tr '0' '1')"
@@ -52,12 +52,12 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 grep -q "77" "$WORK/unsealed_a.jud"
 grep -q "13" "$WORK/unsealed_b.jud"
 
-echo "[4/11] Pure JUDECCA Galaga (--with-stdlib, 0 lines of C)"
+echo "[4/12] Pure JUDECCA Galaga (--with-stdlib, 0 lines of C)"
 "$JUDECCA" build "$ROOT/examples/galaga.jds" --with-stdlib --function main -o "$WORK/galaga"
 set +e; JUDECCA_GUI_HEADLESS=1 JUDECCA_GUI_MAX_FRAMES=10 "$WORK/galaga"; RC_G=$?; set -e; test "$RC_G" -eq 0 -o "$RC_G" -eq 200
 echo "  galaga ELF64 OK ($(ls -lh "$WORK/galaga" | awk '{print $5}'))"
 
-echo "[5/11] FIR2 Shield Linux ELF64"
+echo "[5/12] FIR2 Shield Linux ELF64"
 "$JUDECCA" build "$WORK/t42.jds" --fir -o "$WORK/t42_fir"
 set +e
 "$WORK/t42_fir"
@@ -66,12 +66,12 @@ set -e
 test "$RC" -eq 42
 echo "  t42_fir exit=$RC PASS"
 
-echo "[6/11] FIR2 Shield Windows PE32+ (.exe)"
+echo "[6/12] FIR2 Shield Windows PE32+ (.exe)"
 "$JUDECCA" build "$WORK/t42.jds" --fir --target windows-x86_64 -o "$WORK/t42_fir.exe"
 head -c 2 "$WORK/t42_fir.exe" | grep -q "MZ"
 echo "  t42_fir.exe PE64 header PASS"
 
-echo "[7/11] FIRL: 2-of-2 server lease (ON=42 / OFF=denied)"
+echo "[7/12] FIRL: 2-of-2 server lease (ON=42 / OFF=denied)"
 KEY="$(printf '%02x' $(seq 1 32))"
 PORT=19489
 "$JUDECCA" firl-serve --bind "127.0.0.1:$PORT" --key-hex "$KEY" --max-requests 1 >/dev/null 2>&1 &
@@ -89,7 +89,7 @@ test "$RC_ON" -eq 42
 test "$RC_OFF" -ne 42
 echo "  firl-lease ON=$RC_ON OFF=$RC_OFF PASS"
 
-echo "[8/11] Rust-free self-rebuild fixed-point (v1 -> v2 -> v3, sha256(v2)==sha256(v3))"
+echo "[8/12] Rust-free self-rebuild fixed-point (v1 -> v2 -> v3, sha256(v2)==sha256(v3))"
 "$JUDECCA" selfc build-standalone "$WORK/judecca-v2" \
   --self-dir "$ROOT/compiler-self" --driver-c "$ROOT/runtime/selfhost_driver.c" >/dev/null
 "$WORK/judecca-v2" selfc build-standalone "$WORK/judecca-v3" \
@@ -99,7 +99,7 @@ SHA3="$(sha256sum "$WORK/judecca-v3" | awk '{print $1}')"
 test "$SHA2" = "$SHA3"
 echo "  sha256(v2)==sha256(v3)=$SHA2 PASS"
 
-echo "[9/11] Zero-Rust Package Manager (pkg init/add/build/run/lockfile tamper/remove)"
+echo "[9/12] Zero-Rust Package Manager (pkg init/add/build/run/lockfile tamper/remove)"
 PKG_BIN="$WORK/judecca-v3"
 mkdir -p "$WORK/pkg_test"
 (cd "$WORK/pkg_test" && "$PKG_BIN" pkg init mymath >/dev/null)
@@ -131,7 +131,7 @@ fi
 (cd "$WORK/pkg_test/myapp" && "$PKG_BIN" pkg remove mymath >/dev/null)
 echo "  pkg init/add/build(--fir=42)/tamper-reject/remove PASS"
 
-echo "[10/11] JSON Parser/Serializer + HTTP/1.1 Server/Client (0% Rust)"
+echo "[10/12] JSON Parser/Serializer + HTTP/1.1 Server/Client (0% Rust)"
 cat > "$WORK/http_srv.jds" << 'JDS'
 word u64;
 fn main() -> word {
@@ -151,7 +151,7 @@ wait "$HSRV_PID" 2>/dev/null || true
 test "$OUT_HTTP" = "42"
 echo "  JSON + HTTP/1.1 round-trip = $OUT_HTTP PASS"
 
-echo "[11/11] Multithreading (4 OS threads) + Atomics + Bounded MPMC Channels"
+echo "[11/12] Multithreading (4 OS threads) + Atomics + Bounded MPMC Channels"
 cat > "$WORK/mt.jds" << 'JDS'
 word u64;
 fn worker(id: word) -> word {
@@ -184,4 +184,11 @@ set -e
 test "$RC_MT" -eq 50
 echo "  4-thread + atomic + chan exit=$RC_MT PASS"
 
-echo "ALL 11 ZERO-RUST TESTS PASSED!"
+echo "[12/12] ARM64 Linux ELF64 & Apple Silicon macOS Mach-O 64-bit (--fir --target)"
+"$PKG_BIN" build "$WORK/t42.jds" --fir --target aarch64-linux -o "$WORK/t42_arm64_linux"
+"$PKG_BIN" build "$WORK/t42.jds" --fir --target aarch64-macos -o "$WORK/t42_arm64_macos"
+file "$WORK/t42_arm64_linux" | grep -q "ARM aarch64"
+file "$WORK/t42_arm64_macos" | grep -q "Mach-O 64-bit arm64"
+echo "  aarch64-linux ELF64 & aarch64-macos Mach-O PASS"
+
+echo "ALL 12 ZERO-RUST TESTS PASSED!"

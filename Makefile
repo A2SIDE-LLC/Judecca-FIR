@@ -1,5 +1,5 @@
 JUDECCA ?= ./judecca-selfhost
-RELEASE_URL := https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.0.0/judecca-selfhost-linux-x86_64
+RELEASE_URL := https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.1.0/judecca-selfhost-linux-x86_64
 
 .PHONY: download-seed selfhost galaga test clean
 

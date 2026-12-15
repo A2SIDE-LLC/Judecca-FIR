@@ -24,6 +24,8 @@ extern void judecca_fn_speck128_mac64(void) __attribute__((weak));
 extern void judecca_fn_fir_split_key_4shares(void) __attribute__((weak));
 extern void judecca_fn_fir_pack_fir2_container(void) __attribute__((weak));
 extern void judecca_fn_fir_emit_pe64_exe(void) __attribute__((weak));
+extern void judecca_fn_arm64_emit_elf64_fir2(void) __attribute__((weak));
+extern void judecca_fn_arm64_emit_macho_fir2(void) __attribute__((weak));
 
 static JudeccaRet firl_call_judecca_3(
     void *fn,
@@ -719,20 +721,30 @@ static int cmd_build_fir(int argc, char **argv) {
 
     if (!in_path || !out_path) {
         fprintf(stderr,
-            "Usage: %s build <in> -o <out> [--fir] [--target linux-x86_64|windows-x86_64] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n",
+            "Usage: %s build <in> -o <out> [--fir] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n",
             argv[0]);
         return 2;
     }
 
-    int target_windows = 0;
+    enum {
+        TARGET_LINUX_X86_64 = 0,
+        TARGET_WINDOWS_X86_64 = 1,
+        TARGET_AARCH64_LINUX = 2,
+        TARGET_AARCH64_MACOS = 3
+    };
+    int target_kind = TARGET_LINUX_X86_64;
     if (strcmp(target, "windows-x86_64") == 0) {
-        target_windows = 1;
+        target_kind = TARGET_WINDOWS_X86_64;
+    } else if (strcmp(target, "aarch64-linux") == 0 || strcmp(target, "linux-arm64") == 0) {
+        target_kind = TARGET_AARCH64_LINUX;
+    } else if (strcmp(target, "aarch64-macos") == 0 || strcmp(target, "macos-arm64") == 0) {
+        target_kind = TARGET_AARCH64_MACOS;
     } else if (strcmp(target, "linux-x86_64") != 0) {
-        fprintf(stderr, "unsupported target: %s (expected linux-x86_64 or windows-x86_64)\n", target);
+        fprintf(stderr, "unsupported target: %s (expected linux-x86_64, windows-x86_64, aarch64-linux, or aarch64-macos)\n", target);
         return 2;
     }
 
-    if (!fir_mode && !target_windows) {
+    if (!fir_mode && target_kind == TARGET_LINUX_X86_64) {
         return cmd_compile_single((void *)judecca_fn_compile_program_symbol_object, in_path, out_path, 1);
     }
 
@@ -888,7 +900,46 @@ static int cmd_build_fir(int argc, char **argv) {
     }
 
     /* 6. Emit target executable */
-    if (target_windows) {
+    if (target_kind == TARGET_AARCH64_LINUX || target_kind == TARGET_AARCH64_MACOS) {
+        void *emit_fn = (target_kind == TARGET_AARCH64_LINUX)
+            ? (void *)judecca_fn_arm64_emit_elf64_fir2
+            : (void *)judecca_fn_arm64_emit_macho_fir2;
+        const char *emit_name = (target_kind == TARGET_AARCH64_LINUX)
+            ? "arm64_emit_elf64_fir2"
+            : "arm64_emit_macho_fir2";
+        if (emit_fn == NULL) {
+            fprintf(stderr, "%s is not linked in this binary\n", emit_name);
+            free(fir2_blob);
+            return 1;
+        }
+        NativeMemoryContext ctx;
+        ctx_init(&ctx);
+        uint64_t hf = ctx_alloc_bytes(&ctx, fir2_blob, fir2_len);
+        free(fir2_blob);
+        if (hf == UINT64_MAX) {
+            ctx_destroy(&ctx);
+            return 1;
+        }
+        JudeccaRet r = call_judecca_1(emit_fn, &ctx, hf);
+        if (r.rdx != 0) {
+            fprintf(stderr, "%s trapped: rdx=0x%llx\n", emit_name, (unsigned long long)r.rdx);
+            ctx_destroy(&ctx);
+            return 1;
+        }
+        MemSlot *slot = ctx_resolve(&ctx, r.rax);
+        if (!slot || slot->len == 0) {
+            fprintf(stderr, "%s returned empty executable image\n", emit_name);
+            ctx_destroy(&ctx);
+            return 1;
+        }
+        int wr = write_entire_file(out_path, slot->data, slot->len);
+        ctx_destroy(&ctx);
+        if (wr != 0) return 1;
+        chmod(out_path, 0755);
+        return 0;
+    }
+
+    if (target_kind == TARGET_WINDOWS_X86_64) {
         if (judecca_fn_fir_emit_pe64_exe == NULL) {
             fprintf(stderr, "fir_emit_pe64_exe is not linked in this binary\n");
             free(fir2_blob);

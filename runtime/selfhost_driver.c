@@ -1360,7 +1360,7 @@ int main(int argc, char **argv) {
             "  %s forge-seal <real> <decoy> <seed64hex> <out.j9>\n"
             "  %s forge-unseal <sealed.j9> <seed64hex> <out>\n"
             "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>] -o <out>\n"
-            "  %s build <in> -o <out> --fir [--target linux-x86_64|windows-x86_64] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n"
+            "  %s build <in> -o <out> --fir [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n"
             "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>]\n"
             "  %s stdlib-table <seed-hex>\n"
             "  %s firl-serve --bind <addr:port> --key-hex <64-hex> [--max-requests N]\n"

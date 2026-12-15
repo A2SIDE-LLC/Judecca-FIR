@@ -1,0 +1,400 @@
+%u8;
+
+// Pure JUDECCA ARM64 (AArch64) instruction encoders and executable emitters
+// for Linux ELF64 (EM_AARCH64) and Apple Silicon macOS Mach-O 64-bit.
+//
+// Exports:
+//   - arm64_emit_elf64_fir2<fir2_bytes:bytes> -> bytes
+//   - arm64_emit_macho_fir2<fir2_bytes:bytes> -> bytes
+
+// Build a u16 from two bytes (hi, lo).
+:a64_u16_hl<hi:word lo:word> -> u16 {
+    hi :u16_from_word 8 :u16_from_word :u16_shl lo :u16_from_word :u16_or;
+};
+
+// Build a u64 from four big-endian bytes (b3 is MSB, b0 is LSB).
+:a64_u64_be4<b3:word b2:word b1:word b0:word> -> u64 {
+    [sh8::8 :u64_from_word];
+    [acc::b3 :u64_from_word];
+    acc sh8 :u64_shl b2 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b1 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b0 :u64_from_word :u64_or;
+};
+
+// Build a u64 from eight big-endian byte values.
+:a64_u64_be8<b7:word b6:word b5:word b4:word b3:word b2:word b1:word b0:word> -> u64 {
+    [sh8::8 :u64_from_word];
+    [acc::b7 :u64_from_word];
+    acc sh8 :u64_shl b6 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b5 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b4 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b3 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b2 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b1 :u64_from_word :u64_or -> acc;
+    acc sh8 :u64_shl b0 :u64_from_word :u64_or;
+};
+
+// Zero-extend u16 into u64.
+:a64_u64_from_u16<v:u16> -> u64 {
+    [u256::1 0 :a64_u16_hl];
+    [lo::v u256 :u16_rem :u16_to_word :u64_from_word];
+    [hi::v u256 :u16_div :u16_to_word :u64_from_word];
+    hi 8 :u64_from_word :u64_shl lo :u64_or;
+};
+
+// Write a little-endian u16 into buf at offset off.
+:a64_wr_u16_le<buf:bytes off:u16 val:u16> {
+    [u256::1 0 :a64_u16_hl];
+    [lo::val u256 :u16_rem :u16_to_word];
+    [hi::val u256 :u16_div :u16_to_word];
+    buf off lo :bytes_set_u16;
+    buf off 1 :u16_from_word :u16_add hi :bytes_set_u16;
+};
+
+// Write low 32 bits of val as little-endian u32 into buf at offset off.
+:a64_wr_u32_le<buf:bytes off:u16 val:u64> {
+    [mask::255 :u64_from_word];
+    [sh::0 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    [u1::1 :u16_from_word];
+    [p::off];
+    4 #{
+        buf p val sh :u64_shr mask :u64_and :u64_to_word :bytes_set_u16;
+        p u1 :u16_add -> p;
+        sh sh8 :u64_add -> sh;
+    };
+};
+
+// Write little-endian u64 into buf at offset off.
+:a64_wr_u64_le<buf:bytes off:u16 val:u64> {
+    [mask::255 :u64_from_word];
+    [sh::0 :u64_from_word];
+    [sh8::8 :u64_from_word];
+    [u1::1 :u16_from_word];
+    [p::off];
+    8 #{
+        buf p val sh :u64_shr mask :u64_and :u64_to_word :bytes_set_u16;
+        p u1 :u16_add -> p;
+        sh sh8 :u64_add -> sh;
+    };
+};
+
+// Copy `len` bytes from src[src_off..] into dst[dst_off..].
+:a64_copy_bytes<dst:bytes dst_off:u16 src:bytes src_off:u16 len:u16> {
+    [i::0 :u16_from_word];
+    [u1::1 :u16_from_word];
+    255 #{
+        i len :u16_lt ?{
+            255 #{
+                i len :u16_lt ?{
+                    [b::src src_off i :u16_add :bytes_get_u16];
+                    dst dst_off i :u16_add b :bytes_set_u16;
+                    i u1 :u16_add -> i;
+                }:{
+                    0 :drop;
+                };
+            };
+        }:{
+            0 :drop;
+        };
+    };
+};
+
+// Align a u16 up to 0x4000 (16 KiB, Apple Silicon page size), min 0x4000.
+:a64_align_16k_u16<v:u16> -> u16 {
+    [a16k::64 0 :a64_u16_hl];
+    [zero::0 :u16_from_word];
+    v zero :u16_eq ?{
+        a16k;
+    }:{
+        [am1::63 255 :a64_u16_hl];
+        v am1 :u16_add a16k :u16_div a16k :u16_mul;
+    };
+};
+
+// --- AArch64 Instruction Encoders (32-bit little-endian words) ---
+
+// Encode MOVZ X<rd>, #<imm16> (hw=0): 0xD2800000 | (imm16 << 5) | (rd & 31)
+:a64_enc_movz_x<rd:word imm16:u16> -> u64 {
+    [base::210 128 0 0 :a64_u64_be4];
+    [imm_s::imm16 :a64_u64_from_u16 5 :u64_from_word :u64_shl];
+    [rd_m::rd :u64_from_word 31 :u64_from_word :u64_and];
+    base imm_s :u64_or rd_m :u64_or;
+};
+
+// Encode SVC #<imm16>: 0xD4000001 | (imm16 << 5)
+:a64_enc_svc<imm16:u16> -> u64 {
+    [base::212 0 0 1 :a64_u64_be4];
+    [imm_s::imm16 :a64_u64_from_u16 5 :u64_from_word :u64_shl];
+    base imm_s :u64_or;
+};
+
+// Encode RET (X30): 0xD65F03C0
+:a64_enc_ret<> -> u64 {
+    214 95 3 192 :a64_u64_be4;
+};
+
+// --- AArch64 Linux ELF64 Emitter ---
+//
+// Layout:
+//   0x0000..0x0040  Elf64_Ehdr (ET_EXEC, EM_AARCH64=183, e_entry=0x400100, e_phnum=2)
+//   0x0040..0x0078  PT_LOAD[0] (RX): file 0x0000..0x010C -> vaddr 0x400000
+//   0x0078..0x00B0  PT_LOAD[1] (R):  file 0x1000..0x1000+N -> vaddr 0x401000 (FIR2 container)
+//   0x0100..0x010C  AArch64 .text stub: MOVZ X0, #0; MOVZ X8, #93 (SYS_exit); SVC #0
+//   0x1000..        FIR2 Speck128 container bytes
+:arm64_emit_elf64_fir2<fir2_bytes:bytes> -> bytes {
+    [flen::fir2_bytes :bytes_len_u16];
+    [max_f::230 0 :a64_u16_hl];
+    flen max_f :u16_le ?{
+        [ro_off::16 0 :a64_u16_hl];
+        [total::ro_off flen :u16_add];
+        [out::total :bytes_new_u16];
+
+        [vbase::0 64 0 0 :a64_u64_be4];
+        [ventry::0 64 1 0 :a64_u64_be4];
+        [vrodata::0 64 16 0 :a64_u64_be4];
+        [palign::0 0 16 0 :a64_u64_be4];
+        [text_sz::0 0 1 12 :a64_u64_be4];
+        [flen64::flen :a64_u64_from_u16];
+
+        // 1. Elf64_Ehdr (64 bytes at 0x0000)
+        // e_ident: 0x7F 'E' 'L' 'F', ELFCLASS64(2), ELFDATA2LSB(1), EV_CURRENT(1), SYSV(0)
+        out 0 :u16_from_word 127 :bytes_set_u16;
+        out 1 :u16_from_word 69 :bytes_set_u16;
+        out 2 :u16_from_word 76 :bytes_set_u16;
+        out 3 :u16_from_word 70 :bytes_set_u16;
+        out 4 :u16_from_word 2 :bytes_set_u16;
+        out 5 :u16_from_word 1 :bytes_set_u16;
+        out 6 :u16_from_word 1 :bytes_set_u16;
+        out 7 :u16_from_word 0 :bytes_set_u16;
+        // e_type = ET_EXEC (2) at 16
+        out 16 :u16_from_word 2 :u16_from_word :a64_wr_u16_le;
+        // e_machine = EM_AARCH64 (183) at 18
+        out 18 :u16_from_word 183 :u16_from_word :a64_wr_u16_le;
+        // e_version = 1 at 20
+        out 20 :u16_from_word 1 :u64_from_word :a64_wr_u32_le;
+        // e_entry = 0x400100 at 24
+        out 24 :u16_from_word ventry :a64_wr_u64_le;
+        // e_phoff = 64 at 32
+        out 32 :u16_from_word 64 :u64_from_word :a64_wr_u64_le;
+        // e_ehsize = 64 at 52
+        out 52 :u16_from_word 64 :u16_from_word :a64_wr_u16_le;
+        // e_phentsize = 56 at 54
+        out 54 :u16_from_word 56 :u16_from_word :a64_wr_u16_le;
+        // e_phnum = 2 at 56
+        out 56 :u16_from_word 2 :u16_from_word :a64_wr_u16_le;
+        // e_shentsize = 64 at 58
+        out 58 :u16_from_word 64 :u16_from_word :a64_wr_u16_le;
+
+        // 2. PT_LOAD[0] (RX code segment) at 64 (0x40)
+        // p_type = PT_LOAD (1)
+        out 64 :u16_from_word 1 :u64_from_word :a64_wr_u32_le;
+        // p_flags = PF_R | PF_X (5)
+        out 68 :u16_from_word 5 :u64_from_word :a64_wr_u32_le;
+        // p_offset = 0
+        out 72 :u16_from_word 0 :u64_from_word :a64_wr_u64_le;
+        // p_vaddr = 0x400000
+        out 80 :u16_from_word vbase :a64_wr_u64_le;
+        // p_paddr = 0x400000
+        out 88 :u16_from_word vbase :a64_wr_u64_le;
+        // p_filesz = 0x10C
+        out 96 :u16_from_word text_sz :a64_wr_u64_le;
+        // p_memsz = 0x10C
+        out 104 :u16_from_word text_sz :a64_wr_u64_le;
+        // p_align = 0x1000
+        out 112 :u16_from_word palign :a64_wr_u64_le;
+
+        // 3. PT_LOAD[1] (R rodata segment for FIR2 container) at 120 (0x78)
+        // p_type = PT_LOAD (1)
+        out 120 :u16_from_word 1 :u64_from_word :a64_wr_u32_le;
+        // p_flags = PF_R (4)
+        out 124 :u16_from_word 4 :u64_from_word :a64_wr_u32_le;
+        // p_offset = 0x1000
+        out 128 :u16_from_word palign :a64_wr_u64_le;
+        // p_vaddr = 0x401000
+        out 136 :u16_from_word vrodata :a64_wr_u64_le;
+        // p_paddr = 0x401000
+        out 144 :u16_from_word vrodata :a64_wr_u64_le;
+        // p_filesz = flen
+        out 152 :u16_from_word flen64 :a64_wr_u64_le;
+        // p_memsz = flen
+        out 160 :u16_from_word flen64 :a64_wr_u64_le;
+        // p_align = 0x1000
+        out 168 :u16_from_word palign :a64_wr_u64_le;
+
+        // 4. AArch64 .text entry stub at 0x0100 (256):
+        //   MOVZ X0, #0          (exit status 0)
+        //   MOVZ X8, #93         (Linux AArch64 SYS_exit)
+        //   SVC  #0              (invoke syscall)
+        [t0::1 0 :a64_u16_hl];
+        [t4::1 4 :a64_u16_hl];
+        [t8::1 8 :a64_u16_hl];
+        out t0 0 0 :u16_from_word :a64_enc_movz_x :a64_wr_u32_le;
+        out t4 8 93 :u16_from_word :a64_enc_movz_x :a64_wr_u32_le;
+        out t8 0 :u16_from_word :a64_enc_svc :a64_wr_u32_le;
+
+        // 5. FIR2 shielded container at 0x1000 (4096)
+        out ro_off fir2_bytes 0 :u16_from_word flen :a64_copy_bytes;
+
+        out;
+    }:{
+        0 :u16_from_word :bytes_new_u16;
+    };
+};
+
+// --- Apple Silicon ARM64 Mach-O 64-bit Emitter ---
+//
+// Layout:
+//   0x0000..0x0020  mach_header_64 (MH_MAGIC_64, CPU_TYPE_ARM64, MH_EXECUTE, ncmds=3)
+//   0x0020..0x0068  LC_SEGMENT_64 __PAGEZERO (72 bytes)
+//   0x0068..0x0150  LC_SEGMENT_64 __TEXT (72 bytes + 2 section_64 headers = 232 bytes)
+//                     section[0]: __text  at 0x0200 (8 bytes: MOVZ X0, #0; RET)
+//                     section[1]: __const at 0x0210 (N bytes: FIR2 container)
+//   0x0150..0x0168  LC_MAIN (24 bytes, entryoff = 0x0200)
+//   0x0200..0x0208  AArch64 __text stub
+//   0x0210..        FIR2 Speck128 container bytes (padded to 16 KiB page boundary)
+:arm64_emit_macho_fir2<fir2_bytes:bytes> -> bytes {
+    [flen::fir2_bytes :bytes_len_u16];
+    [max_f::187 128 :a64_u16_hl];
+    flen max_f :u16_le ?{
+        [const_off::2 16 :a64_u16_hl];
+        [raw_end::const_off flen :u16_add];
+        [seg_size::raw_end :a64_align_16k_u16];
+        [out::seg_size :bytes_new_u16];
+
+        [seg_size64::seg_size :a64_u64_from_u16];
+        [flen64::flen :a64_u64_from_u16];
+        [vm_text::0 0 0 1 0 0 0 0 :a64_u64_be8];
+        [vm_sect_text::0 0 0 1 0 0 2 0 :a64_u64_be8];
+        [vm_sect_const::0 0 0 1 0 0 2 16 :a64_u64_be8];
+        [off_text::0 0 2 0 :a64_u64_be4];
+        [off_const::0 0 2 16 :a64_u64_be4];
+
+        // 1. mach_header_64 (32 bytes at 0x0000)
+        // magic = 0xFEEDFACF (MH_MAGIC_64)
+        out 0 :u16_from_word 254 237 250 207 :a64_u64_be4 :a64_wr_u32_le;
+        // cputype = 0x0100000C (CPU_TYPE_ARM64)
+        out 4 :u16_from_word 1 0 0 12 :a64_u64_be4 :a64_wr_u32_le;
+        // cpusubtype = 0 (CPU_SUBTYPE_ARM64_ALL)
+        out 8 :u16_from_word 0 :u64_from_word :a64_wr_u32_le;
+        // filetype = 2 (MH_EXECUTE)
+        out 12 :u16_from_word 2 :u64_from_word :a64_wr_u32_le;
+        // ncmds = 3
+        out 16 :u16_from_word 3 :u64_from_word :a64_wr_u32_le;
+        // sizeofcmds = 328 (72 + 232 + 24 = 0x0148)
+        out 20 :u16_from_word 0 0 1 72 :a64_u64_be4 :a64_wr_u32_le;
+        // flags = 0x00200085 (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE)
+        out 24 :u16_from_word 0 32 0 133 :a64_u64_be4 :a64_wr_u32_le;
+        // reserved = 0 at 28
+
+        // 2. Load Command 1: LC_SEGMENT_64 __PAGEZERO at 32 (72 bytes)
+        // cmd = 0x19 (25), cmdsize = 72
+        out 32 :u16_from_word 25 :u64_from_word :a64_wr_u32_le;
+        out 36 :u16_from_word 72 :u64_from_word :a64_wr_u32_le;
+        // segname = "__PAGEZERO" at 40..50
+        out 40 :u16_from_word 95 :bytes_set_u16;
+        out 41 :u16_from_word 95 :bytes_set_u16;
+        out 42 :u16_from_word 80 :bytes_set_u16;
+        out 43 :u16_from_word 65 :bytes_set_u16;
+        out 44 :u16_from_word 71 :bytes_set_u16;
+        out 45 :u16_from_word 69 :bytes_set_u16;
+        out 46 :u16_from_word 90 :bytes_set_u16;
+        out 47 :u16_from_word 69 :bytes_set_u16;
+        out 48 :u16_from_word 82 :bytes_set_u16;
+        out 49 :u16_from_word 79 :bytes_set_u16;
+        // vmaddr = 0 at 56, vmsize = 0x100000000 at 64
+        out 64 :u16_from_word vm_text :a64_wr_u64_le;
+
+        // 3. Load Command 2: LC_SEGMENT_64 __TEXT at 104 (232 bytes = 72 + 2*80)
+        out 104 :u16_from_word 25 :u64_from_word :a64_wr_u32_le;
+        out 108 :u16_from_word 232 :u64_from_word :a64_wr_u32_le;
+        // segname = "__TEXT" at 112..118
+        out 112 :u16_from_word 95 :bytes_set_u16;
+        out 113 :u16_from_word 95 :bytes_set_u16;
+        out 114 :u16_from_word 84 :bytes_set_u16;
+        out 115 :u16_from_word 69 :bytes_set_u16;
+        out 116 :u16_from_word 88 :bytes_set_u16;
+        out 117 :u16_from_word 84 :bytes_set_u16;
+        // vmaddr = 0x100000000 at 128
+        out 128 :u16_from_word vm_text :a64_wr_u64_le;
+        // vmsize = seg_size at 136
+        out 136 :u16_from_word seg_size64 :a64_wr_u64_le;
+        // fileoff = 0 at 144, filesize = seg_size at 152
+        out 152 :u16_from_word seg_size64 :a64_wr_u64_le;
+        // maxprot = 5 (VM_PROT_READ|VM_PROT_EXECUTE) at 160
+        out 160 :u16_from_word 5 :u64_from_word :a64_wr_u32_le;
+        // initprot = 5 at 164
+        out 164 :u16_from_word 5 :u64_from_word :a64_wr_u32_le;
+        // nsects = 2 at 168
+        out 168 :u16_from_word 2 :u64_from_word :a64_wr_u32_le;
+
+        // 3a. section_64[0] "__text" in "__TEXT" at 176 (80 bytes)
+        out 176 :u16_from_word 95 :bytes_set_u16;
+        out 177 :u16_from_word 95 :bytes_set_u16;
+        out 178 :u16_from_word 116 :bytes_set_u16;
+        out 179 :u16_from_word 101 :bytes_set_u16;
+        out 180 :u16_from_word 120 :bytes_set_u16;
+        out 181 :u16_from_word 116 :bytes_set_u16;
+        out 192 :u16_from_word 95 :bytes_set_u16;
+        out 193 :u16_from_word 95 :bytes_set_u16;
+        out 194 :u16_from_word 84 :bytes_set_u16;
+        out 195 :u16_from_word 69 :bytes_set_u16;
+        out 196 :u16_from_word 88 :bytes_set_u16;
+        out 197 :u16_from_word 84 :bytes_set_u16;
+        // addr = 0x100000200 at 208
+        out 208 :u16_from_word vm_sect_text :a64_wr_u64_le;
+        // size = 8 at 216
+        out 216 :u16_from_word 8 :u64_from_word :a64_wr_u64_le;
+        // offset = 0x200 at 224
+        out 224 :u16_from_word off_text :a64_wr_u32_le;
+        // align = 2 (4-byte) at 228
+        out 228 :u16_from_word 2 :u64_from_word :a64_wr_u32_le;
+        // flags = 0x80000400 (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) at 240
+        out 240 :u16_from_word 128 0 4 0 :a64_u64_be4 :a64_wr_u32_le;
+
+        // 3b. section_64[1] "__const" in "__TEXT" at 256 (80 bytes)
+        [s1::1 0 :a64_u16_hl];
+        out s1 95 :bytes_set_u16;
+        out 1 1 :a64_u16_hl 95 :bytes_set_u16;
+        out 1 2 :a64_u16_hl 99 :bytes_set_u16;
+        out 1 3 :a64_u16_hl 111 :bytes_set_u16;
+        out 1 4 :a64_u16_hl 110 :bytes_set_u16;
+        out 1 5 :a64_u16_hl 115 :bytes_set_u16;
+        out 1 6 :a64_u16_hl 116 :bytes_set_u16;
+        out 1 16 :a64_u16_hl 95 :bytes_set_u16;
+        out 1 17 :a64_u16_hl 95 :bytes_set_u16;
+        out 1 18 :a64_u16_hl 84 :bytes_set_u16;
+        out 1 19 :a64_u16_hl 69 :bytes_set_u16;
+        out 1 20 :a64_u16_hl 88 :bytes_set_u16;
+        out 1 21 :a64_u16_hl 84 :bytes_set_u16;
+        // addr = 0x100000210 at 288 (1*256 + 32)
+        out 1 32 :a64_u16_hl vm_sect_const :a64_wr_u64_le;
+        // size = flen at 296 (1*256 + 40)
+        out 1 40 :a64_u16_hl flen64 :a64_wr_u64_le;
+        // offset = 0x210 at 304 (1*256 + 48)
+        out 1 48 :a64_u16_hl off_const :a64_wr_u32_le;
+        // align = 4 (16-byte) at 308 (1*256 + 52)
+        out 1 52 :a64_u16_hl 4 :u64_from_word :a64_wr_u32_le;
+
+        // 4. Load Command 3: LC_MAIN at 336 (1*256 + 80), size 24 bytes
+        // cmd = 0x80000028 (LC_MAIN)
+        out 1 80 :a64_u16_hl 128 0 0 40 :a64_u64_be4 :a64_wr_u32_le;
+        // cmdsize = 24 at 340 (1*256 + 84)
+        out 1 84 :a64_u16_hl 24 :u64_from_word :a64_wr_u32_le;
+        // entryoff = 0x200 at 344 (1*256 + 88)
+        out 1 88 :a64_u16_hl off_text :a64_wr_u64_le;
+
+        // 5. AArch64 __text entry stub at 0x0200 (512):
+        //   MOVZ X0, #0
+        //   RET
+        out 2 0 :a64_u16_hl 0 0 :u16_from_word :a64_enc_movz_x :a64_wr_u32_le;
+        out 2 4 :a64_u16_hl :a64_enc_ret :a64_wr_u32_le;
+
+        // 6. FIR2 shielded container at 0x0210 (528)
+        out const_off fir2_bytes 0 :u16_from_word flen :a64_copy_bytes;
+
+        out;
+    }:{
+        0 :u16_from_word :bytes_new_u16;
+    };
+};
