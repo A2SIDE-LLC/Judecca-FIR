@@ -597,6 +597,26 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { uint64_t _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_call3(_a0, _a1, _a2, _a3); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_call4")) {
                 sb_append_cstr(out, "    { uint64_t _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_call4(_a0, _a1, _a2, _a3, _a4); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_call_f64_1")) {
+                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_call_f64_1((int64_t)_a0, (int64_t)_a1); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_call_f64_2")) {
+                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_call_f64_2((int64_t)_a0, (int64_t)_a1, (int64_t)_a2); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_f64_from_milli")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_f64_from_milli((int64_t)_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_f64_to_milli")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_f64_to_milli((int64_t)_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_buf_alloc")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_alloc((int64_t)_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_buf_free")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_free((int64_t)_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_buf_ptr")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_ptr((int64_t)_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_buf_write_i64")) {
+                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_write_i64((int64_t)_a0, (int64_t)_a1, (int64_t)_a2); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_buf_read_i64")) {
+                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_read_i64((int64_t)_a0, (int64_t)_a1); }\n");
+            } else if (with_stdlib && jtok_eq(t, "ffi_buf_write_str")) {
+                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_write_str((int64_t)_a0, (int64_t)_a1, (const char *)(uintptr_t)_a2); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_close")) {
                 sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_close(_a0); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_open")) {
@@ -657,6 +677,20 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_present(); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_key")) {
                 sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_key(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_key_down")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_vk3d_key_down((int64_t)_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_mouse_x")) {
+                sb_append_cstr(out, "    { _st[_sp++] = (uint64_t)fir_vk3d_mouse_x(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_mouse_y")) {
+                sb_append_cstr(out, "    { _st[_sp++] = (uint64_t)fir_vk3d_mouse_y(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_mouse_btn")) {
+                sb_append_cstr(out, "    { _st[_sp++] = (uint64_t)fir_vk3d_mouse_btn(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_light")) {
+                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_vk3d_light((int64_t)_a0, (int64_t)_a1, (int64_t)_a2); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_tri")) {
+                sb_append_cstr(out, "    { uint64_t _a9=_st[--_sp],_a8=_st[--_sp],_a7=_st[--_sp],_a6=_st[--_sp],_a5=_st[--_sp],_a4=_st[--_sp],_a3=_st[--_sp],_a2=_st[--_sp],_a1=_st[--_sp],_a0=_st[--_sp]; _st[_sp++] = (uint64_t)fir_vk3d_tri((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6,(int64_t)_a7,(int64_t)_a8,(int64_t)_a9); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_load_spirv")) {
+                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_vk3d_load_spirv((const char *)(uintptr_t)_a0, (const char *)(uintptr_t)_a1); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_close")) {
                 sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_close(); }\n");
             } else if (with_stdlib && jtok_eq(t, "json_valid")) {

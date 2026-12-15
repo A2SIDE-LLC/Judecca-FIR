@@ -3,9 +3,23 @@
  * Self-contained Vulkan 1.x ABI definitions; does not require <vulkan/vulkan.h>.
  */
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #define FIR_VKAPI_PTR __stdcall
 #else
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
@@ -1440,6 +1454,7 @@ typedef struct FirVk3dState {
     void            (*sdl_destroy_win)(void *win);
     int             (*sdl_poll_event)(void *ev);
     const uint8_t  *(*sdl_get_kbd)(int *numkeys);
+    uint32_t        (*sdl_get_mouse)(int *x, int *y);
     int             (*sdl_vk_get_exts)(void *win, unsigned int *count, const char **names);
     int             (*sdl_vk_create_surf)(void *win, FirVkInstance inst, FirVkSurfaceKHR *surf);
 
@@ -1500,6 +1515,12 @@ typedef struct FirVk3dState {
     uint64_t fps_window_frames;
     uint64_t fps_current;
     int      dump_done;
+
+    /* Input state (keyboard 0..255 + mouse position & button bitmask) */
+    uint8_t  key_down[256];
+    int32_t  mouse_x;
+    int32_t  mouse_y;
+    int32_t  mouse_btn;
 
     /* Vulkan function pointers */
     FirPfnVkGetInstanceProcAddr                    vkGetInstanceProcAddr;
@@ -1576,6 +1597,24 @@ typedef struct FirVk3dState {
 } FirVk3dState;
 
 static FirVk3dState g_fir_vk3d;
+
+/* Directional light vector (normalized; persists across fir_vk3d_open) */
+static float g_fir_vk3d_light_dir[3] = { 0.35478791f, 0.86162778f, 0.35478791f };
+
+/* Custom SPIR-V shader override buffers (persists across fir_vk3d_open) */
+static uint32_t *g_fir_vk3d_custom_vert_spv  = NULL;
+static size_t    g_fir_vk3d_custom_vert_size = 0;
+static uint32_t *g_fir_vk3d_custom_frag_spv  = NULL;
+static size_t    g_fir_vk3d_custom_frag_size = 0;
+
+static float fir_vk3d_shade_normal(float nx, float ny, float nz) {
+    float d = nx * g_fir_vk3d_light_dir[0]
+            + ny * g_fir_vk3d_light_dir[1]
+            + nz * g_fir_vk3d_light_dir[2];
+    if (d < 0.25f) d = 0.25f;
+    if (d > 1.0f) d = 1.0f;
+    return d;
+}
 
 static int fir_vk3d_find_mem_type(uint32_t type_bits, FirVkFlags required) {
     uint32_t n = g_fir_vk3d.mem_props.memoryTypeCount;
@@ -1803,6 +1842,10 @@ uint64_t fir_vk3d_open(uint64_t w_arg, uint64_t h_arg) {
     FIR_VK3D_LOAD_SDL(sdl_vk_get_exts, "SDL_Vulkan_GetInstanceExtensions");
     FIR_VK3D_LOAD_SDL(sdl_vk_create_surf, "SDL_Vulkan_CreateSurface");
 #undef FIR_VK3D_LOAD_SDL
+    {
+        void *_pm = FIR_VK3D_DLSYM(slib, "SDL_GetMouseState");
+        if (_pm) memcpy(&g_fir_vk3d.sdl_get_mouse, &_pm, sizeof(g_fir_vk3d.sdl_get_mouse));
+    }
 
     {
         void *raw_gipa = FIR_VK3D_DLSYM(vlib, "vkGetInstanceProcAddr");
@@ -2309,12 +2352,17 @@ uint64_t fir_vk3d_open(uint64_t w_arg, uint64_t h_arg) {
         }
     }
 
-    /* SPIR-V 1.0 Shader Modules */
+    /* SPIR-V 1.0 Shader Modules (custom override if loaded via fir_vk3d_load_spirv) */
     FirVkShaderModuleCreateInfo vsm_ci;
     memset(&vsm_ci, 0, sizeof(vsm_ci));
     vsm_ci.sType = FIR_VK_STYPE_SHADER_MODULE_CREATE_INFO;
-    vsm_ci.codeSize = sizeof(FIR_VK3D_VERT_SPV);
-    vsm_ci.pCode = FIR_VK3D_VERT_SPV;
+    if (g_fir_vk3d_custom_vert_spv && g_fir_vk3d_custom_vert_size >= 20U) {
+        vsm_ci.codeSize = g_fir_vk3d_custom_vert_size;
+        vsm_ci.pCode = g_fir_vk3d_custom_vert_spv;
+    } else {
+        vsm_ci.codeSize = sizeof(FIR_VK3D_VERT_SPV);
+        vsm_ci.pCode = FIR_VK3D_VERT_SPV;
+    }
     if (g_fir_vk3d.vkCreateShaderModule(g_fir_vk3d.device, &vsm_ci, NULL, &g_fir_vk3d.vert_mod) != FIR_VK_SUCCESS) {
         fir_vk3d_cleanup();
         return 0ULL;
@@ -2323,8 +2371,13 @@ uint64_t fir_vk3d_open(uint64_t w_arg, uint64_t h_arg) {
     FirVkShaderModuleCreateInfo fsm_ci;
     memset(&fsm_ci, 0, sizeof(fsm_ci));
     fsm_ci.sType = FIR_VK_STYPE_SHADER_MODULE_CREATE_INFO;
-    fsm_ci.codeSize = sizeof(FIR_VK3D_FRAG_SPV);
-    fsm_ci.pCode = FIR_VK3D_FRAG_SPV;
+    if (g_fir_vk3d_custom_frag_spv && g_fir_vk3d_custom_frag_size >= 20U) {
+        fsm_ci.codeSize = g_fir_vk3d_custom_frag_size;
+        fsm_ci.pCode = g_fir_vk3d_custom_frag_spv;
+    } else {
+        fsm_ci.codeSize = sizeof(FIR_VK3D_FRAG_SPV);
+        fsm_ci.pCode = FIR_VK3D_FRAG_SPV;
+    }
     if (g_fir_vk3d.vkCreateShaderModule(g_fir_vk3d.device, &fsm_ci, NULL, &g_fir_vk3d.frag_mod) != FIR_VK_SUCCESS) {
         fir_vk3d_cleanup();
         return 0ULL;
@@ -2550,8 +2603,59 @@ uint64_t fir_vk3d_begin(uint64_t sky_rgb) {
         while (g_fir_vk3d.sdl_poll_event(ev)) {
             uint32_t ev_type = 0;
             memcpy(&ev_type, ev, sizeof(ev_type));
-            if (ev_type == 0x100U) g_fir_vk3d.quit = 1;
+            if (ev_type == 0x100U) {
+                g_fir_vk3d.quit = 1;
+            } else if (ev_type == 0x300U || ev_type == 0x301U) {
+                /* SDL_KEYDOWN (0x300) / SDL_KEYUP (0x301): keysym.sym at offset 20 */
+                int32_t sym = 0;
+                memcpy(&sym, ev + 20, sizeof(sym));
+                uint8_t pressed = (ev_type == 0x300U) ? 1U : 0U;
+                if (sym >= 0 && sym < 256) {
+                    g_fir_vk3d.key_down[sym] = pressed;
+                    if (sym >= 'a' && sym <= 'z') {
+                        g_fir_vk3d.key_down[sym - 32] = pressed;
+                    } else if (sym >= 'A' && sym <= 'Z') {
+                        g_fir_vk3d.key_down[sym + 32] = pressed;
+                    }
+                }
+                if (sym == 27 && pressed) {
+                    g_fir_vk3d.quit = 1;
+                }
+            } else if (ev_type == 0x400U) {
+                /* SDL_MOUSEMOTION: state@16, x@20, y@24 */
+                uint32_t st_mask = 0;
+                int32_t mx = 0, my = 0;
+                memcpy(&st_mask, ev + 16, sizeof(st_mask));
+                memcpy(&mx, ev + 20, sizeof(mx));
+                memcpy(&my, ev + 24, sizeof(my));
+                g_fir_vk3d.mouse_x = mx;
+                g_fir_vk3d.mouse_y = my;
+                g_fir_vk3d.mouse_btn = (int32_t)(st_mask & 0x7U);
+            } else if (ev_type == 0x401U || ev_type == 0x402U) {
+                /* SDL_MOUSEBUTTONDOWN (0x401) / SDL_MOUSEBUTTONUP (0x402): button@16, x@20, y@24 */
+                uint8_t btn = ev[16];
+                int32_t mx = 0, my = 0;
+                memcpy(&mx, ev + 20, sizeof(mx));
+                memcpy(&my, ev + 24, sizeof(my));
+                g_fir_vk3d.mouse_x = mx;
+                g_fir_vk3d.mouse_y = my;
+                if (btn >= 1U && btn <= 3U) {
+                    int32_t bit = 1 << (btn - 1U);
+                    if (ev_type == 0x401U) {
+                        g_fir_vk3d.mouse_btn |= bit;
+                    } else {
+                        g_fir_vk3d.mouse_btn &= ~bit;
+                    }
+                }
+            }
         }
+    }
+    if (g_fir_vk3d.sdl_get_mouse) {
+        int mx = 0, my = 0;
+        uint32_t mask = g_fir_vk3d.sdl_get_mouse(&mx, &my);
+        g_fir_vk3d.mouse_x = (int32_t)mx;
+        g_fir_vk3d.mouse_y = (int32_t)my;
+        g_fir_vk3d.mouse_btn = (int32_t)(mask & 0x7U);
     }
     if (g_fir_vk3d.sdl_get_kbd) {
         int numkeys = 0;
@@ -2591,15 +2695,26 @@ uint64_t fir_vk3d_box(
     float hz = (float)((double)(int64_t)sz * 0.0005);
     if (hx <= 0.0f || hy <= 0.0f || hz <= 0.0f) return 0ULL;
 
-    /* Precompute shaded face (r, g, b) triples once per box */
+    /* Precompute Lambertian shaded face (r, g, b) triples once per box */
     uint32_t rgb = (uint32_t)(color & 0xFFFFFFU);
     const float inv255 = 1.0f / 255.0f;
-    float br  = (float)((rgb >> 16) & 0xFFU) * inv255;
-    float bg  = (float)((rgb >> 8)  & 0xFFU) * inv255;
-    float bb  = (float)(rgb & 0xFFU) * inv255;
-    float r55 = br * 0.55f, g55 = bg * 0.55f, b55 = bb * 0.55f;
-    float r85 = br * 0.85f, g85 = bg * 0.85f, b85 = bb * 0.85f;
-    float r72 = br * 0.72f, g72 = bg * 0.72f, b72 = bb * 0.72f;
+    float br = (float)((rgb >> 16) & 0xFFU) * inv255;
+    float bg = (float)((rgb >> 8)  & 0xFFU) * inv255;
+    float bb = (float)(rgb & 0xFFU) * inv255;
+
+    float s_top    = fir_vk3d_shade_normal( 0.0f,  1.0f,  0.0f);
+    float s_bottom = fir_vk3d_shade_normal( 0.0f, -1.0f,  0.0f);
+    float s_front  = fir_vk3d_shade_normal( 0.0f,  0.0f,  1.0f);
+    float s_back   = fir_vk3d_shade_normal( 0.0f,  0.0f, -1.0f);
+    float s_right  = fir_vk3d_shade_normal( 1.0f,  0.0f,  0.0f);
+    float s_left   = fir_vk3d_shade_normal(-1.0f,  0.0f,  0.0f);
+
+    float rt = br * s_top,    gt = bg * s_top,    bt  = bb * s_top;
+    float rb = br * s_bottom, gb = bg * s_bottom, bbt = bb * s_bottom;
+    float rf = br * s_front,  gf = bg * s_front,  bf  = bb * s_front;
+    float rk = br * s_back,   gk = bg * s_back,   bk  = bb * s_back;
+    float rr = br * s_right,  gr = bg * s_right,  brr = bb * s_right;
+    float rl = br * s_left,   gl = bg * s_left,   bl  = bb * s_left;
 
     float x0 = cx - hx, x1 = cx + hx;
     float y0 = cy - hy, y1 = cy + hy;
@@ -2607,24 +2722,24 @@ uint64_t fir_vk3d_box(
 
     /* Direct sequential write of 36 vertices (6 faces) with single bounds check */
     float *dst = g_fir_vk3d.vb_ptr + (size_t)vc * 6U;
-    /* Top (+Y): 1.00 */
-    FIR_VK3D_WRITE_QUAD(dst, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, br, bg, bb);
-    /* Bottom (-Y): 0.55 -> tri1(x0z0, x1z1, x0z1), tri2(x0z0, x1z0, x1z1) */
-    dst[0]  = x0; dst[1]  = y0; dst[2]  = z0; dst[3]  = r55; dst[4]  = g55; dst[5]  = b55;
-    dst[6]  = x1; dst[7]  = y0; dst[8]  = z1; dst[9]  = r55; dst[10] = g55; dst[11] = b55;
-    dst[12] = x0; dst[13] = y0; dst[14] = z1; dst[15] = r55; dst[16] = g55; dst[17] = b55;
-    dst[18] = x0; dst[19] = y0; dst[20] = z0; dst[21] = r55; dst[22] = g55; dst[23] = b55;
-    dst[24] = x1; dst[25] = y0; dst[26] = z0; dst[27] = r55; dst[28] = g55; dst[29] = b55;
-    dst[30] = x1; dst[31] = y0; dst[32] = z1; dst[33] = r55; dst[34] = g55; dst[35] = b55;
+    /* Top (+Y) */
+    FIR_VK3D_WRITE_QUAD(dst, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, rt, gt, bt);
+    /* Bottom (-Y) -> tri1(x0z0, x1z1, x0z1), tri2(x0z0, x1z0, x1z1) */
+    dst[0]  = x0; dst[1]  = y0; dst[2]  = z0; dst[3]  = rb; dst[4]  = gb; dst[5]  = bbt;
+    dst[6]  = x1; dst[7]  = y0; dst[8]  = z1; dst[9]  = rb; dst[10] = gb; dst[11] = bbt;
+    dst[12] = x0; dst[13] = y0; dst[14] = z1; dst[15] = rb; dst[16] = gb; dst[17] = bbt;
+    dst[18] = x0; dst[19] = y0; dst[20] = z0; dst[21] = rb; dst[22] = gb; dst[23] = bbt;
+    dst[24] = x1; dst[25] = y0; dst[26] = z0; dst[27] = rb; dst[28] = gb; dst[29] = bbt;
+    dst[30] = x1; dst[31] = y0; dst[32] = z1; dst[33] = rb; dst[34] = gb; dst[35] = bbt;
     dst += 36;
-    /* Front (+Z): 0.85 */
-    FIR_VK3D_WRITE_QUAD(dst, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, r85, g85, b85);
-    /* Back (-Z): 0.85 */
-    FIR_VK3D_WRITE_QUAD(dst, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, r85, g85, b85);
-    /* Right (+X): 0.72 */
-    FIR_VK3D_WRITE_QUAD(dst, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, r72, g72, b72);
-    /* Left (-X): 0.72 */
-    FIR_VK3D_WRITE_QUAD(dst, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, r72, g72, b72);
+    /* Front (+Z) */
+    FIR_VK3D_WRITE_QUAD(dst, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, rf, gf, bf);
+    /* Back (-Z) */
+    FIR_VK3D_WRITE_QUAD(dst, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, rk, gk, bk);
+    /* Right (+X) */
+    FIR_VK3D_WRITE_QUAD(dst, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, rr, gr, brr);
+    /* Left (-X) */
+    FIR_VK3D_WRITE_QUAD(dst, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, rl, gl, bl);
 
     g_fir_vk3d.vert_count = vc + 36U;
     return 1ULL;
@@ -3047,4 +3162,181 @@ uint64_t fir_vk3d_key(uint64_t code) {
 uint64_t fir_vk3d_close(void) {
     fir_vk3d_cleanup();
     return 1ULL;
+}
+
+/* =========================================================================
+ * Vulkan 3D Engine Upgrades:
+ *  - Keyboard & mouse input getters (fir_vk3d_key_down, mouse_x/y/btn)
+ *  - Directional lighting (fir_vk3d_light)
+ *  - Arbitrary 3D triangle primitive (fir_vk3d_tri)
+ *  - Custom SPIR-V shader override (fir_vk3d_load_spirv)
+ * ========================================================================= */
+
+static int fir_vk3d_ascii_to_sdl_scancode(int key_ascii) {
+    if (key_ascii >= 'a' && key_ascii <= 'z') return 4 + (key_ascii - 'a');
+    if (key_ascii >= 'A' && key_ascii <= 'Z') return 4 + (key_ascii - 'A');
+    if (key_ascii >= '1' && key_ascii <= '9') return 30 + (key_ascii - '1');
+    if (key_ascii == '0') return 39;
+    switch (key_ascii) {
+        case 13:   return 40; /* Return */
+        case 27:   return 41; /* Escape */
+        case 8:    return 42; /* Backspace */
+        case 9:    return 43; /* Tab */
+        case ' ':  return 44; /* Space */
+        case '-':  return 45;
+        case '=':  return 46;
+        case '[':  return 47;
+        case ']':  return 48;
+        case '\\': return 49;
+        case ';':  return 51;
+        case '\'': return 52;
+        case '`':  return 53;
+        case ',':  return 54;
+        case '.':  return 55;
+        case '/':  return 56;
+        default:   return -1;
+    }
+}
+
+int64_t fir_vk3d_key_down(int64_t key_ascii) {
+    if (key_ascii < 0 || key_ascii >= 256) return 0;
+    int k = (int)key_ascii;
+    if (g_fir_vk3d.key_down[k]) return 1;
+    if (k >= 'A' && k <= 'Z' && g_fir_vk3d.key_down[k + 32]) return 1;
+    if (k >= 'a' && k <= 'z' && g_fir_vk3d.key_down[k - 32]) return 1;
+    if (g_fir_vk3d.initialized && g_fir_vk3d.sdl_get_kbd) {
+        int sc = fir_vk3d_ascii_to_sdl_scancode(k);
+        if (sc >= 0) {
+            int numkeys = 0;
+            const uint8_t *st = g_fir_vk3d.sdl_get_kbd(&numkeys);
+            if (st && sc < numkeys && st[sc]) return 1;
+        }
+    }
+    return 0;
+}
+
+int64_t fir_vk3d_mouse_x(void) {
+    return (int64_t)g_fir_vk3d.mouse_x;
+}
+
+int64_t fir_vk3d_mouse_y(void) {
+    return (int64_t)g_fir_vk3d.mouse_y;
+}
+
+int64_t fir_vk3d_mouse_btn(void) {
+    return (int64_t)g_fir_vk3d.mouse_btn;
+}
+
+int64_t fir_vk3d_light(int64_t dx_milli, int64_t dy_milli, int64_t dz_milli) {
+    double dx = (double)dx_milli * 0.001;
+    double dy = (double)dy_milli * 0.001;
+    double dz = (double)dz_milli * 0.001;
+    double len = sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-9) return 0;
+    g_fir_vk3d_light_dir[0] = (float)(dx / len);
+    g_fir_vk3d_light_dir[1] = (float)(dy / len);
+    g_fir_vk3d_light_dir[2] = (float)(dz / len);
+    return 1;
+}
+
+int64_t fir_vk3d_tri(
+    int64_t x0, int64_t y0, int64_t z0,
+    int64_t x1, int64_t y1, int64_t z1,
+    int64_t x2, int64_t y2, int64_t z2,
+    int64_t rgb
+) {
+    if (!g_fir_vk3d.initialized || !g_fir_vk3d.vb_ptr) return 0;
+    uint32_t vc = g_fir_vk3d.vert_count;
+    if (vc + 3U > FIR_VK3D_3D_MAX_VERTS) return 0;
+
+    float px0 = (float)((double)x0 * 0.001);
+    float py0 = (float)((double)y0 * 0.001);
+    float pz0 = (float)((double)z0 * 0.001);
+    float px1 = (float)((double)x1 * 0.001);
+    float py1 = (float)((double)y1 * 0.001);
+    float pz1 = (float)((double)z1 * 0.001);
+    float px2 = (float)((double)x2 * 0.001);
+    float py2 = (float)((double)y2 * 0.001);
+    float pz2 = (float)((double)z2 * 0.001);
+
+    float e1x = px1 - px0, e1y = py1 - py0, e1z = pz1 - pz0;
+    float e2x = px2 - px0, e2y = py2 - py0, e2z = pz2 - pz0;
+    float nx = e1y * e2z - e1z * e2y;
+    float ny = e1z * e2x - e1x * e2z;
+    float nz = e1x * e2y - e1y * e2x;
+    float nlen = sqrtf(nx * nx + ny * ny + nz * nz);
+    float shade = 0.25f;
+    if (nlen > 1e-7f) {
+        float inv_n = 1.0f / nlen;
+        shade = fir_vk3d_shade_normal(nx * inv_n, ny * inv_n, nz * inv_n);
+    }
+
+    uint32_t c = (uint32_t)((uint64_t)rgb & 0xFFFFFFU);
+    const float inv255 = 1.0f / 255.0f;
+    float cr = (float)((c >> 16) & 0xFFU) * inv255 * shade;
+    float cg = (float)((c >> 8)  & 0xFFU) * inv255 * shade;
+    float cb = (float)(c & 0xFFU)         * inv255 * shade;
+
+    float *dst = g_fir_vk3d.vb_ptr + (size_t)vc * 6U;
+    dst[0]  = px0; dst[1]  = py0; dst[2]  = pz0; dst[3]  = cr; dst[4]  = cg; dst[5]  = cb;
+    dst[6]  = px1; dst[7]  = py1; dst[8]  = pz1; dst[9]  = cr; dst[10] = cg; dst[11] = cb;
+    dst[12] = px2; dst[13] = py2; dst[14] = pz2; dst[15] = cr; dst[16] = cg; dst[17] = cb;
+
+    g_fir_vk3d.vert_count = vc + 3U;
+    return 1;
+}
+
+static uint32_t *fir_vk3d_read_spirv_file(const char *path, size_t *out_size) {
+    if (!path || path[0] == '\0' || !out_size) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long sz = ftell(f);
+    if (sz < 20L || sz > 1048576L || (sz % 4L) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    size_t nbytes = (size_t)sz;
+    uint32_t *buf = (uint32_t *)malloc(nbytes);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, nbytes, f);
+    fclose(f);
+    if (got != nbytes) {
+        free(buf);
+        return NULL;
+    }
+    if (buf[0] != 0x07230203U) {
+        free(buf);
+        return NULL;
+    }
+    *out_size = nbytes;
+    return buf;
+}
+
+int64_t fir_vk3d_load_spirv(const char *vert_spv_path, const char *frag_spv_path) {
+    size_t vsz = 0, fsz = 0;
+    uint32_t *vbuf = fir_vk3d_read_spirv_file(vert_spv_path, &vsz);
+    if (!vbuf) return 0;
+    uint32_t *fbuf = fir_vk3d_read_spirv_file(frag_spv_path, &fsz);
+    if (!fbuf) {
+        free(vbuf);
+        return 0;
+    }
+    free(g_fir_vk3d_custom_vert_spv);
+    free(g_fir_vk3d_custom_frag_spv);
+    g_fir_vk3d_custom_vert_spv  = vbuf;
+    g_fir_vk3d_custom_vert_size = vsz;
+    g_fir_vk3d_custom_frag_spv  = fbuf;
+    g_fir_vk3d_custom_frag_size = fsz;
+    return 1;
 }

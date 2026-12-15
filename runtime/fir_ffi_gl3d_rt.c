@@ -158,6 +158,145 @@ uint64_t fir_ffi_close(uint64_t lib_handle) {
 #endif
 }
 
+/* --- IEEE-754 f64 FFI Calling Conventions & Fixed-Point Milli Helpers --- */
+
+typedef double (*fir_ffi_f64_fn1_t)(double);
+typedef double (*fir_ffi_f64_fn2_t)(double, double);
+
+int64_t fir_ffi_call_f64_1(int64_t sym_h, int64_t a0_bits) {
+    if (sym_h < 1) return 0;
+    void *p = fir_ffi_resolve_sym((uint64_t)sym_h);
+    if (!p) return 0;
+    fir_ffi_f64_fn1_t fn;
+    memcpy(&fn, &p, sizeof(fn));
+    union { int64_t i; double d; } u0, ur;
+    u0.i = a0_bits;
+    ur.d = fn(u0.d);
+    return ur.i;
+}
+
+int64_t fir_ffi_call_f64_2(int64_t sym_h, int64_t a0_bits, int64_t a1_bits) {
+    if (sym_h < 1) return 0;
+    void *p = fir_ffi_resolve_sym((uint64_t)sym_h);
+    if (!p) return 0;
+    fir_ffi_f64_fn2_t fn;
+    memcpy(&fn, &p, sizeof(fn));
+    union { int64_t i; double d; } u0, u1, ur;
+    u0.i = a0_bits;
+    u1.i = a1_bits;
+    ur.d = fn(u0.d, u1.d);
+    return ur.i;
+}
+
+int64_t fir_ffi_f64_from_milli(int64_t milli) {
+    union { int64_t i; double d; } u;
+    u.d = (double)milli / 1000.0;
+    return u.i;
+}
+
+int64_t fir_ffi_f64_to_milli(int64_t f64_bits) {
+    union { int64_t i; double d; } u;
+    u.i = f64_bits;
+    if (!isfinite(u.d)) return 0;
+    double scaled = u.d * 1000.0;
+    if (scaled >= 9.0e18) return INT64_MAX;
+    if (scaled <= -9.0e18) return INT64_MIN;
+    return (int64_t)(scaled >= 0.0 ? (scaled + 0.5) : (scaled - 0.5));
+}
+
+/* --- Opaque C Struct/Buffer Handle Table (max 256 live buffers, bounds-checked) --- */
+
+#define FIR_FFI_MAX_BUFS     256U
+#define FIR_FFI_MAX_BUF_SIZE 16777216U
+
+typedef struct {
+    uint8_t *data;
+    size_t size;
+    int used;
+} FirFfiBufEntry;
+
+static FirFfiBufEntry g_ffi_bufs[FIR_FFI_MAX_BUFS];
+
+static FirFfiBufEntry *fir_ffi_resolve_buf(int64_t buf_h) {
+    if (buf_h < 1 || buf_h > (int64_t)FIR_FFI_MAX_BUFS) return NULL;
+    uint32_t idx = (uint32_t)(buf_h - 1);
+    if (!g_ffi_bufs[idx].used || !g_ffi_bufs[idx].data) return NULL;
+    return &g_ffi_bufs[idx];
+}
+
+int64_t fir_ffi_buf_alloc(int64_t size) {
+    if (size < 1) size = 1;
+    if (size > (int64_t)FIR_FFI_MAX_BUF_SIZE) size = (int64_t)FIR_FFI_MAX_BUF_SIZE;
+    uint32_t slot = FIR_FFI_MAX_BUFS;
+    for (uint32_t i = 0; i < FIR_FFI_MAX_BUFS; i++) {
+        if (!g_ffi_bufs[i].used) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot >= FIR_FFI_MAX_BUFS) return 0;
+    uint8_t *mem = (uint8_t *)calloc(1U, (size_t)size);
+    if (!mem) return 0;
+    g_ffi_bufs[slot].data = mem;
+    g_ffi_bufs[slot].size = (size_t)size;
+    g_ffi_bufs[slot].used = 1;
+    return (int64_t)(slot + 1U);
+}
+
+int64_t fir_ffi_buf_free(int64_t buf_h) {
+    if (buf_h < 1 || buf_h > (int64_t)FIR_FFI_MAX_BUFS) return 0;
+    uint32_t idx = (uint32_t)(buf_h - 1);
+    if (!g_ffi_bufs[idx].used) return 0;
+    if (g_ffi_bufs[idx].data) {
+        memset(g_ffi_bufs[idx].data, 0, g_ffi_bufs[idx].size);
+        free(g_ffi_bufs[idx].data);
+    }
+    g_ffi_bufs[idx].data = NULL;
+    g_ffi_bufs[idx].size = 0U;
+    g_ffi_bufs[idx].used = 0;
+    return 1;
+}
+
+int64_t fir_ffi_buf_ptr(int64_t buf_h) {
+    FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);
+    if (!b) return 0;
+    return (int64_t)(uintptr_t)b->data;
+}
+
+int64_t fir_ffi_buf_write_i64(int64_t buf_h, int64_t byte_off, int64_t val) {
+    FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);
+    if (!b || byte_off < 0) return 0;
+    size_t off = (size_t)byte_off;
+    if (off > b->size || (b->size - off) < sizeof(int64_t)) return 0;
+    memcpy(b->data + off, &val, sizeof(int64_t));
+    return 1;
+}
+
+int64_t fir_ffi_buf_read_i64(int64_t buf_h, int64_t byte_off) {
+    FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);
+    if (!b || byte_off < 0) return 0;
+    size_t off = (size_t)byte_off;
+    if (off > b->size || (b->size - off) < sizeof(int64_t)) return 0;
+    int64_t val = 0;
+    memcpy(&val, b->data + off, sizeof(int64_t));
+    return val;
+}
+
+int64_t fir_ffi_buf_write_str(int64_t buf_h, int64_t byte_off, const char *s) {
+    FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);
+    if (!b || !s || byte_off < 0) return -1;
+    size_t off = (size_t)byte_off;
+    if (off >= b->size) return -1;
+    size_t avail = b->size - off;
+    size_t slen = strlen(s);
+    size_t n = (slen < (avail - 1U)) ? slen : (avail - 1U);
+    if (n > 0U) {
+        memcpy(b->data + off, s, n);
+    }
+    b->data[off + n] = '\0';
+    return (int64_t)n;
+}
+
 /* =========================================================================
  * Part B: Hardware-Accelerated OpenGL 3D (gl3d_*) + Software 3D Z-Buffer
  * ========================================================================= */

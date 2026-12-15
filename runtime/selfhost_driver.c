@@ -1345,6 +1345,7 @@ static int cmd_compile_self(
 #include "fir_stdlib_bridge.c"
 #include "fir_wasm_emit.c"
 #include "selfhost_firl_web.c"
+#include "fir_embed_note.c"
 #include "selfhost_firl.c"
 #include "selfhost_cli_tools.c"
 #include "selfhost_pkg.c"
@@ -1407,6 +1408,33 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "forge-unseal") == 0 && argc == 5) {
         return cmd_forge_unseal(argv[2], argv[3], argv[4]);
     }
+    const char *embed_note_text = NULL;
+    const char *embed_note_file = NULL;
+    const char *embed_web_out = NULL;
+    const char *embed_out_path = NULL;
+    char *filtered_argv[128];
+    if (strcmp(argv[1], "build") == 0 && argc < 128) {
+        int fa = 0;
+        filtered_argv[fa++] = argv[0];
+        filtered_argv[fa++] = argv[1];
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--embed-note") == 0 && i + 1 < argc) {
+                embed_note_text = argv[++i];
+            } else if (strcmp(argv[i], "--embed-note-file") == 0 && i + 1 < argc) {
+                embed_note_file = argv[++i];
+            } else {
+                if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
+                    embed_out_path = argv[i + 1];
+                } else if (strcmp(argv[i], "--web-out") == 0 && i + 1 < argc) {
+                    embed_web_out = argv[i + 1];
+                }
+                filtered_argv[fa++] = argv[i];
+            }
+        }
+        filtered_argv[fa] = NULL;
+        argc = fa;
+        argv = filtered_argv;
+    }
     if (strcmp(argv[1], "build") == 0 && argc >= 4) {
         int is_fir_mode = 0;
         for (int i = 2; i < argc; i++) {
@@ -1417,7 +1445,25 @@ int main(int argc, char **argv) {
             }
         }
         if (is_fir_mode) {
-            return cmd_build_fir(argc, argv);
+            int frc = cmd_build_fir(argc, argv);
+            if (frc == 0 && (embed_note_text || embed_note_file)) {
+                char web_wasm_path[512];
+                const char *target_bin = embed_out_path;
+                if (!target_bin && embed_web_out) {
+                    snprintf(web_wasm_path, sizeof(web_wasm_path), "%s/app.wasm", embed_web_out);
+                    target_bin = web_wasm_path;
+                }
+                if (target_bin) {
+                    int erc = embed_note_file
+                        ? fir_embed_note_from_file(target_bin, embed_note_file)
+                        : fir_embed_note_into_file(target_bin, embed_note_text, strlen(embed_note_text));
+                    if (erc != 0) {
+                        fprintf(stderr, "error: failed to embed note into %s\n", target_bin);
+                        return 1;
+                    }
+                }
+            }
+            return frc;
         }
     }
     if (strcmp(argv[1], "firl-web-serve") == 0 && argc >= 2) {
@@ -1480,7 +1526,17 @@ int main(int argc, char **argv) {
             fprintf(stderr, "build/run requires input path (and -o <out> for build)\n");
             return 2;
         }
-        return cmd_build_or_run(do_run, in_path, out_path, with_stdlib, entry_fn, print_result, explicit_seed, has_explicit_seed);
+        int brc = cmd_build_or_run(do_run, in_path, out_path, with_stdlib, entry_fn, print_result, explicit_seed, has_explicit_seed);
+        if (brc == 0 && !do_run && out_path && (embed_note_text || embed_note_file)) {
+            int erc = embed_note_file
+                ? fir_embed_note_from_file(out_path, embed_note_file)
+                : fir_embed_note_into_file(out_path, embed_note_text, strlen(embed_note_text));
+            if (erc != 0) {
+                fprintf(stderr, "error: failed to embed note into %s\n", out_path);
+                return 1;
+            }
+        }
+        return brc;
     }
     fprintf(stderr, "invalid arguments\n");
     return 2;

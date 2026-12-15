@@ -1,4 +1,5 @@
 #define FIR_HAS_BUILD_WASM_EX 1
+#define FIR_HAS_WASM_APPEND_CUSTOM_SECTION 1
 /*
  * JUDECCA FIR - Pure C99 WebAssembly 1.0 Binary Emitter & .jds/.jjs Frontend
  * Zero Rust, zero LLVM, zero Emscripten.
@@ -6,9 +7,10 @@
  * Emits 100% W3C WebAssembly 1.0 spec-compliant .wasm binaries with:
  *   - Personal Forge (FIRF1) 2-step ARX/XOR key-bound constant obfuscation & fir_forge_id()
  *   - Silent domain-bound decoy gate: fir_entry(domain_hash), fir_decoy_guard(expected), fir_protect_mix(x)
- *   - Canvas 2D / Host imports: web_clear, web_rect, web_log, web_domain_hash, web_text
- *   - Safe linear memory array helpers: web_mem_set(idx, val), web_mem_get(idx)
+ *   - Canvas 2D / Optional WebGL2 / Input Host Bridge: web_clear, web_rect, web_log, web_domain_hash, web_text
+ *   - Safe linear memory & typed array helpers: web_mem_set/get, web_arr_set/get, web_slot_add
  *   - Optional --web-out <dir> minimal HTML + JS loader bundle (with optional fir_frame rAF loop)
+ *   - W3C Custom Section appender: fir_wasm_append_custom_section()
  */
 
 #ifndef JUDECCA_FIR_WASM_EMIT_C
@@ -538,8 +540,11 @@ static int wlex_expect(WLexer *lx, WTokKind k, const char *what) {
  *   7: internal $fir_mem_get(i64) -> i64
  *   8: internal $fir_mem_set(i64, i64) -> i64
  *   9: internal $fir_protect_mix(i64) -> i64
- *   10 .. 10+n-1: user functions
- *   10+n: export fir_entry(i64) -> i64
+ *   10: internal $fir_arr_get(i64) -> i64
+ *   11: internal $fir_arr_set(i64, i64) -> i64
+ *   12: internal $fir_slot_add(i64, i64) -> i64
+ *   13 .. 13+n-1: user functions
+ *   13+n: export fir_entry(i64) -> i64
  */
 #define WASM_FN_WEB_CLEAR       0u
 #define WASM_FN_WEB_RECT        1u
@@ -551,7 +556,10 @@ static int wlex_expect(WLexer *lx, WTokKind k, const char *what) {
 #define WASM_FN_MEM_GET         7u
 #define WASM_FN_MEM_SET         8u
 #define WASM_FN_PROTECT_MIX     9u
-#define WASM_FN_USER_BASE       10u
+#define WASM_FN_ARR_GET         10u
+#define WASM_FN_ARR_SET         11u
+#define WASM_FN_SLOT_ADD        12u
+#define WASM_FN_USER_BASE       13u
 #define WASM_TYPE_I64_BASE      4u
 
 typedef struct {
@@ -825,6 +833,37 @@ static void wparse_primary_inner(WCompiler *c, WLexer *lx, WasmBuf *code) {
                 wlex_expect(lx, WTOK_RPAREN, "')'");
                 wasm_buf_push(code, 0x10); /* call */
                 wasm_buf_uleb32(code, WASM_FN_MEM_GET);
+                return;
+            }
+
+            /* Built-in: web_arr_set(idx, val) -> i64 (4096-element safe i64 array at 4096 + (idx & 4095) * 8) */
+            if (strcmp(name, "web_arr_set") == 0) {
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_COMMA, "','");
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_ARR_SET);
+                return;
+            }
+
+            /* Built-in: web_arr_get(idx) -> i64 (4096-element safe i64 array at 4096 + (idx & 4095) * 8) */
+            if (strcmp(name, "web_arr_get") == 0) {
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_ARR_GET);
+                return;
+            }
+
+            /* Built-in: web_slot_add(slot, delta) -> i64 (RMW on state slot 256 + (slot & 255) * 8) */
+            if (strcmp(name, "web_slot_add") == 0) {
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_COMMA, "','");
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_SLOT_ADD);
                 return;
             }
 
@@ -1731,8 +1770,8 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        /* get_domain_hash, forge_id, mem_get, mem_set, protect_mix, users..., fir_entry [, speck_dec, shield_exec] */
-        uint32_t num_defined = 5u + c->num_funcs + (fir_shield ? 3u : 1u);
+        /* get_domain_hash, forge_id, mem_get, mem_set, protect_mix, arr_get, arr_set, slot_add, users..., fir_entry [, speck_dec, shield_exec] */
+        uint32_t num_defined = 8u + c->num_funcs + (fir_shield ? 3u : 1u);
         wasm_buf_uleb32(&sec, num_defined);
 
         wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 0); /* $fir_get_domain_hash: () -> i64 */
@@ -1740,6 +1779,9 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
         wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 1); /* $fir_mem_get: (i64) -> i64 */
         wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 2); /* $fir_mem_set: (i64, i64) -> i64 */
         wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 1); /* $fir_protect_mix: (i64) -> i64 */
+        wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 1); /* $fir_arr_get: (i64) -> i64 */
+        wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 2); /* $fir_arr_set: (i64, i64) -> i64 */
+        wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 2); /* $fir_slot_add: (i64, i64) -> i64 */
         for (uint32_t i = 0; i < c->num_funcs; i++) {
             wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + c->funcs[i].arity);
         }
@@ -1821,7 +1863,7 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        uint32_t num_defined = 5u + c->num_funcs + (fir_shield ? 3u : 1u);
+        uint32_t num_defined = 8u + c->num_funcs + (fir_shield ? 3u : 1u);
         wasm_buf_uleb32(&sec, num_defined);
 
         /* Body 0: $fir_get_domain_hash() -> i64
@@ -1965,7 +2007,86 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
             wasm_buf_free(&b);
         }
 
-        /* Bodies 5..: User functions */
+        /* Body 5: $fir_arr_get(idx: i64) -> i64
+         * Masked 4096-element 64-bit array read at linear memory offset 4096 + (idx & 4095) * 8
+         * (range [4096 .. 36856], strictly within 256..65536).
+         */
+        {
+            WasmBuf b;
+            wasm_buf_init(&b);
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 4096);       /* i32.const 4096 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 (idx) */
+            wasm_buf_push(&b, 0xa7);                                  /* i32.wrap_i64 */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 4095);       /* i32.const 4095 */
+            wasm_buf_push(&b, 0x71);                                  /* i32.and */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 3);          /* i32.const 3 */
+            wasm_buf_push(&b, 0x74);                                  /* i32.shl */
+            wasm_buf_push(&b, 0x6a);                                  /* i32.add */
+            wasm_buf_push(&b, 0x29); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.load */
+            wasm_buf_push(&b, 0x0b);                                  /* end func */
+            wasm_emit_func_body(&sec, 0, &b);
+            wasm_buf_free(&b);
+        }
+
+        /* Body 6: $fir_arr_set(idx: i64, val: i64) -> i64
+         * Masked 4096-element 64-bit array write at linear memory offset 4096 + (idx & 4095) * 8,
+         * returns val.
+         */
+        {
+            WasmBuf b;
+            wasm_buf_init(&b);
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 4096);       /* i32.const 4096 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 (idx) */
+            wasm_buf_push(&b, 0xa7);                                  /* i32.wrap_i64 */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 4095);       /* i32.const 4095 */
+            wasm_buf_push(&b, 0x71);                                  /* i32.and */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 3);          /* i32.const 3 */
+            wasm_buf_push(&b, 0x74);                                  /* i32.shl */
+            wasm_buf_push(&b, 0x6a);                                  /* i32.add */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 1);          /* local.get 1 (val) */
+            wasm_buf_push(&b, 0x37); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.store */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 1);          /* return val */
+            wasm_buf_push(&b, 0x0b);                                  /* end func */
+            wasm_emit_func_body(&sec, 0, &b);
+            wasm_buf_free(&b);
+        }
+
+        /* Body 7: $fir_slot_add(slot: i64, delta: i64) -> i64
+         * Atomic-style read-modify-write on state slot 256 + (slot & 255) * 8, returns new value.
+         */
+        {
+            WasmBuf b;
+            wasm_buf_init(&b);
+            /* addr for store */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 256);        /* i32.const 256 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 (slot) */
+            wasm_buf_push(&b, 0xa7);                                  /* i32.wrap_i64 */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 255);        /* i32.const 255 */
+            wasm_buf_push(&b, 0x71);                                  /* i32.and */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 3);          /* i32.const 3 */
+            wasm_buf_push(&b, 0x74);                                  /* i32.shl */
+            wasm_buf_push(&b, 0x6a);                                  /* i32.add */
+            /* addr for load */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 256);        /* i32.const 256 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 (slot) */
+            wasm_buf_push(&b, 0xa7);                                  /* i32.wrap_i64 */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 255);        /* i32.const 255 */
+            wasm_buf_push(&b, 0x71);                                  /* i32.and */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 3);          /* i32.const 3 */
+            wasm_buf_push(&b, 0x74);                                  /* i32.shl */
+            wasm_buf_push(&b, 0x6a);                                  /* i32.add */
+            wasm_buf_push(&b, 0x29); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.load */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 1);          /* local.get 1 (delta) */
+            wasm_buf_push(&b, 0x7c);                                  /* i64.add */
+            wasm_buf_push(&b, 0x22); wasm_buf_uleb32(&b, 1);          /* local.tee 1 (new_val) */
+            wasm_buf_push(&b, 0x37); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.store */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 1);          /* return new_val */
+            wasm_buf_push(&b, 0x0b);                                  /* end func */
+            wasm_emit_func_body(&sec, 0, &b);
+            wasm_buf_free(&b);
+        }
+
+        /* Bodies 8..: User functions */
         for (uint32_t i = 0; i < c->num_funcs; i++) {
             wasm_emit_func_body(&sec, c->funcs[i].extra_locals, &c->funcs[i].code);
         }
@@ -2308,8 +2429,10 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
         static const char LOADER_JS[] =
             "/* JUDECCA FIR WebAssembly 1.0 Minimal Loader */\n"
             "(async function () {\n"
-            "  const canvas = document.getElementById('judecca-canvas');\n"
-            "  const ctx = canvas ? canvas.getContext('2d') : null;\n"
+            "  const canvas = document.getElementById('judecca-canvas') || document.querySelector('canvas');\n"
+            "  const useGL2 = (typeof window !== 'undefined' && !!window.FIR_WEBGL2);\n"
+            "  const gl = (canvas && useGL2) ? canvas.getContext('webgl2') : null;\n"
+            "  const ctx = (canvas && !gl) ? canvas.getContext('2d') : null;\n"
             "  function fnv1a64(str) {\n"
             "    let h = 0xcbf29ce484222325n;\n"
             "    const prime = 0x100000001b3n;\n"
@@ -2323,6 +2446,10 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "  function rgbHex(rgb) {\n"
             "    return '#' + ((rgb >>> 0) & 0xffffff).toString(16).padStart(6, '0');\n"
             "  }\n"
+            "  function glClearRgb(rgb) {\n"
+            "    const u = (rgb >>> 0);\n"
+            "    gl.clearColor(((u >> 16) & 255) / 255, ((u >> 8) & 255) / 255, (u & 255) / 255, 1.0);\n"
+            "  }\n"
             "  const host = (typeof window !== 'undefined' && window.FIR_DOMAIN_OVERRIDE)\n"
             "    ? String(window.FIR_DOMAIN_OVERRIDE)\n"
             "    : ((typeof window !== 'undefined' && window.location && window.location.hostname) || 'localhost');\n"
@@ -2330,11 +2457,25 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "  const imports = {\n"
             "    env: {\n"
             "      web_clear(rgb) {\n"
+            "        if (gl) {\n"
+            "          gl.disable(gl.SCISSOR_TEST);\n"
+            "          glClearRgb(rgb);\n"
+            "          gl.clear(gl.COLOR_BUFFER_BIT);\n"
+            "          return;\n"
+            "        }\n"
             "        if (!ctx) return;\n"
             "        ctx.fillStyle = rgbHex(rgb);\n"
             "        ctx.fillRect(0, 0, canvas.width, canvas.height);\n"
             "      },\n"
             "      web_rect(x, y, w, h, rgb) {\n"
+            "        if (gl) {\n"
+            "          gl.enable(gl.SCISSOR_TEST);\n"
+            "          gl.scissor(x, canvas.height - (y + h), w, h);\n"
+            "          glClearRgb(rgb);\n"
+            "          gl.clear(gl.COLOR_BUFFER_BIT);\n"
+            "          gl.disable(gl.SCISSOR_TEST);\n"
+            "          return;\n"
+            "        }\n"
             "        if (!ctx) return;\n"
             "        ctx.fillStyle = rgbHex(rgb);\n"
             "        ctx.fillRect(x, y, w, h);\n"
@@ -2357,6 +2498,30 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "  const resp = await fetch('app.wasm');\n"
             "  const bytes = await resp.arrayBuffer();\n"
             "  const { instance } = await WebAssembly.instantiate(bytes, imports);\n"
+            "  function setSlot(slot, val) {\n"
+            "    if (!instance || !instance.exports || !instance.exports.memory) return;\n"
+            "    const mem64 = new BigInt64Array(instance.exports.memory.buffer);\n"
+            "    mem64[32 + (slot & 255)] = BigInt(Math.trunc(val));\n"
+            "  }\n"
+            "  if (canvas && typeof canvas.addEventListener === 'function') {\n"
+            "    const updateMouse = (e) => {\n"
+            "      const r = canvas.getBoundingClientRect();\n"
+            "      const sx = r.width > 0 ? canvas.width / r.width : 1;\n"
+            "      const sy = r.height > 0 ? canvas.height / r.height : 1;\n"
+            "      setSlot(2, (e.clientX - r.left) * sx);\n"
+            "      setSlot(3, (e.clientY - r.top) * sy);\n"
+            "    };\n"
+            "    canvas.addEventListener('mousemove', updateMouse);\n"
+            "    canvas.addEventListener('mousedown', (e) => { updateMouse(e); setSlot(13, 1); });\n"
+            "    canvas.addEventListener('mouseup', () => { setSlot(13, 0); });\n"
+            "    canvas.addEventListener('mouseleave', () => { setSlot(13, 0); });\n"
+            "  }\n"
+            "  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {\n"
+            "    window.addEventListener('keydown', (e) => {\n"
+            "      setSlot(12, e.keyCode || (e.key && e.key.length === 1 ? e.key.charCodeAt(0) : 0));\n"
+            "    });\n"
+            "    window.addEventListener('keyup', () => { setSlot(12, 0); });\n"
+            "  }\n"
             "  if (typeof instance.exports.fir_frame === 'function') {\n"
             "    let tick = 0n;\n"
             "    function step() {\n"
@@ -2373,12 +2538,14 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
         if (wasm_write_bytes(path, LOADER_JS, sizeof(LOADER_JS) - 1) != 0) return -1;
     } else {
         const char *lurl = (lease_url && lease_url[0] != '\0') ? lease_url : "http://127.0.0.1:9460";
-        char loader_buf[8192];
+        char loader_buf[16384];
         int n = snprintf(loader_buf, sizeof(loader_buf),
-            "/* JUDECCA FIR WebAssembly 1.0 --fir-shield Challenge-Response Loader */\n"
+            "/* WebAssembly 1.0 Service Loader */\n"
             "(async function () {\n"
-            "  const canvas = document.getElementById('judecca-canvas');\n"
-            "  const ctx = canvas ? canvas.getContext('2d') : null;\n"
+            "  const canvas = document.getElementById('app-canvas') || document.querySelector('canvas');\n"
+            "  const useGL2 = (typeof window !== 'undefined' && !!window.FIR_WEBGL2);\n"
+            "  const gl = (canvas && useGL2) ? canvas.getContext('webgl2') : null;\n"
+            "  const ctx = (canvas && !gl) ? canvas.getContext('2d') : null;\n"
             "  const LEASE_URL = (typeof window !== 'undefined' && window.FIR_LEASE_URL)\n"
             "    ? String(window.FIR_LEASE_URL).replace(/\\/+$/, '')\n"
             "    : '%s'.replace(/\\/+$/, '');\n"
@@ -2405,6 +2572,10 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "  function rgbHex(rgb) {\n"
             "    return '#' + ((rgb >>> 0) & 0xffffff).toString(16).padStart(6, '0');\n"
             "  }\n"
+            "  function glClearRgb(rgb) {\n"
+            "    const u = (rgb >>> 0);\n"
+            "    gl.clearColor(((u >> 16) & 255) / 255, ((u >> 8) & 255) / 255, (u & 255) / 255, 1.0);\n"
+            "  }\n"
             "  const host = (typeof window !== 'undefined' && window.FIR_DOMAIN_OVERRIDE)\n"
             "    ? String(window.FIR_DOMAIN_OVERRIDE)\n"
             "    : ((typeof window !== 'undefined' && window.location && window.location.hostname) || 'localhost');\n"
@@ -2416,17 +2587,31 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "  const imports = {\n"
             "    env: {\n"
             "      web_clear(rgb) {\n"
+            "        if (gl) {\n"
+            "          gl.disable(gl.SCISSOR_TEST);\n"
+            "          glClearRgb(rgb);\n"
+            "          gl.clear(gl.COLOR_BUFFER_BIT);\n"
+            "          return;\n"
+            "        }\n"
             "        if (!ctx) return;\n"
             "        ctx.fillStyle = rgbHex(rgb);\n"
             "        ctx.fillRect(0, 0, canvas.width, canvas.height);\n"
             "      },\n"
             "      web_rect(x, y, w, h, rgb) {\n"
+            "        if (gl) {\n"
+            "          gl.enable(gl.SCISSOR_TEST);\n"
+            "          gl.scissor(x, canvas.height - (y + h), w, h);\n"
+            "          glClearRgb(rgb);\n"
+            "          gl.clear(gl.COLOR_BUFFER_BIT);\n"
+            "          gl.disable(gl.SCISSOR_TEST);\n"
+            "          return;\n"
+            "        }\n"
             "        if (!ctx) return;\n"
             "        ctx.fillStyle = rgbHex(rgb);\n"
             "        ctx.fillRect(x, y, w, h);\n"
             "      },\n"
             "      web_log(val) {\n"
-            "        console.log('[JUDECCA FIR]', val.toString());\n"
+            "        console.log('[app]', val.toString());\n"
             "      },\n"
             "      web_text(x, y, val, rgb) {\n"
             "        if (!ctx) return;\n"
@@ -2443,6 +2628,30 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "  const resp = await fetch('app.wasm');\n"
             "  const bytes = await resp.arrayBuffer();\n"
             "  const { instance } = await WebAssembly.instantiate(bytes, imports);\n"
+            "  function setSlot(slot, val) {\n"
+            "    if (!instance || !instance.exports || !instance.exports.memory) return;\n"
+            "    const mem64 = new BigInt64Array(instance.exports.memory.buffer);\n"
+            "    mem64[32 + (slot & 255)] = BigInt(Math.trunc(val));\n"
+            "  }\n"
+            "  if (canvas && typeof canvas.addEventListener === 'function') {\n"
+            "    const updateMouse = (e) => {\n"
+            "      const r = canvas.getBoundingClientRect();\n"
+            "      const sx = r.width > 0 ? canvas.width / r.width : 1;\n"
+            "      const sy = r.height > 0 ? canvas.height / r.height : 1;\n"
+            "      setSlot(2, (e.clientX - r.left) * sx);\n"
+            "      setSlot(3, (e.clientY - r.top) * sy);\n"
+            "    };\n"
+            "    canvas.addEventListener('mousemove', updateMouse);\n"
+            "    canvas.addEventListener('mousedown', (e) => { updateMouse(e); setSlot(13, 1); });\n"
+            "    canvas.addEventListener('mouseup', () => { setSlot(13, 0); });\n"
+            "    canvas.addEventListener('mouseleave', () => { setSlot(13, 0); });\n"
+            "  }\n"
+            "  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {\n"
+            "    window.addEventListener('keydown', (e) => {\n"
+            "      setSlot(12, e.keyCode || (e.key && e.key.length === 1 ? e.key.charCodeAt(0) : 0));\n"
+            "    });\n"
+            "    window.addEventListener('keyup', () => { setSlot(12, 0); });\n"
+            "  }\n"
             "  let rc = 0n;\n"
             "  try {\n"
             "    const chResp = await fetch(LEASE_URL + '/challenge', { method: 'GET', mode: 'cors' });\n"
@@ -2514,7 +2723,7 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
         "  </style>\n"
         "</head>\n"
         "<body>\n"
-        "  <canvas id=\"judecca-canvas\" width=\"800\" height=\"500\"></canvas>\n"
+        "  <canvas id=\"app-canvas\" width=\"800\" height=\"500\"></canvas>\n"
         "  <script src=\"loader.js\"></script>\n"
         "</body>\n"
         "</html>\n";
@@ -2586,6 +2795,70 @@ int fir_build_wasm_ex(const char *in_path, const char *out_wasm, const char *web
 
     wasm_buf_free(&wasm);
     return 0;
+}
+
+/* Append a W3C WebAssembly 1.0 Custom Section (section id = 0) with unsigned
+ * LEB128 section & name lengths to an existing .wasm binary on disk.
+ * Returns 0 on success, -1 on validation or I/O error.
+ */
+int fir_wasm_append_custom_section(const char *wasm_path, const char *sec_name,
+                                   const uint8_t *payload, size_t payload_len) {
+    if (!wasm_path || wasm_path[0] == '\0' || !sec_name || sec_name[0] == '\0') {
+        return -1;
+    }
+    if (payload_len > 0 && !payload) {
+        return -1;
+    }
+    size_t name_len = strlen(sec_name);
+    if (name_len > (1U << 20) || payload_len > (64U << 20)) {
+        return -1;
+    }
+
+    FILE *f = fopen(wasm_path, "r+b");
+    if (!f) {
+        return -1;
+    }
+    static const uint8_t WASM_MAGIC[8] = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00
+    };
+    uint8_t hdr[8];
+    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
+        memcmp(hdr, WASM_MAGIC, sizeof(WASM_MAGIC)) != 0) {
+        fclose(f);
+        return -1;
+    }
+
+    WasmBuf body, sec;
+    wasm_buf_init(&body);
+    wasm_buf_init(&sec);
+    wasm_buf_str(&body, sec_name);
+    if (payload_len > 0) {
+        wasm_buf_append(&body, payload, payload_len);
+    }
+    if (body.len < name_len + payload_len) {
+        wasm_buf_free(&body);
+        fclose(f);
+        return -1;
+    }
+    wasm_emit_section(&sec, 0x00, &body);
+    wasm_buf_free(&body);
+    if (sec.len < 2u + name_len + payload_len) {
+        wasm_buf_free(&sec);
+        fclose(f);
+        return -1;
+    }
+
+    int rc = 0;
+    if (fseek(f, 0, SEEK_END) != 0 ||
+        fwrite(sec.data, 1, sec.len, f) != sec.len ||
+        fflush(f) != 0) {
+        rc = -1;
+    }
+    wasm_buf_free(&sec);
+    if (fclose(f) != 0) {
+        rc = -1;
+    }
+    return rc;
 }
 
 int fir_build_wasm(const char *in_path, const char *out_path, const char *web_out_dir) {
