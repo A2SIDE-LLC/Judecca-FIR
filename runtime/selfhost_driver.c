@@ -1368,7 +1368,7 @@ int main(int argc, char **argv) {
             "  %s fmt <file> [-w|--write]\n"
             "  %s init <dir>\n"
             "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]\n"
-            "  %s pkg <init|add|remove|install|list|build|run> ...\n"
+            "  %s pkg <init|add|remove|install|list|search|publish|serve|build|run> ...\n"
             "  %s --version\n",
             argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],
             argv[0], argv[0], argv[0], argv[0], argv[0],
