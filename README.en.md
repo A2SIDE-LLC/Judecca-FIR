@@ -2,6 +2,8 @@
   <img src="https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto" alt="Visitors" />
 </p>
 
+<br />
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/judecca-logo-dark.svg" />
@@ -10,13 +12,17 @@
   </picture>
 </p>
 
+<br />
+
 <p align="center">
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.1.0"><img alt="Release v1.1.0" src="https://img.shields.io/badge/release-v1.1.0-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
-  <img alt="Self-Hosted 825 fn" src="https://img.shields.io/badge/self--host-860%20fn-1E2430?style=flat-square" />
+  <img alt="Self-Hosted 860 fn" src="https://img.shields.io/badge/self--host-860%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O-1E2430?style=flat-square" />
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1E2430?style=flat-square" /></a>
 </p>
+
+<br />
 
 <p align="center"><a href="README.md">日本語</a> · <strong>English</strong> · <a href="README.ko.md">한국어</a></p>
 
@@ -25,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.1.0">v1.0.0 Standalone Binary</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.1.0">v1.1.0 Standalone Binary</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -36,11 +42,13 @@
 
 <div align="center">
 
-| **0.67 ms** | **18.2 KB** | **1.9 MB · 0% Rust** | **0 Lines of C · 40 KB** |
+| **0.67 ms** | **18.2 KB** | **2.0 MB · 0% Rust** | **0 Lines of C · 40 KB** |
 | :---: | :---: | :---: | :---: |
 | FIR2 Median Runtime (faster than `cc -O2`) | Speck128 + 46-handler VM ELF64 | `libc.so.6`-only Standalone Self-Host | Pure `.jds` 60 FPS Galaga |
 
 </div>
+
+<br />
 
 ---
 
@@ -65,7 +73,7 @@
 
 ## What is Judecca FIR?
 
-**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.0.0`, **0% Rust on `main`**, **no LLVM**) built around a simple inversion of how compilers normally work:
+**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.1.0`, **0% Rust on `main`**, **no LLVM**) built around a simple inversion of how compilers normally work:
 
 > **Effortless and C-fast for the author — silently deceptive to copy-pasters, and structurally hostile to generic reverse-engineering tools.**
 
@@ -75,7 +83,7 @@ Most toolchains force you to pick one side of a painful trade-off:
 |---|---|---|---|---|
 | **Ordinary Compiler** (C / Rust / Go) | Great | Fast | Small | Anyone can copy source or disassemble directly |
 | **Third-Party Packer / Obfuscator** | Painful | Slow | Bloated | One generic unpacker breaks every user's binary |
-| **Judecca FIR (`v1.0.0`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **Per-builder 256-bit Forge ISA + silent decoy `.j9` + Speck128 `FIR2`** |
+| **Judecca FIR (`v1.1.0`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **Per-builder 256-bit Forge ISA + silent decoy `.j9` + Speck128 `FIR2`** |
 
 ---
 
@@ -108,7 +116,7 @@ Every word in the official name maps directly to a concrete layer in the compile
    - With `--fir-lease`, execution requires a live 2-of-2 cryptographic lease from `firl-serve`; offline or expired runs fail closed with exit code `5`.
    - Because no two builders share the same opcode/hostcall permutation, a generic unpacker written for one user's binary breaks on everyone else's.
 3. **R — Release (MIT Open Source, 0% Rust Self-Hosted)**
-   - Fully open source under the **MIT License**. Anyone can inspect every line of the **16 pure `.jud` compiler modules (825 functions)**, run the 8-test verification suite, and rebuild the compiler itself bit-for-bit without `rustc` or `cargo`.
+   - Fully open source under the **MIT License**. Anyone can inspect every line of the **19 pure `.jud` compiler modules (860 functions)**, run the 8-test verification suite, and rebuild the compiler itself bit-for-bit without `rustc` or `cargo`.
 
 ---
 
@@ -119,7 +127,7 @@ Judecca FIR grew out of three stubborn engineering questions:
 1. **Can "copied code produces different results for anyone else" actually work in a real language?**
    Fiction and esolang lore often imagine a language where copying someone's code verbatim refuses to reproduce their program. We wanted to make that real — *without* turning programming into torture for the author.
 2. **Can a compiler be genuinely self-hosted with 0% dependency on its bootstrap language?**
-   We started with a Rust stage-0 seed (`bootstrap-rust`), rewrote the entire compiler — 5-tier frontend, lexer, parser, IR, optimizer, x86-64 codegen, ELF64 emitter, Windows PE32+ `.exe` emitter, Speck128 `FIR2` shield, `FIRF1` Personal Forge, stdlib table builder, and JSON IDE diagnostics — into **16 pure `.jud` modules (825 functions)**, verified byte-identical self-rebuilds (`sha256(a) == sha256(b)`), and graduated `main` to **0 Rust files**.
+   We started with a Rust stage-0 seed (`bootstrap-rust`), rewrote the entire compiler — 5-tier frontend, lexer, parser, IR, optimizer, x86-64 codegen, ELF64 emitter, Windows PE32+ `.exe` emitter, Speck128 `FIR2` shield, `FIRF1` Personal Forge, stdlib table builder, and JSON IDE diagnostics — into **19 pure `.jud` modules (860 functions)**, verified byte-identical self-rebuilds (`sha256(a) == sha256(b)`), and graduated `main` to **0 Rust files**.
 3. **Can one language serve humans, AI agents, and stealth distribution simultaneously?**
    Humans like clean Rust/C-style syntax (`.jds`). AI agents excel at unambiguous S-expressions (`.jai`). Compilers love compact postfix IR (`.jud`). Sealed distribution wants dual-layer `.j9` and invisible `Ghost`. Instead of fighting over one syntax, JUDECCA gives you **all five over one canonical IR**.
 
@@ -134,7 +142,7 @@ Judecca FIR grew out of three stubborn engineering questions:
 </p>
 
 ```bash
-make download-seed   # fetches v1.0.0 judecca-selfhost (1.9 MB, 0% Rust)
+make download-seed   # fetches v1.1.0 judecca-selfhost (2.0 MB, 0% Rust)
 make galaga
 ./galaga
 ```
@@ -172,12 +180,12 @@ flowchart LR
 
 ## Try It Yourself — Reproducible Proofs (No Rust Required)
 
-### 1. Download the `v1.0.0` Standalone Compiler (1.9 MB, `libc.so.6` only)
+### 1. Download the `v1.1.0` Standalone Compiler (2.0 MB, `libc.so.6` only)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
 make download-seed
-./judecca-selfhost --version   # -> judecca-selfhost 1.0.0
+./judecca-selfhost --version   # -> judecca-selfhost 1.1.0
 ```
 
 ### 2. Prove Personal Forge Isolation (Same File, Different Builders)
@@ -228,12 +236,12 @@ make test       # runs all 8 end-to-end tests in ~12 seconds with 0 calls to rus
 ## FAQ — The Questions Everyone Asks
 
 ### Q. Is `judecca-selfhost` really 0% Rust?
-**Yes.** Forensic inspection of the `v1.0.0` `judecca-selfhost` binary (`1.9 MB`):
+**Yes.** Forensic inspection of the `v1.1.0` `judecca-selfhost` binary (`2.0 MB`):
 
 | Check | Result |
 |---|---|
 | `ldd judecca-selfhost` | `libc.so.6` only |
-| `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`825` pure `judecca_fn_*` functions) |
+| `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`860` pure `judecca_fn_*` functions) |
 | `strings` Rust artifacts (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
 | Self-rebuild fixed point (`a -> b`) | `sha256(a) == sha256(b)` (byte-identical) |
 | Trap test (`rustc` & `cargo` replaced with `exit 99` stubs) | **0 invocations — all builds pass** |
@@ -244,7 +252,7 @@ The only external host dependency is the system C linker (`cc` + `libc`) for the
 **No.** `compiler-self/codegen.jud`, `object.jud`, and `fir_pe_self.jud` emit x86-64 machine code, ELF64 relocatable objects, and Windows PE32+ `.exe` containers directly.
 
 ### Q. Can I build real programs with it, or is it just a toy?
-You already have `f64` math, filesystem I/O, TCP sockets, 60 FPS SDL2/X11 GUI (`examples/galaga.jds`), Linux ELF64 & Windows PE64 `.exe` cross-compilation, IDE JSON diagnostics (`check --json`), and a code formatter (`fmt`) — all inside one 1.9 MB binary.
+You already have `f64` math, filesystem I/O, TCP sockets, 60 FPS SDL2/X11 GUI (`examples/galaga.jds`), Linux ELF64 & Windows PE64 `.exe` cross-compilation, IDE JSON diagnostics (`check --json`), and a code formatter (`fmt`) — all inside one 2.0 MB binary.
 
 ### Q. Why doesn't GitHub's language bar say "Judecca" yet?
 GitHub Linguist only counts extensions registered in its official dictionary (which requires 200+ unique public repositories using `.jud`/`.jds`). Until then, Linguist skips the 1.1 MB of `.jud` compiler code and counts only the thin `runtime/*.c` and shell test files.

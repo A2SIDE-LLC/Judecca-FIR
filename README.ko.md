@@ -2,6 +2,8 @@
   <img src="https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto" alt="Visitors" />
 </p>
 
+<br />
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/judecca-logo-dark.svg" />
@@ -10,13 +12,17 @@
   </picture>
 </p>
 
+<br />
+
 <p align="center">
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.1.0"><img alt="Release v1.1.0" src="https://img.shields.io/badge/release-v1.1.0-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
-  <img alt="Self-Hosted 825 fn" src="https://img.shields.io/badge/self--host-860%20fn-1E2430?style=flat-square" />
+  <img alt="Self-Hosted 860 fn" src="https://img.shields.io/badge/self--host-860%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O-1E2430?style=flat-square" />
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1E2430?style=flat-square" /></a>
 </p>
+
+<br />
 
 <p align="center"><a href="README.md">日本語</a> · <a href="README.en.md">English</a> · <strong>한국어</strong></p>
 
@@ -25,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.1.0">v1.0.0 독립 바이너리</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.1.0">v1.1.0 독립 바이너리</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -36,11 +42,13 @@
 
 <div align="center">
 
-| **0.67 ms** | **18.2 KB** | **1.9 MB · Rust 0%** | **C 0줄 · 40 KB** |
+| **0.67 ms** | **18.2 KB** | **2.0 MB · Rust 0%** | **C 0줄 · 40 KB** |
 | :---: | :---: | :---: | :---: |
 | FIR2 실행 중앙값 (`cc -O2`보다 빠름) | Speck128 + 46-handler VM ELF64 | `libc.so.6` 단독 셀프호스트 | 순수 `.jds` 60 FPS 갤러그 |
 
 </div>
+
+<br />
 
 ---
 
@@ -65,7 +73,7 @@
 
 ## Judecca FIR란 무엇인가
 
-**Judecca FIR**는 기존 컴파일러의 동작 방식을 뒤집어 설계한 독립형 셀프 호스팅 시스템 프로그래밍 언어(`v1.0.0`, **`main` 브랜치 Rust 0%**, **LLVM 미사용**)입니다.
+**Judecca FIR**는 기존 컴파일러의 동작 방식을 뒤집어 설계한 독립형 셀프 호스팅 시스템 프로그래밍 언어(`v1.1.0`, **`main` 브랜치 Rust 0%**, **LLVM 미사용**)입니다.
 
 > **작성자에게는 쾌적하고 C 수준의 속도 — 무단 복사자에게는 조용히 디코이를 실행하며, 범용 리버스 엔지니어링 도구에는 구조적으로 저항합니다.**
 
@@ -75,7 +83,7 @@
 |---|---|---|---|---|
 | **일반 컴파일러** (C / Rust / Go) | 쾌적함 | 빠름 | 작음 | 누구나 소스를 복사하거나 직접 디스어셈블 가능 |
 | **외부 패커 / 난독화 도구** | 불편함 | 느림 | 비대함 | 범용 언패커 하나로 모든 사용자의 바이너리가 해제됨 |
-| **Judecca FIR (`v1.0.0`)** | **Rust풍 `.jds` 또는 AI용 `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **빌더별 256-bit Forge ISA + 사일런트 디코이 `.j9` + Speck128 `FIR2`** |
+| **Judecca FIR (`v1.1.0`)** | **Rust풍 `.jds` 또는 AI용 `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **빌더별 256-bit Forge ISA + 사일런트 디코이 `.j9` + Speck128 `FIR2`** |
 
 ---
 
@@ -108,7 +116,7 @@
    - `--fir-lease` 옵션을 사용하면 실행 시 `firl-serve`로부터 실시간 2-of-2 암호화 리스를 받아야 하며, 오프라인이거나 만료된 경우 종료 코드 `5`로 페일 클로즈(fail-closed)됩니다.
    - 서로 다른 두 빌더가 동일한 옵코드/호스트콜 순열을 공유하지 않으므로, 특정 사용자의 바이너리를 겨냥해 작성된 범용 언패커는 다른 바이너리에서 동작하지 않습니다.
 3. **R — Release (MIT 오픈소스, Rust 0% 셀프 호스팅)**
-   - **MIT 라이선스**로 완전 공개되어 있습니다. 누구나 **16개의 순수 `.jud` 컴파일러 모듈(825개 함수)**의 모든 줄을 직접 검토하고, 8개 검증 테스트 스위트를 실행하며, `rustc`나 `cargo` 없이 컴파일러 자체를 비트 단위로 동일하게 재빌드할 수 있습니다.
+   - **MIT 라이선스**로 완전 공개되어 있습니다. 누구나 **16개의 순수 `.jud` 컴파일러 모듈(860개 함수)**의 모든 줄을 직접 검토하고, 8개 검증 테스트 스위트를 실행하며, `rustc`나 `cargo` 없이 컴파일러 자체를 비트 단위로 동일하게 재빌드할 수 있습니다.
 
 ---
 
@@ -119,7 +127,7 @@ Judecca FIR는 세 가지 집요한 엔지니어링 질문에서 출발했습니
 1. **"복사된 코드가 다른 사람에게는 다른 결과를 낸다"는 개념이 실제 언어로 동작할 수 있을까?**
    소설이나 난해 언어 전승에는 남의 코드를 그대로 복사해도 똑같이 실행되지 않는 언어가 종종 등장합니다. 우리는 작성자에게 고통을 주지 *않으면서도* 이를 현실로 구현하고자 했습니다.
 2. **부트스트랩 언어 의존성이 0%인 진정한 셀프 호스팅 컴파일러를 만들 수 있을까?**
-   Rust 스테이지-0 시드(`bootstrap-rust`)에서 시작해 5티어 프론트엔드, 렉서, 파서, IR, 옵티마이저, x86-64 코드젠, ELF64 이미터, Windows PE32+ `.exe` 이미터, Speck128 `FIR2` 실드, `FIRF1` Personal Forge, 표준 라이브러리 테이블 빌더, JSON IDE 진단 기능까지 컴파일러 전체를 **16개의 순수 `.jud` 모듈(825개 함수)**로 재작성했습니다. 바이트 단위 동일 자가 재빌드(`sha256(a) == sha256(b)`)를 검증한 뒤 `main` 브랜치를 **Rust 파일 0개** 상태로 졸업시켰습니다.
+   Rust 스테이지-0 시드(`bootstrap-rust`)에서 시작해 5티어 프론트엔드, 렉서, 파서, IR, 옵티마이저, x86-64 코드젠, ELF64 이미터, Windows PE32+ `.exe` 이미터, Speck128 `FIR2` 실드, `FIRF1` Personal Forge, 표준 라이브러리 테이블 빌더, JSON IDE 진단 기능까지 컴파일러 전체를 **16개의 순수 `.jud` 모듈(860개 함수)**로 재작성했습니다. 바이트 단위 동일 자가 재빌드(`sha256(a) == sha256(b)`)를 검증한 뒤 `main` 브랜치를 **Rust 파일 0개** 상태로 졸업시켰습니다.
 3. **하나의 언어가 사람, AI 에이전트, 스텔스 배포를 동시에 만족시킬 수 있을까?**
    사람은 깔끔한 Rust/C 스타일 문법(`.jds`)을 선호하고, AI 에이전트는 모호함이 없는 S-표현식(`.jai`)에 강하며, 컴파일러는 간결한 후위 표기 IR(`.jud`)을 선호합니다. 봉인 배포에는 이중 계층 `.j9`와 비가시 `Ghost`가 필요합니다. 하나의 문법으로 타협하는 대신, JUDECCA는 **단일 정규 IR 위에 다섯 가지 문법을 모두 제공**합니다.
 
@@ -134,7 +142,7 @@ Judecca FIR는 세 가지 집요한 엔지니어링 질문에서 출발했습니
 </p>
 
 ```bash
-make download-seed   # v1.0.0 judecca-selfhost (1.9 MB, Rust 0%) 다운로드
+make download-seed   # v1.1.0 judecca-selfhost (2.0 MB, Rust 0%) 다운로드
 make galaga
 ./galaga
 ```
@@ -172,12 +180,12 @@ flowchart LR
 
 ## 직접 검증해 보기 (Rust 불필요)
 
-### 1. `v1.0.0` 독립형 컴파일러 다운로드 (1.9 MB, `libc.so.6`만 의존)
+### 1. `v1.1.0` 독립형 컴파일러 다운로드 (2.0 MB, `libc.so.6`만 의존)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
 make download-seed
-./judecca-selfhost --version   # -> judecca-selfhost 1.0.0
+./judecca-selfhost --version   # -> judecca-selfhost 1.1.0
 ```
 
 ### 2. Personal Forge 격리 검증 (같은 파일, 다른 빌더)
@@ -228,12 +236,12 @@ make test       # rustc/cargo 호출 0회로 8개 E2E 테스트를 약 12초 만
 ## 자주 묻는 질문 (FAQ)
 
 ### Q. `judecca-selfhost`는 정말로 Rust 0%인가요?
-**네.** `v1.0.0` `judecca-selfhost` 바이너리(`1.9 MB`)에 대한 포렌식 검사 결과는 다음과 같습니다.
+**네.** `v1.1.0` `judecca-selfhost` 바이너리(`2.0 MB`)에 대한 포렌식 검사 결과는 다음과 같습니다.
 
 | 검증 항목 | 결과 |
 |---|---|
 | `ldd judecca-selfhost` | `libc.so.6`만 의존 |
-| `nm -C` Rust 심볼 (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`825`개의 순수 `judecca_fn_*` 함수) |
+| `nm -C` Rust 심볼 (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`860`개의 순수 `judecca_fn_*` 함수) |
 | `strings` Rust 아티팩트 (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
 | 자가 재빌드 고정점 (`a -> b`) | `sha256(a) == sha256(b)` (바이트 단위 완전 일치) |
 | 트랩 테스트 (`rustc` 및 `cargo`를 `exit 99` 스텁으로 대체) | **호출 0회 — 모든 빌드 통과** |
@@ -244,7 +252,7 @@ make test       # rustc/cargo 호출 0회로 8개 E2E 테스트를 약 12초 만
 **아니요.** `compiler-self/codegen.jud`, `object.jud`, `fir_pe_self.jud`가 x86-64 기계어, ELF64 재배치 가능 오브젝트, Windows PE32+ `.exe` 컨테이너를 직접 생성합니다.
 
 ### Q. 장난감이 아니라 실제 프로그램도 만들 수 있나요?
-`f64` 부동소수점 연산, 파일시스템 I/O, TCP 소켓, 60 FPS SDL2/X11 GUI(`examples/galaga.jds`), Linux ELF64 및 Windows PE64 `.exe` 크로스 컴파일, IDE JSON 진단(`check --json`), 코드 포매터(`fmt`)가 모두 1.9 MB 단일 바이너리 안에 들어 있습니다.
+`f64` 부동소수점 연산, 파일시스템 I/O, TCP 소켓, 60 FPS SDL2/X11 GUI(`examples/galaga.jds`), Linux ELF64 및 Windows PE64 `.exe` 크로스 컴파일, IDE JSON 진단(`check --json`), 코드 포매터(`fmt`)가 모두 2.0 MB 단일 바이너리 안에 들어 있습니다.
 
 ### Q. 왜 GitHub 언어 막대에 아직 "Judecca"가 표시되지 않나요?
 GitHub Linguist는 공식 사전에 등록된 확장자만 집계합니다(`.jud`/`.jds`를 사용하는 고유 공개 저장소 200개 이상 필요). 등록 전까지 Linguist는 1.1 MB의 `.jud` 컴파일러 코드를 건너뛰고 얇은 `runtime/*.c`와 셸 테스트 파일만 집계합니다.
