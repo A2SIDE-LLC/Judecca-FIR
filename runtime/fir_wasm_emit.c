@@ -2475,8 +2475,6 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "    }\n"
             "    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);\n"
             "    else instance.exports.fir_frame(0n, effDomain);\n"
-            "  } else {\n"
-            "    console.log('[JUDECCA FIR] shield exit=' + rc.toString() + ' forge=' + instance.exports.fir_forge_id().toString(16));\n"
             "  }\n"
             "})();\n",
             lurl);
@@ -2484,8 +2482,8 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
         if (wasm_write_bytes(path, loader_buf, (size_t)n) != 0) return -1;
     }
 
-    /* 3. index.html (minimal canvas + loader.js only) */
-    static const char INDEX_HTML[] =
+    /* 3. index.html (brand-neutral under --fir-shield; responsive canvas + loader.js only) */
+    static const char INDEX_HTML_PLAIN[] =
         "<!DOCTYPE html>\n"
         "<html lang=\"en\">\n"
         "<head>\n"
@@ -2494,7 +2492,25 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
         "  <title>JUDECCA FIR WebAssembly</title>\n"
         "  <style>\n"
         "    html, body { margin: 0; height: 100%; background: #090c14; display: grid; place-items: center; }\n"
-        "    canvas { border: 1px solid #1e293b; border-radius: 6px; box-shadow: 0 20px 50px rgba(0,0,0,0.6); }\n"
+        "    canvas { max-width: 100vw; max-height: 100vh; border: 1px solid #1e293b; border-radius: 6px; }\n"
+        "  </style>\n"
+        "</head>\n"
+        "<body>\n"
+        "  <canvas id=\"judecca-canvas\" width=\"800\" height=\"500\"></canvas>\n"
+        "  <script src=\"loader.js\"></script>\n"
+        "</body>\n"
+        "</html>\n";
+    static const char INDEX_HTML_SHIELD[] =
+        "<!DOCTYPE html>\n"
+        "<html lang=\"en\">\n"
+        "<head>\n"
+        "  <meta charset=\"utf-8\">\n"
+        "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "  <title>Service</title>\n"
+        "  <style>\n"
+        "    * { box-sizing: border-box; margin: 0; padding: 0; }\n"
+        "    html, body { width: 100%; height: 100%; overflow: hidden; background: #08090c; display: grid; place-items: center; }\n"
+        "    canvas { max-width: 100vw; max-height: 100vh; display: block; }\n"
         "  </style>\n"
         "</head>\n"
         "<body>\n"
@@ -2504,7 +2520,11 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
         "</html>\n";
 
     snprintf(path, sizeof(path), "%s/index.html", dir);
-    if (wasm_write_bytes(path, INDEX_HTML, sizeof(INDEX_HTML) - 1) != 0) return -1;
+    if (fir_shield) {
+        if (wasm_write_bytes(path, INDEX_HTML_SHIELD, sizeof(INDEX_HTML_SHIELD) - 1) != 0) return -1;
+    } else {
+        if (wasm_write_bytes(path, INDEX_HTML_PLAIN, sizeof(INDEX_HTML_PLAIN) - 1) != 0) return -1;
+    }
     return 0;
 }
 

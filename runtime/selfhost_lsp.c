@@ -25,7 +25,7 @@
 #endif
 
 #ifndef JLSP_SERVER_VERSION
-#define JLSP_SERVER_VERSION "1.2.7"
+#define JLSP_SERVER_VERSION "1.2.8"
 #endif
 
 #ifndef JLSP_DIAG_SOURCE
