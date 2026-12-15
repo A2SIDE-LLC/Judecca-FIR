@@ -1673,7 +1673,8 @@
                                             [ln0::toks ti0 :sf_tok_len];
                                             src st0 ln0 :sf_gui_hc_id 0 !=
                                             ln0 4 :u16_from_word :u16_ge ?{ src st0 102 102 105 95 :sf_match4; }:{ false; } :or
-                                            ln0 5 :u16_from_word :u16_ge ?{ src st0 103 108 51 100 95 :sf_match5; }:{ false; } :or;
+                                            ln0 5 :u16_from_word :u16_ge ?{ src st0 103 108 51 100 95 :sf_match5; }:{ false; } :or
+                                            ln0 3 :u16_from_word :u16_ge ?{ src st0 118 107 95 :sf_match3; }:{ false; } :or;
                                         }:{
                                             false;
                                         }];

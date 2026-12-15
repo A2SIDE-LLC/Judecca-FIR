@@ -563,6 +563,22 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_key(_a0); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_close")) {
                 sb_append_cstr(out, "    { _st[_sp++] = fir_gl3d_close(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk_init")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_init(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk_device_count")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_device_count(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk_device_vendor")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_device_vendor(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk_device_api_ver")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_device_api_ver(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk_alloc_buf")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk_alloc_buf(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk_free_buf")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk_free_buf(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk_print_info")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_print_info(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk_shutdown")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_shutdown(); }\n");
             } else {
                 int found = -1;
                 for (int fi = 0; fi < n_fns; fi++) {

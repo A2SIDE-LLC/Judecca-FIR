@@ -1,0 +1,25 @@
+word u64;
+
+// JUDECCA FIR Native Dynamic Vulkan 1.x Demo (Zero static libvulkan link, 0% Rust)
+// Loads libvulkan.so.1 via dlopen, enumerates GPUs, allocates & frees a 64 KB
+// vertex buffer on the GPU, prints GPU info, and returns Vulkan API version
+// (major * 100 + minor, e.g. 103 for 1.3), or 0 if no Vulkan ICD is available.
+
+fn main() -> word {
+    let ok = vk_init();
+    if ok == 0 {
+        vk_print_info();
+        return 0;
+    }
+
+    vk_print_info();
+    let api_ver = vk_device_api_ver();
+    let buf = vk_alloc_buf(65536);
+    if buf == 0 {
+        vk_shutdown();
+        return 0;
+    }
+    vk_free_buf(buf);
+    vk_shutdown();
+    api_ver
+}

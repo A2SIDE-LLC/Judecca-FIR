@@ -1129,3 +1129,4 @@ uint64_t fir_hostcall_vm(
 
 #include "fir_sync_rt.c"
 #include "fir_ffi_gl3d_rt.c"
+#include "fir_vulkan_rt.c"
