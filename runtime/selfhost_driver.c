@@ -1346,6 +1346,7 @@ static int cmd_compile_self(
 #include "fir_wasm_emit.c"
 #include "selfhost_firl_web.c"
 #include "fir_embed_note.c"
+#include "fir_sym_dict.c"
 #include "selfhost_firl.c"
 #include "selfhost_cli_tools.c"
 #include "selfhost_pkg.c"
@@ -1410,11 +1411,15 @@ int main(int argc, char **argv) {
     }
     const char *embed_note_text = NULL;
     const char *embed_note_file = NULL;
+    const char *sym_dict_file = NULL;
     const char *embed_web_out = NULL;
     const char *embed_out_path = NULL;
+    char sym_dict_tmp[512];
+    sym_dict_tmp[0] = '\0';
     char *filtered_argv[128];
     if (strcmp(argv[1], "build") == 0 && argc < 128) {
         int fa = 0;
+        int input_arg_idx = -1;
         filtered_argv[fa++] = argv[0];
         filtered_argv[fa++] = argv[1];
         for (int i = 2; i < argc; i++) {
@@ -1422,14 +1427,37 @@ int main(int argc, char **argv) {
                 embed_note_text = argv[++i];
             } else if (strcmp(argv[i], "--embed-note-file") == 0 && i + 1 < argc) {
                 embed_note_file = argv[++i];
+            } else if (strcmp(argv[i], "--sym-dict") == 0 && i + 1 < argc) {
+                sym_dict_file = argv[++i];
             } else {
                 if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
                     embed_out_path = argv[i + 1];
+                    filtered_argv[fa++] = argv[i++];
+                    filtered_argv[fa++] = argv[i];
+                    continue;
                 } else if (strcmp(argv[i], "--web-out") == 0 && i + 1 < argc) {
                     embed_web_out = argv[i + 1];
+                    filtered_argv[fa++] = argv[i++];
+                    filtered_argv[fa++] = argv[i];
+                    continue;
+                } else if ((strcmp(argv[i], "--target") == 0 || strcmp(argv[i], "--function") == 0 ||
+                            strcmp(argv[i], "--seed") == 0 || strcmp(argv[i], "--fir-lease") == 0 ||
+                            strcmp(argv[i], "--fir-key-hex") == 0) && i + 1 < argc) {
+                    filtered_argv[fa++] = argv[i++];
+                    filtered_argv[fa++] = argv[i];
+                    continue;
                 }
+                if (argv[i][0] != '-' && input_arg_idx < 0) input_arg_idx = fa;
                 filtered_argv[fa++] = argv[i];
             }
+        }
+        if (sym_dict_file && input_arg_idx >= 2) {
+            if (fir_sym_dict_rewrite_file(filtered_argv[input_arg_idx], sym_dict_file,
+                                          sym_dict_tmp, sizeof(sym_dict_tmp)) != 0) {
+                fprintf(stderr, "error: failed to apply --sym-dict %s\n", sym_dict_file);
+                return 1;
+            }
+            filtered_argv[input_arg_idx] = sym_dict_tmp;
         }
         filtered_argv[fa] = NULL;
         argc = fa;
