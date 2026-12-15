@@ -656,13 +656,152 @@ static int pkg_parse_http_url(
     return 0;
 }
 
+#define PKG_DEFAULT_REGISTRY_URL "https://jud.a2side.com"
+
+static int pkg_json_extract_str(const char *obj, size_t obj_len, const char *key, char *out, size_t cap) {
+    char pat[128];
+    int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
+    if (pn <= 0 || (size_t)pn >= sizeof(pat)) {
+        if (cap > 0) out[0] = '\0';
+        return 0;
+    }
+    size_t pat_len = (size_t)pn;
+    for (size_t i = 0; i + pat_len < obj_len; i++) {
+        if (memcmp(obj + i, pat, pat_len) != 0) continue;
+        size_t p = i + pat_len;
+        while (p < obj_len && (obj[p] == ' ' || obj[p] == '\t' || obj[p] == '\r' || obj[p] == '\n')) p++;
+        if (p >= obj_len || obj[p] != ':') continue;
+        p++;
+        while (p < obj_len && (obj[p] == ' ' || obj[p] == '\t' || obj[p] == '\r' || obj[p] == '\n')) p++;
+        if (p >= obj_len || obj[p] != '"') continue;
+        p++;
+        size_t s = p;
+        size_t e = s;
+        while (e < obj_len && obj[e] != '"') {
+            if (obj[e] == '\\' && e + 1 < obj_len) { e += 2; continue; }
+            e++;
+        }
+        size_t n = e - s;
+        if (n >= cap) n = cap - 1;
+        memcpy(out, obj + s, n);
+        out[n] = '\0';
+        return 1;
+    }
+    if (cap > 0) out[0] = '\0';
+    return 0;
+}
+
+static size_t pkg_json_extract_size(const char *obj, size_t obj_len, const char *key) {
+    char pat[128];
+    int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
+    if (pn <= 0 || (size_t)pn >= sizeof(pat)) return 0;
+    size_t pat_len = (size_t)pn;
+    for (size_t i = 0; i + pat_len < obj_len; i++) {
+        if (memcmp(obj + i, pat, pat_len) != 0) continue;
+        size_t p = i + pat_len;
+        while (p < obj_len && (obj[p] == ' ' || obj[p] == '\t')) p++;
+        if (p >= obj_len || obj[p] != ':') continue;
+        p++;
+        while (p < obj_len && (obj[p] == ' ' || obj[p] == '\t')) p++;
+        return (size_t)strtoull(obj + p, NULL, 10);
+    }
+    return 0;
+}
+
+static int pkg_validate_handle(const char *handle) {
+    if (!handle) return 0;
+    size_t len = strlen(handle);
+    if (len < 2 || len > 32) return 0;
+    return pkg_validate_name_jud(handle);
+}
+
+static void pkg_sanitize_owner(const char *in, char *out, size_t cap) {
+    if (cap == 0) return;
+    if (!in || in[0] == '\0') {
+        out[0] = '\0';
+        return;
+    }
+    size_t j = 0;
+    for (size_t i = 0; in[i] != '\0' && j + 1 < cap; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == ':' || c == '_' || c == '-' || c == '.' || c == '@') {
+            out[j++] = (char)c;
+        }
+    }
+    out[j] = '\0';
+}
+
+static int pkg_credentials_path(char *out, size_t cap) {
+    const char *home = getenv("HOME");
+    if (!home || home[0] == '\0') return -1;
+    int n = snprintf(out, cap, "%s/.judecca/credentials", home);
+    if (n <= 0 || (size_t)n >= cap) return -1;
+    return 0;
+}
+
+static int pkg_credentials_save(const char *token) {
+    const char *home = getenv("HOME");
+    if (!home || home[0] == '\0' || !token || token[0] == '\0') return -1;
+    char dir_path[4096];
+    int dn = snprintf(dir_path, sizeof(dir_path), "%s/.judecca", home);
+    if (dn <= 0 || (size_t)dn >= sizeof(dir_path)) return -1;
+    if (cli_mkdir_p(dir_path) != 0) return -1;
+
+    char cred_path[4200];
+    if (pkg_credentials_path(cred_path, sizeof(cred_path)) != 0) return -1;
+
+    char buf[512];
+    int bn = snprintf(buf, sizeof(buf), "token=%s\n", token);
+    if (bn <= 0 || (size_t)bn >= sizeof(buf)) return -1;
+    if (write_entire_file(cred_path, (const uint8_t *)buf, (size_t)bn) != 0) return -1;
+    chmod(cred_path, 0600);
+    return 0;
+}
+
+static int pkg_credentials_load(char *out, size_t cap) {
+    if (cap > 0) out[0] = '\0';
+    char cred_path[4200];
+    if (pkg_credentials_path(cred_path, sizeof(cred_path)) != 0) return -1;
+    struct stat cst;
+    if (stat(cred_path, &cst) != 0) return -1;
+    size_t len = 0;
+    uint8_t *buf = read_entire_file(cred_path, &len);
+    if (!buf) return -1;
+
+    int found = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t start = pos;
+        while (pos < len && buf[pos] != '\n') pos++;
+        size_t llen = pos - start;
+        if (llen > 0 && buf[start + llen - 1] == '\r') llen--;
+        if (pos < len && buf[pos] == '\n') pos++;
+
+        const char *line = (const char *)(buf + start);
+        if (llen > 6 && strncmp(line, "token=", 6) == 0) {
+            const char *val = line + 6;
+            size_t vlen = llen - 6;
+            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
+            if (vlen > 0) {
+                size_t cpy = vlen < cap - 1 ? vlen : cap - 1;
+                memcpy(out, val, cpy);
+                out[cpy] = '\0';
+                found = 1;
+                break;
+            }
+        }
+    }
+    free(buf);
+    return found ? 0 : -1;
+}
+
 static int pkg_resolve_registry_url(const char *explicit_url, char *out, size_t cap) {
     const char *raw = (explicit_url && explicit_url[0] != '\0')
                           ? explicit_url
                           : getenv("JUDECCA_REGISTRY");
     if (!raw || raw[0] == '\0') {
-        fprintf(stderr, "E5010: no registry URL specified (pass --registry <url> or set JUDECCA_REGISTRY)\n");
-        return -1;
+        raw = PKG_DEFAULT_REGISTRY_URL;
     }
     size_t len = strlen(raw);
     while (len > 0 && raw[len - 1] == '/') len--;
@@ -672,8 +811,8 @@ static int pkg_resolve_registry_url(const char *explicit_url, char *out, size_t 
     }
     memcpy(out, raw, len);
     out[len] = '\0';
-    if (strncmp(out, "http://", 7) != 0) {
-        fprintf(stderr, "E5010: registry URL must start with http:// (got '%s')\n", out);
+    if (strncmp(out, "http://", 7) != 0 && strncmp(out, "https://", 8) != 0) {
+        fprintf(stderr, "E5010: registry URL must start with http:// or https:// (got '%s')\n", out);
         return -1;
     }
     return 0;
@@ -682,6 +821,179 @@ static int pkg_resolve_registry_url(const char *explicit_url, char *out, size_t 
 static void pkg_http_response_free(PkgHttpResponse *r) {
     free(r->body);
     memset(r, 0, sizeof(*r));
+}
+
+static int pkg_https_request_curl(
+    const char *method,
+    const char *registry_url,
+    const char *req_path,
+    const char *token,
+    const char *extra_headers,
+    const uint8_t *body,
+    size_t body_len,
+    PkgHttpResponse *out_resp
+) {
+    static unsigned long curl_seq = 0;
+    curl_seq++;
+    unsigned long long pid = (unsigned long long)getpid();
+
+    char full_url[2048];
+    int ulen = snprintf(full_url, sizeof(full_url), "%s%s", registry_url, req_path ? req_path : "");
+    if (ulen <= 0 || (size_t)ulen >= sizeof(full_url)) {
+        fprintf(stderr, "E5011: HTTPS URL too long\n");
+        return -1;
+    }
+
+    char hdr_tmp[256];
+    char body_tmp[256];
+    char req_tmp[256];
+    snprintf(hdr_tmp, sizeof(hdr_tmp), "/tmp/judecca_curl_hdr_%llu_%lu.tmp", pid, curl_seq);
+    snprintf(body_tmp, sizeof(body_tmp), "/tmp/judecca_curl_body_%llu_%lu.tmp", pid, curl_seq);
+    snprintf(req_tmp, sizeof(req_tmp), "/tmp/judecca_curl_req_%llu_%lu.tmp", pid, curl_seq);
+    unlink(hdr_tmp);
+    unlink(body_tmp);
+    unlink(req_tmp);
+
+    int has_body = (body && body_len > 0);
+    if (has_body) {
+        if (write_entire_file(req_tmp, body, body_len) != 0) {
+            fprintf(stderr, "E5011: failed to stage HTTPS request body\n");
+            return -1;
+        }
+    }
+
+    char auth_hdr[600];
+    char extra_lines[8][256];
+    int extra_count = 0;
+    if (extra_headers && extra_headers[0] != '\0') {
+        const char *p = extra_headers;
+        while (*p != '\0' && extra_count < 8) {
+            const char *eol = strchr(p, '\n');
+            size_t llen = eol ? (size_t)(eol - p) : strlen(p);
+            while (llen > 0 && (p[llen - 1] == '\r' || p[llen - 1] == '\n')) llen--;
+            if (llen > 0) {
+                size_t cpy = llen < sizeof(extra_lines[0]) - 1 ? llen : sizeof(extra_lines[0]) - 1;
+                memcpy(extra_lines[extra_count], p, cpy);
+                extra_lines[extra_count][cpy] = '\0';
+                extra_count++;
+            }
+            if (!eol) break;
+            p = eol + 1;
+        }
+    }
+
+    char data_arg[300];
+    char *argv[64];
+    int argc = 0;
+    argv[argc++] = "curl";
+    argv[argc++] = "-sS";
+    argv[argc++] = "--max-time";
+    argv[argc++] = "30";
+    argv[argc++] = "-X";
+    argv[argc++] = (char *)method;
+    argv[argc++] = "-A";
+    argv[argc++] = "judeccaFIR-pkg/1.1.0";
+    argv[argc++] = "-D";
+    argv[argc++] = hdr_tmp;
+    argv[argc++] = "-o";
+    argv[argc++] = body_tmp;
+    if (token && token[0] != '\0') {
+        snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", token);
+        argv[argc++] = "-H";
+        argv[argc++] = auth_hdr;
+    }
+    for (int i = 0; i < extra_count; i++) {
+        argv[argc++] = "-H";
+        argv[argc++] = extra_lines[i];
+    }
+    if (has_body) {
+        snprintf(data_arg, sizeof(data_arg), "@%s", req_tmp);
+        argv[argc++] = "--data-binary";
+        argv[argc++] = data_arg;
+    }
+    argv[argc++] = "--";
+    argv[argc++] = full_url;
+    argv[argc] = NULL;
+
+    int rc = run_process(argv);
+    if (has_body) unlink(req_tmp);
+    if (rc != 0) {
+        unlink(hdr_tmp);
+        unlink(body_tmp);
+        fprintf(stderr, "E5011: HTTPS request to %s failed (curl exit %d)\n", full_url, rc);
+        return -1;
+    }
+
+    size_t hlen = 0;
+    uint8_t *hbuf = read_entire_file(hdr_tmp, &hlen);
+    unlink(hdr_tmp);
+    if (!hbuf || hlen == 0) {
+        free(hbuf);
+        unlink(body_tmp);
+        fprintf(stderr, "E5011: empty HTTPS response headers from %s\n", full_url);
+        return -1;
+    }
+
+    /* Find the last HTTP/ status block (handles 100 Continue or redirects) */
+    size_t block_start = 0;
+    for (size_t i = 0; i + 5 < hlen; i++) {
+        if ((i == 0 || hbuf[i - 1] == '\n') && memcmp(hbuf + i, "HTTP/", 5) == 0) {
+            block_start = i;
+        }
+    }
+
+    const char *sline = (const char *)(hbuf + block_start);
+    const char *sp1 = (const char *)memchr(sline, ' ', hlen - block_start);
+    if (!sp1) {
+        free(hbuf);
+        unlink(body_tmp);
+        fprintf(stderr, "E5011: malformed HTTPS status line\n");
+        return -1;
+    }
+    out_resp->status_code = atoi(sp1 + 1);
+
+    size_t pos = block_start;
+    while (pos < hlen) {
+        size_t lstart = pos;
+        while (pos < hlen && hbuf[pos] != '\n') pos++;
+        size_t llen = pos - lstart;
+        if (llen > 0 && hbuf[lstart + llen - 1] == '\r') llen--;
+        if (pos < hlen && hbuf[pos] == '\n') pos++;
+        if (llen == 0) continue;
+
+        const char *h = (const char *)(hbuf + lstart);
+        const char *col = (const char *)memchr(h, ':', llen);
+        if (!col) continue;
+        size_t klen = (size_t)(col - h);
+        const char *val = col + 1;
+        size_t vlen = llen - klen - 1;
+        while (vlen > 0 && (*val == ' ' || *val == '\t')) { val++; vlen--; }
+
+        if (klen == 16 && pkg_ascii_strncasecmp(h, "X-Judecca-Digest", 16) == 0) {
+            size_t cpy = vlen < sizeof(out_resp->digest) - 1 ? vlen : sizeof(out_resp->digest) - 1;
+            memcpy(out_resp->digest, val, cpy);
+            out_resp->digest[cpy] = '\0';
+        } else if (klen == 12 && pkg_ascii_strncasecmp(h, "Content-Type", 12) == 0) {
+            size_t cpy = vlen < sizeof(out_resp->content_type) - 1 ? vlen : sizeof(out_resp->content_type) - 1;
+            memcpy(out_resp->content_type, val, cpy);
+            out_resp->content_type[cpy] = '\0';
+        }
+    }
+    free(hbuf);
+
+    size_t blen = 0;
+    uint8_t *bbuf = read_entire_file(body_tmp, &blen);
+    unlink(body_tmp);
+    out_resp->body = (uint8_t *)malloc(blen + 1);
+    if (!out_resp->body) {
+        free(bbuf);
+        return -1;
+    }
+    if (bbuf && blen > 0) memcpy(out_resp->body, bbuf, blen);
+    out_resp->body[blen] = '\0';
+    out_resp->body_len = blen;
+    free(bbuf);
+    return 0;
 }
 
 static int pkg_http_request(
@@ -695,6 +1007,9 @@ static int pkg_http_request(
     PkgHttpResponse *out_resp
 ) {
     memset(out_resp, 0, sizeof(*out_resp));
+    if (registry_url && strncmp(registry_url, "https://", 8) == 0) {
+        return pkg_https_request_curl(method, registry_url, req_path, token, extra_headers, body, body_len, out_resp);
+    }
     char host[256];
     char base_path[512];
     int port = 80;
@@ -888,13 +1203,31 @@ static int pkg_http_request(
     return 0;
 }
 
-static int pkg_meta_write(const char *meta_path, const char *version, const char *digest, size_t size) {
-    char buf[512];
-    int n = snprintf(buf, sizeof(buf),
+static int pkg_meta_write(
+    const char *meta_path,
+    const char *version,
+    const char *digest,
+    size_t size,
+    const char *owner
+) {
+    char safe_owner[128];
+    pkg_sanitize_owner(owner, safe_owner, sizeof(safe_owner));
+    char buf[768];
+    int n;
+    if (safe_owner[0] != '\0') {
+        n = snprintf(buf, sizeof(buf),
+                     "version = \"%s\"\n"
+                     "digest = \"%s\"\n"
+                     "size = \"%zu\"\n"
+                     "owner = \"%s\"\n",
+                     version, digest, size, safe_owner);
+    } else {
+        n = snprintf(buf, sizeof(buf),
                      "version = \"%s\"\n"
                      "digest = \"%s\"\n"
                      "size = \"%zu\"\n",
                      version, digest, size);
+    }
     if (n < 0 || (size_t)n >= sizeof(buf)) return -1;
     return write_entire_file(meta_path, (const uint8_t *)buf, (size_t)n);
 }
@@ -905,12 +1238,17 @@ static int pkg_meta_read(
     size_t vcap,
     char *out_digest,
     size_t dcap,
-    size_t *out_size
+    size_t *out_size,
+    char *out_owner,
+    size_t ocap
 ) {
     pkg_copy_str(out_version, vcap, "0.1.0");
     if (dcap > 0) out_digest[0] = '\0';
     if (out_size) *out_size = 0;
+    if (out_owner && ocap > 0) out_owner[0] = '\0';
 
+    struct stat mst;
+    if (stat(meta_path, &mst) != 0) return -1;
     size_t len = 0;
     uint8_t *buf = read_entire_file(meta_path, &len);
     if (!buf) return -1;
@@ -920,18 +1258,28 @@ static int pkg_meta_read(
         size_t start = pos;
         while (pos < len && buf[pos] != '\n') pos++;
         size_t llen = pos - start;
+        if (llen > 0 && buf[start + llen - 1] == '\r') llen--;
         if (pos < len && buf[pos] == '\n') pos++;
 
+        const char *line = (const char *)(buf + start);
         char k[128], v[512];
-        if (!pkg_parse_dep_line_jud((const char *)(buf + start), llen, k, sizeof(k), v, sizeof(v))) {
-            continue;
-        }
-        if (strcmp(k, "version") == 0) {
-            pkg_sanitize_version(v, out_version, vcap);
-        } else if (strcmp(k, "digest") == 0) {
-            pkg_copy_str(out_digest, dcap, v);
-        } else if (strcmp(k, "size") == 0 && out_size) {
-            *out_size = (size_t)strtoull(v, NULL, 10);
+        if (pkg_parse_dep_line_jud(line, llen, k, sizeof(k), v, sizeof(v))) {
+            if (strcmp(k, "version") == 0) {
+                pkg_sanitize_version(v, out_version, vcap);
+            } else if (strcmp(k, "digest") == 0) {
+                pkg_copy_str(out_digest, dcap, v);
+            } else if (strcmp(k, "size") == 0 && out_size) {
+                *out_size = (size_t)strtoull(v, NULL, 10);
+            } else if (strcmp(k, "owner") == 0 && out_owner) {
+                pkg_sanitize_owner(v, out_owner, ocap);
+            }
+        } else if (out_owner && llen > 6 && strncmp(line, "owner=", 6) == 0) {
+            char raw_owner[128];
+            size_t rlen = llen - 6;
+            if (rlen >= sizeof(raw_owner)) rlen = sizeof(raw_owner) - 1;
+            memcpy(raw_owner, line + 6, rlen);
+            raw_owner[rlen] = '\0';
+            pkg_sanitize_owner(raw_owner, out_owner, ocap);
         }
     }
     free(buf);
@@ -974,8 +1322,9 @@ static int pkg_build_index_json(const char *reg_dir, const char *query, StrBuf *
 
         char ver[64];
         char dig[32];
+        char owner[128];
         size_t sz = 0;
-        int has_meta = (pkg_meta_read(meta_path, ver, sizeof(ver), dig, sizeof(dig), &sz) == 0);
+        int has_meta = (pkg_meta_read(meta_path, ver, sizeof(ver), dig, sizeof(dig), &sz, owner, sizeof(owner)) == 0);
         if (!has_meta || dig[0] == '\0' || sz == 0) {
             size_t tlen = 0;
             uint8_t *tbuf = read_entire_file(tar_path, &tlen);
@@ -989,10 +1338,10 @@ static int pkg_build_index_json(const char *reg_dir, const char *query, StrBuf *
             }
         }
         if (i > 0) sb_append_char(out_json, ',');
-        char item[512];
+        char item[640];
         snprintf(item, sizeof(item),
-                 "{\"name\":\"%s\",\"version\":\"%s\",\"digest\":\"%s\",\"size\":%zu}",
-                 name, ver, dig, sz);
+                 "{\"name\":\"%s\",\"version\":\"%s\",\"digest\":\"%s\",\"size\":%zu,\"owner\":\"%s\"}",
+                 name, ver, dig, sz, owner);
         sb_append_cstr(out_json, item);
     }
     sb_append_char(out_json, ']');
@@ -1031,7 +1380,210 @@ static void pkg_serve_send_json(int client_fd, int code, const char *reason, con
                             (const uint8_t *)json, strlen(json));
 }
 
-static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const char *token) {
+static int pkg_users_handle_exists(const char *reg_dir, const char *handle) {
+    char users_path[4608];
+    snprintf(users_path, sizeof(users_path), "%s/.users", reg_dir);
+    struct stat ust;
+    if (stat(users_path, &ust) != 0) return 0;
+    size_t len = 0;
+    uint8_t *buf = read_entire_file(users_path, &len);
+    if (!buf) return 0;
+
+    int found = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t start = pos;
+        while (pos < len && buf[pos] != '\n') pos++;
+        size_t llen = pos - start;
+        if (llen > 0 && buf[start + llen - 1] == '\r') llen--;
+        if (pos < len && buf[pos] == '\n') pos++;
+        if (llen == 0) continue;
+
+        char line[256];
+        size_t cpy = llen < sizeof(line) - 1 ? llen : sizeof(line) - 1;
+        memcpy(line, buf + start, cpy);
+        line[cpy] = '\0';
+
+        char h[64] = {0};
+        char d[64] = {0};
+        if (sscanf(line, "%63s %63s", h, d) == 2 && strcmp(h, handle) == 0) {
+            found = 1;
+            break;
+        }
+    }
+    free(buf);
+    return found;
+}
+
+static int pkg_users_lookup_digest(const char *reg_dir, const char *digest, char *out_handle, size_t cap) {
+    if (cap > 0) out_handle[0] = '\0';
+    char users_path[4608];
+    snprintf(users_path, sizeof(users_path), "%s/.users", reg_dir);
+    struct stat ust;
+    if (stat(users_path, &ust) != 0) return 0;
+    size_t len = 0;
+    uint8_t *buf = read_entire_file(users_path, &len);
+    if (!buf) return 0;
+
+    int found = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t start = pos;
+        while (pos < len && buf[pos] != '\n') pos++;
+        size_t llen = pos - start;
+        if (llen > 0 && buf[start + llen - 1] == '\r') llen--;
+        if (pos < len && buf[pos] == '\n') pos++;
+        if (llen == 0) continue;
+
+        char line[256];
+        size_t cpy = llen < sizeof(line) - 1 ? llen : sizeof(line) - 1;
+        memcpy(line, buf + start, cpy);
+        line[cpy] = '\0';
+
+        char h[64] = {0};
+        char d[64] = {0};
+        if (sscanf(line, "%63s %63s", h, d) == 2 && strcmp(d, digest) == 0) {
+            pkg_copy_str(out_handle, cap, h);
+            found = 1;
+            break;
+        }
+    }
+    free(buf);
+    return found;
+}
+
+static int pkg_users_append(const char *reg_dir, const char *handle, const char *digest) {
+    char users_path[4608];
+    snprintf(users_path, sizeof(users_path), "%s/.users", reg_dir);
+    FILE *fp = fopen(users_path, "a");
+    if (!fp) return -1;
+    int rc = fprintf(fp, "%s %s\n", handle, digest);
+    fclose(fp);
+    chmod(users_path, 0600);
+    return rc > 0 ? 0 : -1;
+}
+
+static int pkg_generate_reg_token(char out_tok[64]) {
+    uint8_t rnd[24];
+    FILE *fp = fopen("/dev/urandom", "rb");
+    if (!fp) return -1;
+    size_t got = fread(rnd, 1, sizeof(rnd), fp);
+    fclose(fp);
+    if (got != sizeof(rnd)) return -1;
+
+    static const char HEX[] = "0123456789abcdef";
+    memcpy(out_tok, "jreg_", 5);
+    for (size_t i = 0; i < sizeof(rnd); i++) {
+        out_tok[5 + i * 2] = HEX[(rnd[i] >> 4) & 0xf];
+        out_tok[5 + i * 2 + 1] = HEX[rnd[i] & 0xf];
+    }
+    out_tok[5 + sizeof(rnd) * 2] = '\0';
+    return 0;
+}
+
+static int pkg_extract_register_handle(const uint8_t *body, size_t body_len, char *out, size_t cap) {
+    if (cap > 0) out[0] = '\0';
+    if (!body || body_len == 0) return 0;
+
+    if (memchr(body, '{', body_len) != NULL) {
+        if (pkg_json_extract_str((const char *)body, body_len, "handle", out, cap) && out[0] != '\0') {
+            return 1;
+        }
+    }
+
+    /* Form-encoded fallback: handle=<name> */
+    char tmp[512];
+    size_t cpy = body_len < sizeof(tmp) - 1 ? body_len : sizeof(tmp) - 1;
+    memcpy(tmp, body, cpy);
+    tmp[cpy] = '\0';
+
+    const char *p = NULL;
+    if (strncmp(tmp, "handle=", 7) == 0) {
+        p = tmp + 7;
+    } else {
+        const char *f = strstr(tmp, "&handle=");
+        if (f) p = f + 8;
+    }
+    if (!p) return 0;
+
+    char raw[128];
+    size_t rlen = 0;
+    while (p[rlen] != '\0' && p[rlen] != '&' && p[rlen] != '\r' && p[rlen] != '\n' &&
+           p[rlen] != ' ' && p[rlen] != '\t' && rlen + 1 < sizeof(raw)) {
+        raw[rlen] = p[rlen];
+        rlen++;
+    }
+    raw[rlen] = '\0';
+    pkg_url_decode(raw, out, cap);
+    return out[0] != '\0' ? 1 : 0;
+}
+
+static int pkg_resolve_caller_identity(
+    const char *reg_dir,
+    const char *admin_token,
+    const char *a2id_url,
+    const char *auth_hdr,
+    char *out_id,
+    size_t id_cap
+) {
+    if (id_cap > 0) out_id[0] = '\0';
+    if (!auth_hdr || pkg_ascii_strncasecmp(auth_hdr, "Bearer ", 7) != 0) {
+        return -1;
+    }
+    const char *raw_tok = auth_hdr + 7;
+    while (*raw_tok == ' ' || *raw_tok == '\t') raw_tok++;
+    char bearer[512];
+    pkg_copy_str(bearer, sizeof(bearer), raw_tok);
+    size_t blen = strlen(bearer);
+    while (blen > 0 && (bearer[blen - 1] == ' ' || bearer[blen - 1] == '\t' ||
+                        bearer[blen - 1] == '\r' || bearer[blen - 1] == '\n')) {
+        bearer[--blen] = '\0';
+    }
+    if (blen == 0) return -1;
+
+    /* 1. Admin token */
+    if (admin_token && admin_token[0] != '\0' && strcmp(bearer, admin_token) == 0) {
+        pkg_copy_str(out_id, id_cap, "admin");
+        return 0;
+    }
+
+    /* 2. Self-registered user token in <reg_dir>/.users */
+    uint64_t h = pkg_hash_bytes_jud((const uint8_t *)bearer, blen);
+    char dig[17];
+    snprintf(dig, sizeof(dig), "%016llx", (unsigned long long)h);
+    char handle[64];
+    if (pkg_users_lookup_digest(reg_dir, dig, handle, sizeof(handle))) {
+        snprintf(out_id, id_cap, "user:%s", handle);
+        return 0;
+    }
+
+    /* 3. OIDC userinfo verification via --a2id-url */
+    if (a2id_url && a2id_url[0] != '\0') {
+        PkgHttpResponse resp;
+        if (pkg_http_request("GET", a2id_url, "", bearer, NULL, NULL, 0, &resp) == 0) {
+            int ok = 0;
+            if (resp.status_code == 200 && resp.body && resp.body_len > 0) {
+                char uname[128] = {0};
+                if (!pkg_json_extract_str((const char *)resp.body, resp.body_len, "preferred_username", uname, sizeof(uname)) ||
+                    uname[0] == '\0') {
+                    pkg_json_extract_str((const char *)resp.body, resp.body_len, "sub", uname, sizeof(uname));
+                }
+                char safe_u[96];
+                pkg_sanitize_owner(uname, safe_u, sizeof(safe_u));
+                if (safe_u[0] != '\0') {
+                    snprintf(out_id, id_cap, "a2id:%s", safe_u);
+                    ok = 1;
+                }
+            }
+            pkg_http_response_free(&resp);
+            if (ok) return 0;
+        }
+    }
+
+    return -1;
+}
+
+static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const char *token, const char *a2id_url) {
     struct timeval tv;
     tv.tv_sec = 30;
     tv.tv_usec = 0;
@@ -1221,6 +1773,35 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
                                     (const uint8_t *)json.data, json.len);
             free(json.data);
         }
+    } else if (strcmp(method, "POST") == 0 && strcmp(path_only, "/register") == 0) {
+        char handle[64] = {0};
+        if (!pkg_extract_register_handle(body, body_len, handle, sizeof(handle)) || !pkg_validate_handle(handle)) {
+            pkg_serve_send_json(client_fd, 400, "Bad Request",
+                                "{\"ok\":false,\"error\":\"invalid handle (2..32 chars of [a-z0-9_-])\"}");
+        } else if (pkg_users_handle_exists(reg_dir, handle)) {
+            pkg_serve_send_json(client_fd, 409, "Conflict",
+                                "{\"ok\":false,\"error\":\"handle already taken\"}");
+        } else {
+            char new_tok[64];
+            if (pkg_generate_reg_token(new_tok) != 0) {
+                pkg_serve_send_json(client_fd, 500, "Internal Server Error",
+                                    "{\"ok\":false,\"error\":\"failed to generate token\"}");
+            } else {
+                uint64_t th = pkg_hash_bytes_jud((const uint8_t *)new_tok, strlen(new_tok));
+                char tok_dig[17];
+                snprintf(tok_dig, sizeof(tok_dig), "%016llx", (unsigned long long)th);
+                if (pkg_users_append(reg_dir, handle, tok_dig) != 0) {
+                    pkg_serve_send_json(client_fd, 500, "Internal Server Error",
+                                        "{\"ok\":false,\"error\":\"failed to save user\"}");
+                } else {
+                    char resp_json[256];
+                    snprintf(resp_json, sizeof(resp_json),
+                             "{\"ok\":true,\"handle\":\"%s\",\"token\":\"%s\"}",
+                             handle, new_tok);
+                    pkg_serve_send_json(client_fd, 201, "Created", resp_json);
+                }
+            }
+        }
     } else if (strncmp(path_only, "/pkg/", 5) == 0) {
         const char *name = path_only + 5;
         if (!pkg_validate_name_jud(name)) {
@@ -1239,7 +1820,7 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
                 char ver[64];
                 char dig[32];
                 size_t msz = 0;
-                if (pkg_meta_read(meta_path, ver, sizeof(ver), dig, sizeof(dig), &msz) != 0 || dig[0] == '\0') {
+                if (pkg_meta_read(meta_path, ver, sizeof(ver), dig, sizeof(dig), &msz, NULL, 0) != 0 || dig[0] == '\0') {
                     uint64_t h = pkg_hash_bytes_jud(tbuf, tlen);
                     snprintf(dig, sizeof(dig), "%016llx", (unsigned long long)h);
                 }
@@ -1249,14 +1830,11 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
                 free(tbuf);
             }
         } else if (strcmp(method, "PUT") == 0) {
-            if (token && token[0] != '\0') {
-                char expected_auth[600];
-                snprintf(expected_auth, sizeof(expected_auth), "Bearer %s", token);
-                if (strcmp(auth_hdr, expected_auth) != 0) {
-                    pkg_serve_send_json(client_fd, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
-                    free(body);
-                    return;
-                }
+            char caller_id[128] = {0};
+            if (pkg_resolve_caller_identity(reg_dir, token, a2id_url, auth_hdr, caller_id, sizeof(caller_id)) != 0) {
+                pkg_serve_send_json(client_fd, 401, "Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
+                free(body);
+                return;
             }
             if (!body || body_len == 0) {
                 pkg_serve_send_json(client_fd, 400, "Bad Request", "{\"error\":\"empty package archive\"}");
@@ -1278,6 +1856,26 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
             snprintf(tar_path, sizeof(tar_path), "%s/%s.tar.gz", reg_dir, name);
             snprintf(meta_path, sizeof(meta_path), "%s/%s.meta", reg_dir, name);
 
+            char existing_ver[64];
+            char existing_dig[32];
+            char existing_owner[128];
+            size_t existing_sz = 0;
+            int has_existing = (pkg_meta_read(meta_path, existing_ver, sizeof(existing_ver),
+                                              existing_dig, sizeof(existing_dig), &existing_sz,
+                                              existing_owner, sizeof(existing_owner)) == 0);
+            if (has_existing && existing_owner[0] != '\0' &&
+                strcmp(caller_id, "admin") != 0 && strcmp(caller_id, existing_owner) != 0) {
+                pkg_serve_send_json(client_fd, 403, "Forbidden",
+                                    "{\"ok\":false,\"error\":\"package owned by another publisher\"}");
+                free(body);
+                return;
+            }
+
+            const char *stored_owner = caller_id;
+            if (has_existing && existing_owner[0] != '\0' && strcmp(caller_id, "admin") == 0) {
+                stored_owner = existing_owner;
+            }
+
             if (write_entire_file(tar_path, body, body_len) != 0) {
                 pkg_serve_send_json(client_fd, 500, "Internal Server Error", "{\"error\":\"failed to store package\"}");
                 free(body);
@@ -1286,16 +1884,16 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
 
             char safe_ver[64];
             pkg_sanitize_version(ver_hdr, safe_ver, sizeof(safe_ver));
-            if (pkg_meta_write(meta_path, safe_ver, computed_dig, body_len) != 0) {
+            if (pkg_meta_write(meta_path, safe_ver, computed_dig, body_len, stored_owner) != 0) {
                 pkg_serve_send_json(client_fd, 500, "Internal Server Error", "{\"error\":\"failed to store metadata\"}");
                 free(body);
                 return;
             }
 
-            char resp_json[256];
+            char resp_json[384];
             snprintf(resp_json, sizeof(resp_json),
-                     "{\"ok\":true,\"name\":\"%.64s\",\"digest\":\"%.32s\"}",
-                     name, computed_dig);
+                     "{\"ok\":true,\"name\":\"%.64s\",\"digest\":\"%.32s\",\"owner\":\"%.128s\"}",
+                     name, computed_dig, stored_owner);
             pkg_serve_send_json(client_fd, 201, "Created", resp_json);
         } else {
             pkg_serve_send_json(client_fd, 405, "Method Not Allowed", "{\"error\":\"method not allowed\"}");
@@ -2031,6 +2629,7 @@ static int cmd_pkg_serve(int argc, char **argv) {
     const char *bind_addr = "127.0.0.1:8080";
     const char *reg_dir = ".judecca_registry";
     const char *token = NULL;
+    const char *a2id_url = NULL;
     int max_requests = 0;
 
     for (int i = 3; i < argc; i++) {
@@ -2040,6 +2639,8 @@ static int cmd_pkg_serve(int argc, char **argv) {
             reg_dir = argv[++i];
         } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
             token = argv[++i];
+        } else if (strcmp(argv[i], "--a2id-url") == 0 && i + 1 < argc) {
+            a2id_url = argv[++i];
         } else if (strcmp(argv[i], "--max-requests") == 0 && i + 1 < argc) {
             max_requests = atoi(argv[++i]);
         } else {
@@ -2121,7 +2722,7 @@ static int cmd_pkg_serve(int argc, char **argv) {
             perror("accept");
             break;
         }
-        pkg_serve_handle_client(client_fd, reg_dir, token);
+        pkg_serve_handle_client(client_fd, reg_dir, token, a2id_url);
         close(client_fd);
         handled++;
     }
@@ -2144,8 +2745,17 @@ static int cmd_pkg_publish(int argc, char **argv) {
             return 2;
         }
     }
+    char saved_token[256] = {0};
+    if (!token || token[0] == '\0') {
+        token = getenv("JUDECCA_TOKEN");
+    }
     if (!token || token[0] == '\0') {
         token = getenv("JUDECCA_REGISTRY_TOKEN");
+    }
+    if (!token || token[0] == '\0') {
+        if (pkg_credentials_load(saved_token, sizeof(saved_token)) == 0 && saved_token[0] != '\0') {
+            token = saved_token;
+        }
     }
 
     char reg_url[1024];
@@ -2223,6 +2833,11 @@ static int cmd_pkg_publish(int argc, char **argv) {
         pkg_http_response_free(&resp);
         return 1;
     }
+    if (resp.status_code == 403) {
+        fprintf(stderr, "E5013: package owned by another publisher (HTTP 403 Forbidden)\n");
+        pkg_http_response_free(&resp);
+        return 1;
+    }
     if (resp.status_code != 200 && resp.status_code != 201) {
         fprintf(stderr, "E5012: publish failed (HTTP %d): %s\n",
                 resp.status_code, resp.body ? (const char *)resp.body : "");
@@ -2236,35 +2851,73 @@ static int cmd_pkg_publish(int argc, char **argv) {
     return 0;
 }
 
-static int pkg_json_extract_str(const char *obj, size_t obj_len, const char *key, char *out, size_t cap) {
-    char pat[128];
-    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
-    size_t pat_len = strlen(pat);
-    for (size_t i = 0; i + pat_len < obj_len; i++) {
-        if (memcmp(obj + i, pat, pat_len) == 0) {
-            size_t s = i + pat_len;
-            size_t e = s;
-            while (e < obj_len && obj[e] != '"') e++;
-            size_t n = e - s;
-            if (n >= cap) n = cap - 1;
-            memcpy(out, obj + s, n);
-            out[n] = '\0';
-            return 1;
-        }
-    }
-    if (cap > 0) out[0] = '\0';
-    return 0;
-}
+static int cmd_pkg_register(int argc, char **argv) {
+    const char *handle = NULL;
+    const char *reg_arg = NULL;
 
-static size_t pkg_json_extract_size(const char *obj, size_t obj_len, const char *key) {
-    char pat[128];
-    snprintf(pat, sizeof(pat), "\"%s\":", key);
-    size_t pat_len = strlen(pat);
-    for (size_t i = 0; i + pat_len < obj_len; i++) {
-        if (memcmp(obj + i, pat, pat_len) == 0) {
-            return (size_t)strtoull(obj + i + pat_len, NULL, 10);
+    for (int i = 3; i < argc; i++) {
+        if (strcmp(argv[i], "--registry") == 0 && i + 1 < argc) {
+            reg_arg = argv[++i];
+        } else if (handle == NULL && argv[i][0] != '-') {
+            handle = argv[i];
+        } else {
+            fprintf(stderr, "Unknown pkg register option: %s\n", argv[i]);
+            return 2;
         }
     }
+    if (!handle || handle[0] == '\0') {
+        fprintf(stderr, "Usage: %s pkg register <handle> [--registry <url>]\n", argv[0]);
+        return 2;
+    }
+    if (!pkg_validate_handle(handle)) {
+        fprintf(stderr, "E5014: invalid handle '%s' (must be 2..32 chars of [a-z0-9_-])\n", handle);
+        return 1;
+    }
+
+    char reg_url[1024];
+    if (pkg_resolve_registry_url(reg_arg, reg_url, sizeof(reg_url)) != 0) {
+        return 1;
+    }
+
+    char req_body[128];
+    int blen = snprintf(req_body, sizeof(req_body), "{\"handle\":\"%s\"}", handle);
+    if (blen <= 0 || (size_t)blen >= sizeof(req_body)) return 1;
+
+    PkgHttpResponse resp;
+    if (pkg_http_request("POST", reg_url, "/register", NULL,
+                         "Content-Type: application/json\r\n",
+                         (const uint8_t *)req_body, (size_t)blen, &resp) != 0) {
+        return 1;
+    }
+
+    if (resp.status_code == 409) {
+        fprintf(stderr, "E5014: handle '%s' is already taken (HTTP 409 Conflict)\n", handle);
+        pkg_http_response_free(&resp);
+        return 1;
+    }
+    if (resp.status_code != 200 && resp.status_code != 201) {
+        fprintf(stderr, "E5014: registration failed (HTTP %d): %s\n",
+                resp.status_code, resp.body ? (const char *)resp.body : "");
+        pkg_http_response_free(&resp);
+        return 1;
+    }
+
+    char tok[256] = {0};
+    if (!resp.body || !pkg_json_extract_str((const char *)resp.body, resp.body_len, "token", tok, sizeof(tok)) || tok[0] == '\0') {
+        fprintf(stderr, "E5014: registry did not return a token\n");
+        pkg_http_response_free(&resp);
+        return 1;
+    }
+    pkg_http_response_free(&resp);
+
+    if (pkg_credentials_save(tok) != 0) {
+        fprintf(stderr, "E5014: failed to save credentials to ~/.judecca/credentials\n");
+        return 1;
+    }
+
+    char cred_path[4200];
+    pkg_credentials_path(cred_path, sizeof(cred_path));
+    printf("Registered handle '%s' on %s (credentials saved to %s)\n", handle, reg_url, cred_path);
     return 0;
 }
 
@@ -2320,16 +2973,17 @@ static int cmd_pkg_search(int argc, char **argv) {
         if (!rbrace) break;
         size_t olen = (size_t)(rbrace - lbrace) + 1;
 
-        char name[128], ver[64], dig[32];
+        char name[128], ver[64], dig[32], owner[128];
         if (pkg_json_extract_str(lbrace, olen, "name", name, sizeof(name))) {
             pkg_json_extract_str(lbrace, olen, "version", ver, sizeof(ver));
             pkg_json_extract_str(lbrace, olen, "digest", dig, sizeof(dig));
+            pkg_json_extract_str(lbrace, olen, "owner", owner, sizeof(owner));
             size_t sz = pkg_json_extract_size(lbrace, olen, "size");
             if (count == 0) {
                 printf("Registry %s:\n", reg_url);
             }
-            printf("  %-20s v%-10s [digest: %s] (%zu bytes)\n",
-                   name, ver[0] ? ver : "0.1.0", dig[0] ? dig : "-", sz);
+            printf("  %-20s v%-10s [owner: %-16s] [digest: %s] (%zu bytes)\n",
+                   name, ver[0] ? ver : "0.1.0", owner[0] ? owner : "-", dig[0] ? dig : "-", sz);
             count++;
         }
         pos = ostart + olen;
@@ -2357,11 +3011,12 @@ static int cmd_pkg(int argc, char **argv) {
             "  %s pkg list\n"
             "  %s pkg search [query] [--registry <url>]\n"
             "  %s pkg publish [--registry <url>] [--token <secret>]\n"
-            "  %s pkg serve [--bind <addr:port>] [--dir <registry_dir>] [--token <secret>] [--max-requests N]\n"
+            "  %s pkg register <handle> [--registry <url>]\n"
+            "  %s pkg serve [--bind <addr:port>] [--dir <registry_dir>] [--token <secret>] [--a2id-url <url>] [--max-requests N]\n"
             "  %s pkg build [-o <out>] [--fir] [--with-stdlib] [--target linux-x86_64|windows-x86_64]\n"
             "  %s pkg run [--fir] [--with-stdlib] [--print-result]\n",
             argv[0], argv[0], argv[0], argv[0], argv[0],
-            argv[0], argv[0], argv[0], argv[0], argv[0]);
+            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     if (pkg_ensure_jud_linked() != 0) return 1;
@@ -2374,6 +3029,7 @@ static int cmd_pkg(int argc, char **argv) {
     if (strcmp(sub, "list") == 0) return cmd_pkg_list();
     if (strcmp(sub, "search") == 0) return cmd_pkg_search(argc, argv);
     if (strcmp(sub, "publish") == 0) return cmd_pkg_publish(argc, argv);
+    if (strcmp(sub, "register") == 0) return cmd_pkg_register(argc, argv);
     if (strcmp(sub, "serve") == 0) return cmd_pkg_serve(argc, argv);
     if (strcmp(sub, "build") == 0) return cmd_pkg_build(argc, argv);
     if (strcmp(sub, "run") == 0) return cmd_pkg_run(argc, argv);
