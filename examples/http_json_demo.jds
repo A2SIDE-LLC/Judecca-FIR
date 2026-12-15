@@ -1,0 +1,49 @@
+word u64;
+
+// JUDECCA FIR JSON + HTTP/1.1 E2E Demo (100% Zero-Rust)
+// Expects a loopback HTTP/1.1 server on 127.0.0.1:18742 serving {"ans":42,"ok":1}.
+// Returns 42 on success, 0 on failure.
+
+fn main() -> word {
+    // 1. JSON build -> stringify -> parse -> verify round-trip
+    let obj = json_new_obj();
+    json_set_int(obj, "ans", 42);
+    json_set_int(obj, "ok", 1);
+    let has_ans = json_has_key(obj, "ans");
+    let has_none = json_has_key(obj, "missing");
+    let raw = json_stringify(obj);
+    let doc1 = json_parse(raw);
+    let v1 = json_get_int(doc1, "ans");
+    let ok1 = json_get_int(doc1, "ok");
+    let bad = json_parse("{invalid");
+    json_free(doc1);
+    json_free(obj);
+    http_close(raw);
+
+    if has_ans != 1 || has_none != 0 || v1 != 42 || ok1 != 1 || bad != 0 {
+        return 0;
+    }
+
+    // 2. Verify ephemeral port binding via http_listen(0) + http_server_port
+    let ephem = http_listen(0);
+    let eport = http_server_port(ephem);
+    http_close(ephem);
+    if eport == 0 {
+        return 0;
+    }
+
+    // 3. HTTP/1.1 GET from loopback server -> parse JSON body -> return ans (42)
+    let resp = http_get("http://127.0.0.1:18742/data");
+    let status = http_resp_status(resp);
+    let body = http_resp_body(resp);
+    let doc2 = json_parse(body);
+    let ans = json_get_int(doc2, "ans");
+    json_free(doc2);
+    http_close(resp);
+
+    if status == 200 {
+        ans
+    } else {
+        0
+    }
+}

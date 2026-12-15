@@ -1,0 +1,35 @@
+%u8;
+
+// Pure JUDECCA bounded ring-buffer helpers for concurrency channels.
+// Compiled into ext.o and exported as judecca_fn_sync_ring_*.
+//   - sync_ring_next<idx:u64 cap:u64> -> u64
+//       Computes (idx + 1) % cap (returns 0 if cap == 0).
+//   - sync_ring_can_push<count:u64 cap:u64> -> word
+//       Returns 1 if count < cap, else 0.
+//   - sync_ring_can_pop<count:u64> -> word
+//       Returns 1 if count > 0, else 0.
+
+:sync_ring_next<idx:u64 cap:u64> -> u64 {
+    [z::0 :u64_from_word];
+    cap z :u64_eq ?{
+        z;
+    }:{
+        idx 1 :u64_from_word :u64_add cap :u64_rem;
+    };
+};
+
+:sync_ring_can_push<count:u64 cap:u64> -> word {
+    cap count :u64_gt ?{
+        1;
+    }:{
+        0;
+    };
+};
+
+:sync_ring_can_pop<count:u64> -> word {
+    count 0 :u64_from_word :u64_gt ?{
+        1;
+    }:{
+        0;
+    };
+};

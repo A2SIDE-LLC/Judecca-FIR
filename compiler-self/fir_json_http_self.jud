@@ -1,0 +1,459 @@
+%u8;
+
+// Pure JUDECCA JSON syntax validator and HTTP/1.x status code parser.
+// Compiled into ext.o as part of standalone judecca-selfhost.
+//
+// Exported symbols (judecca_fn_*):
+//   - json_validate_bytes<data:bytes> -> word
+//       Validates basic JSON object/array/string/number/bool/null syntax.
+//       Returns 1 if valid JSON, 0 otherwise.
+//   - http_parse_status_code<resp:bytes> -> u16
+//       Parses HTTP/1.x NNN status line and returns 3-digit status code (100..599),
+//       or 0 on invalid/malformed status line.
+
+:jh_is_ws<c:word> -> bool {
+    c 32 = c 9 = :or c 10 = :or c 13 = :or;
+};
+
+:jh_is_digit<c:word> -> bool {
+    c 47 > c 58 < :and;
+};
+
+:jh_skip_ws<data:bytes pos:u16 len:u16> -> u16 {
+    [p::pos];
+    [u1::1 :u16_from_word];
+    [done::false];
+    255 #{
+        done ?{
+            0 :drop;
+        }:{
+            p len :u16_lt ?{
+                data p :bytes_get_u16 :jh_is_ws ?{
+                    p u1 :u16_add -> p;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+    p;
+};
+
+// Scan a JSON string starting at opening '"' at `pos`.
+// Returns index right after closing '"', or `pos` (unchanged) on error.
+:jh_scan_string<data:bytes pos:u16 len:u16> -> u16 {
+    [u1::1 :u16_from_word];
+    [p::pos u1 :u16_add];
+    [res::pos];
+    [done::false];
+    [esc::0];
+    255 #{
+        done ?{
+            0 :drop;
+        }:{
+            p len :u16_lt ?{
+                [c::data p :bytes_get_u16];
+                esc 1 = ?{
+                    0 -> esc;
+                    p u1 :u16_add -> p;
+                }:{
+                    c 92 = ?{
+                        1 -> esc;
+                        p u1 :u16_add -> p;
+                    }:{
+                        c 34 = ?{
+                            p u1 :u16_add -> res;
+                            true -> done;
+                        }:{
+                            c 32 < ?{
+                                true -> done;
+                            }:{
+                                p u1 :u16_add -> p;
+                            };
+                        };
+                    };
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+    res;
+};
+
+// Scan a JSON number starting at `pos` ('-' or digit).
+// Returns index after number, or `pos` (unchanged) on error.
+:jh_scan_number<data:bytes pos:u16 len:u16> -> u16 {
+    [u1::1 :u16_from_word];
+    [p::pos];
+    [has_digit::0];
+    p len :u16_lt ?{
+        data p :bytes_get_u16 45 = ?{
+            p u1 :u16_add -> p;
+        }:{
+            0 :drop;
+        };
+    }:{
+        0 :drop;
+    };
+    [done::false];
+    64 #{
+        done ?{
+            0 :drop;
+        }:{
+            p len :u16_lt ?{
+                data p :bytes_get_u16 :jh_is_digit ?{
+                    1 -> has_digit;
+                    p u1 :u16_add -> p;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+    has_digit 0 = ?{
+        pos;
+    }:{
+        // Optional fractional part .digits
+        [ok::1];
+        p len :u16_lt ?{
+            data p :bytes_get_u16 46 = ?{
+                p u1 :u16_add -> p;
+                [f_dig::0];
+                [fdone::false];
+                64 #{
+                    fdone ?{
+                        0 :drop;
+                    }:{
+                        p len :u16_lt ?{
+                            data p :bytes_get_u16 :jh_is_digit ?{
+                                1 -> f_dig;
+                                p u1 :u16_add -> p;
+                            }:{
+                                true -> fdone;
+                            };
+                        }:{
+                            true -> fdone;
+                        };
+                    };
+                };
+                f_dig 0 = ?{ 0 -> ok; }:{ 0 :drop; };
+            }:{
+                0 :drop;
+            };
+        }:{
+            0 :drop;
+        };
+        // Optional exponent part [eE][+-]?digits
+        ok 1 = p len :u16_lt :and ?{
+            [ec::data p :bytes_get_u16];
+            ec 101 = ec 69 = :or ?{
+                p u1 :u16_add -> p;
+                p len :u16_lt ?{
+                    [sc::data p :bytes_get_u16];
+                    sc 43 = sc 45 = :or ?{
+                        p u1 :u16_add -> p;
+                    }:{
+                        0 :drop;
+                    };
+                }:{
+                    0 :drop;
+                };
+                [e_dig::0];
+                [edone::false];
+                32 #{
+                    edone ?{
+                        0 :drop;
+                    }:{
+                        p len :u16_lt ?{
+                            data p :bytes_get_u16 :jh_is_digit ?{
+                                1 -> e_dig;
+                                p u1 :u16_add -> p;
+                            }:{
+                                true -> edone;
+                            };
+                        }:{
+                            true -> edone;
+                        };
+                    };
+                };
+                e_dig 0 = ?{ 0 -> ok; }:{ 0 :drop; };
+            }:{
+                0 :drop;
+            };
+        }:{
+            0 :drop;
+        };
+        ok 1 = ?{ p; }:{ pos; };
+    };
+};
+
+:jh_match4<data:bytes pos:u16 len:u16 b0:word b1:word b2:word b3:word> -> bool {
+    [u1::1 :u16_from_word];
+    [u2::2 :u16_from_word];
+    [u3::3 :u16_from_word];
+    [u4::4 :u16_from_word];
+    pos u4 :u16_add len :u16_le ?{
+        data pos :bytes_get_u16 b0 =
+        data pos u1 :u16_add :bytes_get_u16 b1 = :and
+        data pos u2 :u16_add :bytes_get_u16 b2 = :and
+        data pos u3 :u16_add :bytes_get_u16 b3 = :and;
+    }:{
+        false;
+    };
+};
+
+// Public: validates basic JSON object/array/string/number/bool/null syntax.
+// Returns 1 on valid JSON, 0 on invalid JSON.
+:json_validate_bytes<data:bytes> -> word {
+    [len::data :bytes_len_u16];
+    [u0::0 :u16_from_word];
+    [u1::1 :u16_from_word];
+    [u4::4 :u16_from_word];
+    [u5::5 :u16_from_word];
+    [u64::64 :u16_from_word];
+    len u0 :u16_eq ?{
+        0;
+    }:{
+        [stack::u64 :bytes_new_u16];
+        [depth::0 :u16_from_word];
+        // state: 0=expect_val, 1=after_val, 2=obj_start, 3=expect_colon, 4=obj_key
+        [state::0];
+        [empty_arr::0];
+        [ok::1];
+        [pos::0 :u16_from_word];
+        [done::false];
+
+        255 #{
+            done ?{
+                0 :drop;
+            }:{
+                data pos len :jh_skip_ws -> pos;
+                pos len :u16_ge ?{
+                    true -> done;
+                }:{
+                    [c::data pos :bytes_get_u16];
+                    state 2 = ?{
+                        // Just after '{': expect '}' or '"'
+                        c 125 = ?{
+                            depth u0 :u16_gt ?{
+                                depth u1 :u16_sub -> depth;
+                                pos u1 :u16_add -> pos;
+                                1 -> state;
+                            }:{
+                                0 -> ok;
+                                true -> done;
+                            };
+                        }:{
+                            c 34 = ?{
+                                [np::data pos len :jh_scan_string];
+                                np pos :u16_gt ?{
+                                    np -> pos;
+                                    3 -> state;
+                                }:{
+                                    0 -> ok;
+                                    true -> done;
+                                };
+                            }:{
+                                0 -> ok;
+                                true -> done;
+                            };
+                        };
+                    }:{
+                    state 4 = ?{
+                        // After ',' in object: expect '"'
+                        c 34 = ?{
+                            [np::data pos len :jh_scan_string];
+                            np pos :u16_gt ?{
+                                np -> pos;
+                                3 -> state;
+                            }:{
+                                0 -> ok;
+                                true -> done;
+                            };
+                        }:{
+                            0 -> ok;
+                            true -> done;
+                        };
+                    }:{
+                    state 3 = ?{
+                        // After object key: expect ':'
+                        c 58 = ?{
+                            pos u1 :u16_add -> pos;
+                            0 -> state;
+                        }:{
+                            0 -> ok;
+                            true -> done;
+                        };
+                    }:{
+                    state 0 = ?{
+                        // Expect value (or ']' if empty_arr == 1)
+                        c 93 = empty_arr 1 = :and ?{
+                            depth u0 :u16_gt ?{
+                                depth u1 :u16_sub -> depth;
+                                pos u1 :u16_add -> pos;
+                                0 -> empty_arr;
+                                1 -> state;
+                            }:{
+                                0 -> ok;
+                                true -> done;
+                            };
+                        }:{
+                            0 -> empty_arr;
+                            c 123 = ?{
+                                depth u64 :u16_lt ?{
+                                    stack depth 123 :bytes_set_u16;
+                                    depth u1 :u16_add -> depth;
+                                    pos u1 :u16_add -> pos;
+                                    2 -> state;
+                                }:{
+                                    0 -> ok;
+                                    true -> done;
+                                };
+                            }:{
+                            c 91 = ?{
+                                depth u64 :u16_lt ?{
+                                    stack depth 91 :bytes_set_u16;
+                                    depth u1 :u16_add -> depth;
+                                    pos u1 :u16_add -> pos;
+                                    0 -> state;
+                                    1 -> empty_arr;
+                                }:{
+                                    0 -> ok;
+                                    true -> done;
+                                };
+                            }:{
+                            c 34 = ?{
+                                [np::data pos len :jh_scan_string];
+                                np pos :u16_gt ?{
+                                    np -> pos;
+                                    1 -> state;
+                                }:{
+                                    0 -> ok;
+                                    true -> done;
+                                };
+                            }:{
+                            c 45 = c :jh_is_digit :or ?{
+                                [np::data pos len :jh_scan_number];
+                                np pos :u16_gt ?{
+                                    np -> pos;
+                                    1 -> state;
+                                }:{
+                                    0 -> ok;
+                                    true -> done;
+                                };
+                            }:{
+                            // true = 116 114 117 101
+                            data pos len 116 114 117 101 :jh_match4 ?{
+                                pos u4 :u16_add -> pos;
+                                1 -> state;
+                            }:{
+                            // null = 110 117 108 108
+                            data pos len 110 117 108 108 :jh_match4 ?{
+                                pos u4 :u16_add -> pos;
+                                1 -> state;
+                            }:{
+                            // false = 102 97 108 115 101
+                            data pos len 102 97 108 115 :jh_match4
+                            pos u5 :u16_add len :u16_le :and ?{
+                                data pos u4 :u16_add :bytes_get_u16 101 = ?{
+                                    pos u5 :u16_add -> pos;
+                                    1 -> state;
+                                }:{
+                                    0 -> ok;
+                                    true -> done;
+                                };
+                            }:{
+                                0 -> ok;
+                                true -> done;
+                            }; }; }; }; }; }; };
+                        };
+                    }:{
+                        // state == 1: after value
+                        depth u0 :u16_eq ?{
+                            // Trailing garbage after root value
+                            0 -> ok;
+                            true -> done;
+                        }:{
+                            [top::stack depth u1 :u16_sub :bytes_get_u16];
+                            c 44 = ?{
+                                pos u1 :u16_add -> pos;
+                                top 123 = ?{ 4 -> state; }:{ 0 -> state; };
+                            }:{
+                            c 125 = top 123 = :and ?{
+                                depth u1 :u16_sub -> depth;
+                                pos u1 :u16_add -> pos;
+                                1 -> state;
+                            }:{
+                            c 93 = top 91 = :and ?{
+                                depth u1 :u16_sub -> depth;
+                                pos u1 :u16_add -> pos;
+                                1 -> state;
+                            }:{
+                                0 -> ok;
+                                true -> done;
+                            }; }; };
+                        };
+                    }; }; }; };
+                };
+            };
+        };
+
+        stack :bytes_free;
+        ok 1 = depth u0 :u16_eq :and state 1 = :and pos len :u16_ge :and ?{
+            1;
+        }:{
+            0;
+        };
+    };
+};
+
+// Public: parses HTTP/1.x NNN status line and returns 3-digit status code (100..599),
+// or 0 on invalid status line.
+:http_parse_status_code<resp:bytes> -> u16 {
+    [len::resp :bytes_len_u16];
+    [u12::12 :u16_from_word];
+    len u12 :u16_lt ?{
+        0 :u16_from_word;
+    }:{
+        // Check "HTTP/1." = 72 84 84 80 47 49 46
+        [hdr_ok::
+            resp 0 :u16_from_word :bytes_get_u16 72 =
+            resp 1 :u16_from_word :bytes_get_u16 84 = :and
+            resp 2 :u16_from_word :bytes_get_u16 84 = :and
+            resp 3 :u16_from_word :bytes_get_u16 80 = :and
+            resp 4 :u16_from_word :bytes_get_u16 47 = :and
+            resp 5 :u16_from_word :bytes_get_u16 49 = :and
+            resp 6 :u16_from_word :bytes_get_u16 46 = :and];
+        [minor::resp 7 :u16_from_word :bytes_get_u16];
+        [sp::resp 8 :u16_from_word :bytes_get_u16];
+        [d0::resp 9 :u16_from_word :bytes_get_u16];
+        [d1::resp 10 :u16_from_word :bytes_get_u16];
+        [d2::resp 11 :u16_from_word :bytes_get_u16];
+        [ver_ok::minor 48 = minor 49 = :or sp 32 = :and];
+        [dig_ok::d0 :jh_is_digit d1 :jh_is_digit :and d2 :jh_is_digit :and];
+        [tail_ok::len u12 :u16_gt ?{
+            [c12::resp u12 :bytes_get_u16];
+            c12 32 = c12 13 = :or c12 10 = :or;
+        }:{
+            true;
+        }];
+        hdr_ok ver_ok :and dig_ok :and tail_ok :and ?{
+            [v0::d0 48 - :u16_from_word 100 :u16_from_word :u16_mul];
+            [v1::d1 48 - :u16_from_word 10 :u16_from_word :u16_mul];
+            [v2::d2 48 - :u16_from_word];
+            [code::v0 v1 :u16_add v2 :u16_add];
+            code 100 :u16_from_word :u16_ge code 250 :u16_from_word 2 :u16_from_word :u16_mul 99 :u16_from_word :u16_add :u16_le :and ?{
+                code;
+            }:{
+                0 :u16_from_word;
+            };
+        }:{
+            0 :u16_from_word;
+        };
+    };
+};

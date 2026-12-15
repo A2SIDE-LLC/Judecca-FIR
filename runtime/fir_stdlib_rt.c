@@ -989,6 +989,8 @@ static const char *fir_vm_slot_path(uint64_t slot, char *buf, size_t cap) {
     return buf;
 }
 
+#include "fir_net_json_rt.c"
+
 uint64_t fir_hostcall_vm(
     uint8_t id,
     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4
@@ -1101,7 +1103,28 @@ uint64_t fir_hostcall_vm(
         case 46: /* net_close(fd) -> 0 or -1 */
             return fir_hostcall(FIR_HC_NET_CLOSE, a0, 0, 0, 0, 0, 0);
 
+        /* JSON hostcalls (50..56) */
+        case 50: return fir_json_new_obj();
+        case 51: return fir_json_set_int(a0, a1, (int64_t)a2);
+        case 52: return fir_json_parse(a0);
+        case 53: return fir_json_get_int(a0, a1);
+        case 54: return fir_json_has_key(a0, a1);
+        case 55: return fir_json_stringify(a0);
+        case 56: return fir_json_free(a0);
+
+        /* HTTP/1.1 & HTTPS(TLS) hostcalls (60..67) */
+        case 60: return fir_http_listen(a0);
+        case 61: return fir_http_server_port(a0);
+        case 62: return fir_http_accept_reply(a0, a1, a2);
+        case 63: return fir_http_get(a0);
+        case 64: return fir_http_post(a0, a1);
+        case 65: return fir_http_resp_status(a0);
+        case 66: return fir_http_resp_body(a0);
+        case 67: return fir_http_close(a0);
+
         default:
             return 0ULL;
     }
 }
+
+#include "fir_sync_rt.c"

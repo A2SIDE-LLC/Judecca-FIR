@@ -90,6 +90,7 @@ typedef enum {
     JTOK_IDENT,
     JTOK_COLON_IDENT, /* :name */
     JTOK_HC,          /* $hc<id,argc> */
+    JTOK_STR,         /* "..." */
     JTOK_PERCENT,     /* % */
     JTOK_SEMI,        /* ; */
     JTOK_LBRACK,      /* [ */
@@ -151,6 +152,21 @@ static int jud_tokenize(const char *src, size_t len, JTokVec *out) {
         JTok t;
         memset(&t, 0, sizeof(t));
         t.ptr = src + i;
+        if (c == '"') {
+            size_t p = i + 1;
+            while (p < len && src[p] != '"') {
+                if (src[p] == '\\' && p + 1 < len) p += 2;
+                else p++;
+            }
+            if (p >= len) return 1;
+            p++;
+            t.kind = JTOK_STR;
+            t.ptr = src + i;
+            t.len = p - i;
+            jtv_push(out, t);
+            i = p;
+            continue;
+        }
         if (c == '$' && i + 4 < len && memcmp(src + i, "$hc<", 4) == 0) {
             size_t p = i + 4;
             uint64_t id = 0, argc = 0;
@@ -290,6 +306,14 @@ static void jns_add(JNameSet *s, const char *p, size_t len) {
     s->count++;
 }
 
+static int jns_contains(const JNameSet *s, const char *p, size_t len) {
+    if (!s || len == 0) return 0;
+    for (int i = 0; i < s->count; i++) {
+        if (strlen(s->names[i]) == len && memcmp(s->names[i], p, len) == 0) return 1;
+    }
+    return 0;
+}
+
 static void sb_appendf(StrBuf *sb, const char *fmt, ...) {
     char tmp[1024];
     va_list ap;
@@ -305,6 +329,8 @@ static int jud_emit_body_c99(
     size_t end,
     const JFnInfo *fns,
     int n_fns,
+    const JNameSet *locals,
+    int with_stdlib,
     uint64_t word_mask,
     StrBuf *out
 ) {
@@ -328,7 +354,20 @@ static int jud_emit_body_c99(
             } else if (jtok_eq(t, "false")) {
                 sb_append_cstr(out, "    _st[_sp++] = 0ULL;\n");
             } else {
-                sb_appendf(out, "    _st[_sp++] = v_%.*s;\n", (int)t->len, t->ptr);
+                int fn_idx = -1;
+                if (!jns_contains(locals, t->ptr, t->len)) {
+                    for (int fi = 0; fi < n_fns; fi++) {
+                        if (strlen(fns[fi].name) == t->len && memcmp(fns[fi].name, t->ptr, t->len) == 0) {
+                            fn_idx = fi;
+                            break;
+                        }
+                    }
+                }
+                if (fn_idx >= 0) {
+                    sb_appendf(out, "    _st[_sp++] = (uint64_t)(uintptr_t)&jfn_%s;\n", fns[fn_idx].name);
+                } else {
+                    sb_appendf(out, "    _st[_sp++] = v_%.*s;\n", (int)t->len, t->ptr);
+                }
             }
             continue;
         }
@@ -390,6 +429,10 @@ static int jud_emit_body_c99(
             int k = blk_kind[--blk_sp];
             if (k == 2) sb_append_cstr(out, "    } }\n");
             else sb_append_cstr(out, "    }\n");
+            continue;
+        }
+        if (t->kind == JTOK_STR) {
+            sb_appendf(out, "    _st[_sp++] = (uint64_t)(uintptr_t)%.*s;\n", (int)t->len, t->ptr);
             continue;
         }
         if (t->kind == JTOK_HC) {
@@ -456,6 +499,34 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    _st[_sp] = _st[_sp - 1]; _sp++;\n");
             } else if (jtok_eq(t, "swap")) {
                 sb_append_cstr(out, "    { uint64_t _t = _st[_sp - 1]; _st[_sp - 1] = _st[_sp - 2]; _st[_sp - 2] = _t; }\n");
+            } else if (with_stdlib && jtok_eq(t, "atomic_new")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_new(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "atomic_load")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_load(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "atomic_store")) {
+                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_store(_a0, _a1); }\n");
+            } else if (with_stdlib && jtok_eq(t, "atomic_add")) {
+                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_add(_a0, _a1); }\n");
+            } else if (with_stdlib && jtok_eq(t, "atomic_cas")) {
+                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_cas(_a0, _a1, _a2); }\n");
+            } else if (with_stdlib && jtok_eq(t, "mutex_new")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_sync_mutex_new(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "mutex_lock")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_mutex_lock(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "mutex_unlock")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_mutex_unlock(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "chan_new")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_chan_new(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "chan_send")) {
+                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_chan_send(_a0, _a1); }\n");
+            } else if (with_stdlib && jtok_eq(t, "chan_recv")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_chan_recv(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "chan_close")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_chan_close(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "thread_spawn")) {
+                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_thread_spawn(_a0, _a1); }\n");
+            } else if (with_stdlib && jtok_eq(t, "thread_join")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_thread_join(_a0); }\n");
             } else {
                 int found = -1;
                 for (int fi = 0; fi < n_fns; fi++) {
@@ -640,7 +711,7 @@ static int jud_compile_to_c99(
         for (int k = param_cnt; k < locals.count; k++) {
             sb_appendf(out, "    uint64_t v_%s = 0;\n", locals.names[k]);
         }
-        if (jud_emit_body_c99(tv.items, fn->body_start, fn->body_end, fns, n_fns, word_mask, out) != 0) {
+        if (jud_emit_body_c99(tv.items, fn->body_start, fn->body_end, fns, n_fns, &locals, with_stdlib, word_mask, out) != 0) {
             free(tv.items);
             return 1;
         }
@@ -665,7 +736,7 @@ static int jud_compile_to_c99(
         for (int k = 0; k < locals.count; k++) {
             sb_appendf(out, "    uint64_t v_%s = 0;\n", locals.names[k]);
         }
-        if (jud_emit_body_c99(tv.items, top_start, top_end, fns, n_fns, word_mask, out) != 0) {
+        if (jud_emit_body_c99(tv.items, top_start, top_end, fns, n_fns, &locals, with_stdlib, word_mask, out) != 0) {
             free(tv.items);
             return 1;
         }
@@ -711,14 +782,18 @@ static int jud_compile_to_c99(
             sb_appendf(out, "    uint64_t ret = jfn_%s();\n", chosen);
             if (print_result) {
                 sb_append_cstr(out, "    printf(\"%llu\\n\", (unsigned long long)ret);\n");
+                sb_append_cstr(out, "    return 0;\n");
             } else {
-                sb_append_cstr(out, "    (void)ret;\n");
+                sb_append_cstr(out, "    return (int)(ret & 0xFFULL);\n");
             }
         } else {
             sb_appendf(out, "    jfn_%s();\n", chosen);
+            sb_append_cstr(out, "    return 0;\n");
         }
+    } else {
+        sb_append_cstr(out, "    return 0;\n");
     }
-    sb_append_cstr(out, "    return 0;\n}\n");
+    sb_append_cstr(out, "}\n");
 
     free(tv.items);
     return 0;
@@ -806,17 +881,18 @@ static int cmd_build_or_run(
     }
     free(csrc.data);
 
-    char *cc_argv[12];
+    char *cc_argv[16];
     int ci = 0;
     cc_argv[ci++] = "cc";
     cc_argv[ci++] = "-O2";
-    cc_argv[ci++] = "-std=c99";
+    cc_argv[ci++] = with_stdlib ? "-std=c11" : "-std=c99";
     cc_argv[ci++] = "-o";
     cc_argv[ci++] = (char *)final_out;
     cc_argv[ci++] = tmp_c;
     if (with_stdlib) {
         cc_argv[ci++] = "-lm";
         cc_argv[ci++] = "-ldl";
+        cc_argv[ci++] = "-lpthread";
     }
     cc_argv[ci] = NULL;
 

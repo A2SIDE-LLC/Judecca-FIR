@@ -559,6 +559,101 @@
     id;
 };
 
+
+:sf_json_http_hc_id<src:bytes start:u16 tlen:u16> -> word {
+    [id::0];
+    // Prefix "json_" = 106 115 111 110 95 (len 5)
+    tlen 8 :u16_from_word :u16_ge ?{
+        src start 106 115 111 110 95 :sf_match5 ?{
+            [p::start 5 :u16_from_word :u16_add];
+            tlen 9 :u16_from_word :u16_eq ?{
+                // free=102,114,101,101
+                src p 102 114 101 101 :sf_match4 ?{ 56 -> id; }:{ 0 :drop; };
+            }:{
+                tlen 10 :u16_from_word :u16_eq ?{
+                    // parse=112,97,114,115,101
+                    src p 112 97 114 115 101 :sf_match5 ?{ 52 -> id; }:{ 0 :drop; };
+                }:{
+                    tlen 12 :u16_from_word :u16_eq ?{
+                        // new_obj=110,101,119,95,111,98 + 106
+                        src p 110 101 119 95 111 98 :sf_match6
+                        src p 6 :u16_from_word :u16_add :bytes_get_u16 106 = :and ?{ 50 -> id; }:{
+                        // set_int=115,101,116,95,105,110 + 116
+                        src p 115 101 116 95 105 110 :sf_match6
+                        src p 6 :u16_from_word :u16_add :bytes_get_u16 116 = :and ?{ 51 -> id; }:{
+                        // get_int=103,101,116,95,105,110 + 116
+                        src p 103 101 116 95 105 110 :sf_match6
+                        src p 6 :u16_from_word :u16_add :bytes_get_u16 116 = :and ?{ 53 -> id; }:{
+                        // has_key=104,97,115,95,107,101 + 121
+                        src p 104 97 115 95 107 101 :sf_match6
+                        src p 6 :u16_from_word :u16_add :bytes_get_u16 121 = :and ?{ 54 -> id; }:{ 0 :drop; }; }; }; };
+                    }:{
+                        tlen 14 :u16_from_word :u16_eq ?{
+                            // stringify=115,116,114,105,110,103 + 105,102,121
+                            src p 115 116 114 105 110 103 :sf_match6
+                            src p 6 :u16_from_word :u16_add 105 102 121 :sf_match3 :and ?{ 55 -> id; }:{ 0 :drop; };
+                        }:{
+                            0 :drop;
+                        };
+                    };
+                };
+            };
+        }:{
+            // Prefix "http_" = 104 116 116 112 95 (len 5)
+            src start 104 116 116 112 95 :sf_match5 ?{
+                [p::start 5 :u16_from_word :u16_add];
+                tlen 8 :u16_from_word :u16_eq ?{
+                    // get=103,101,116
+                    src p 103 101 116 :sf_match3 ?{ 63 -> id; }:{ 0 :drop; };
+                }:{
+                    tlen 9 :u16_from_word :u16_eq ?{
+                        // post=112,111,115,116
+                        src p 112 111 115 116 :sf_match4 ?{ 64 -> id; }:{ 0 :drop; };
+                    }:{
+                        tlen 10 :u16_from_word :u16_eq ?{
+                            // close=99,108,111,115,101
+                            src p 99 108 111 115 101 :sf_match5 ?{ 67 -> id; }:{ 0 :drop; };
+                        }:{
+                            tlen 11 :u16_from_word :u16_eq ?{
+                                // listen=108,105,115,116,101,110
+                                src p 108 105 115 116 101 110 :sf_match6 ?{ 60 -> id; }:{ 0 :drop; };
+                            }:{
+                                tlen 14 :u16_from_word :u16_eq ?{
+                                    // resp_body=114,101,115,112,95,98 + 111,100,121
+                                    src p 114 101 115 112 95 98 :sf_match6
+                                    src p 6 :u16_from_word :u16_add 111 100 121 :sf_match3 :and ?{ 66 -> id; }:{ 0 :drop; };
+                                }:{
+                                    tlen 16 :u16_from_word :u16_eq ?{
+                                        // server_port=115,101,114,118,101,114 + 95,112,111,114,116
+                                        src p 115 101 114 118 101 114 :sf_match6
+                                        src p 6 :u16_from_word :u16_add 95 112 111 114 116 :sf_match5 :and ?{ 61 -> id; }:{
+                                        // resp_status=114,101,115,112,95,115 + 116,97,116,117,115
+                                        src p 114 101 115 112 95 115 :sf_match6
+                                        src p 6 :u16_from_word :u16_add 116 97 116 117 115 :sf_match5 :and ?{ 65 -> id; }:{ 0 :drop; }; };
+                                    }:{
+                                        tlen 17 :u16_from_word :u16_eq ?{
+                                            // accept_reply=97,99,99,101,112,116 + 95,114,101,112,108,121
+                                            src p 97 99 99 101 112 116 :sf_match6
+                                            src p 6 :u16_from_word :u16_add 95 114 101 112 108 121 :sf_match6 :and ?{ 62 -> id; }:{ 0 :drop; };
+                                        }:{
+                                            0 :drop;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            }:{
+                0 :drop;
+            };
+        };
+    }:{
+        0 :drop;
+    };
+    id;
+};
+
 :sf_gui_hc_id<src:bytes start:u16 tlen:u16> -> word {
     [id::0];
     tlen 7 :u16_from_word :u16_ge ?{
@@ -628,6 +723,11 @@
             }:{
                 0 :drop;
             };
+            id 0 = ?{
+                src start tlen :sf_json_http_hc_id -> id;
+            }:{
+                0 :drop;
+            };
         };
     }:{
         0 :drop;
@@ -655,8 +755,12 @@
     hc_id 31 = hc_id 32 = :or hc_id 33 = :or hc_id 34 = :or ?{ 1; }:{
     hc_id 44 = ?{ 2; }:{
     hc_id 40 = hc_id 41 = :or hc_id 42 = :or hc_id 43 = :or hc_id 45 = :or hc_id 46 = :or ?{ 1; }:{
+    hc_id 50 = ?{ 0; }:{
+    hc_id 51 = hc_id 62 = :or ?{ 3; }:{
+    hc_id 53 = hc_id 54 = :or hc_id 64 = :or ?{ 2; }:{
+    hc_id 52 = hc_id 55 = :or hc_id 56 = :or hc_id 60 = :or hc_id 61 = :or hc_id 63 = :or hc_id 65 = :or hc_id 66 = :or hc_id 67 = :or ?{ 1; }:{
         0;
-    }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; };
+    }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; }; };
 };
 
 :sf_emit_gui_hc<out:bytes st:bytes hc_id:word hc_argc:word> {
@@ -786,6 +890,43 @@
     p start :u16_sub;
 };
 
+
+:jds_scan_str_len<src:bytes start:u16 slen:u16> -> u16 {
+    [u1::1 :u16_from_word];
+    [p::start u1 :u16_add];
+    [res::0 :u16_from_word];
+    [esc::0];
+    [done::false];
+    255 #{
+        done ?{
+            0 :drop;
+        }:{
+            p slen :u16_lt ?{
+                [ch::src p :bytes_get_u16];
+                esc 1 = ?{
+                    0 -> esc;
+                    p u1 :u16_add -> p;
+                }:{
+                    ch 92 = ?{
+                        1 -> esc;
+                        p u1 :u16_add -> p;
+                    }:{
+                        ch 34 = ?{
+                            p u1 :u16_add start :u16_sub -> res;
+                            true -> done;
+                        }:{
+                            p u1 :u16_add -> p;
+                        };
+                    };
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+    res;
+};
+
 :jds_match_punct_23<b:word b2:word b3:word> -> word {
     // Returns (width * 64 + kind) for 2-char and 3-char operators, or 0 if no match.
     b 46 = b2 46 = :and b3 61 = :and ?{ 231; }:{
@@ -888,6 +1029,16 @@
                             0 -> ok;
                         };
                     }:{
+                        b 34 = ?{
+                            [tlen::src pos slen :jds_scan_str_len];
+                            tlen 2 :u16_from_word :u16_ge count max_tok :u16_lt :and ?{
+                                toks count 53 pos tlen :sf_put_tok;
+                                count u1 :u16_add -> count;
+                                pos tlen :u16_add -> pos;
+                            }:{
+                                0 -> ok;
+                            };
+                        }:{
                         b :sf_is_digit ?{
                             [tlen::src pos slen :jds_scan_num_len];
                             count max_tok :u16_lt ?{
@@ -914,6 +1065,7 @@
                             }:{
                                 0 -> ok;
                             };
+                        };
                         };
                     };
                 };
@@ -1001,7 +1153,7 @@
             src toks consts out st :jds_lower_if_expr;
             out st :sf_emit_space;
         }:{
-            k 36 = k 37 = :or ?{
+            k 36 = k 37 = :or k 53 = :or ?{
                 [ti::st :sf_get_ti];
                 src toks out st ti :sf_emit_tok;
                 out st :sf_emit_space;
