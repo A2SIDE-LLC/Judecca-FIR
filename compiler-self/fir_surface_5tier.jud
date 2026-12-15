@@ -1615,6 +1615,13 @@
                             st :sf_bump;
                             src toks consts out st :jds_lower_expr;
                             toks st 15 :sf_expect;
+                            out st 58 :sf_emit_b;
+                            out st 114 :sf_emit_b;
+                            out st 101 :sf_emit_b;
+                            out st 116 :sf_emit_b;
+                            out st 117 :sf_emit_b;
+                            out st 114 :sf_emit_b;
+                            out st 110 :sf_emit_b;
                             out st 59 :sf_emit_b;
                             out st :sf_emit_nl;
                         }:{

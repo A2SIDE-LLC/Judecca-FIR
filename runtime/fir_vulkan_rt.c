@@ -2554,19 +2554,16 @@ uint64_t fir_vk3d_begin(uint64_t sky_rgb) {
     return g_fir_vk3d.quit ? 0ULL : 1ULL;
 }
 
-static void fir_vk3d_push_tri(
-    float x0, float y0, float z0,
-    float x1, float y1, float z1,
-    float x2, float y2, float z2,
-    float r, float g, float b
-) {
-    if (g_fir_vk3d.vert_count + 3U > FIR_VK3D_3D_MAX_VERTS) return;
-    float *p = g_fir_vk3d.vb_ptr + (size_t)g_fir_vk3d.vert_count * 6U;
-    p[0] = x0; p[1] = y0; p[2] = z0; p[3] = r; p[4] = g; p[5] = b;
-    p[6] = x1; p[7] = y1; p[8] = z1; p[9] = r; p[10] = g; p[11] = b;
-    p[12] = x2; p[13] = y2; p[14] = z2; p[15] = r; p[16] = g; p[17] = b;
-    g_fir_vk3d.vert_count += 3U;
-}
+#define FIR_VK3D_WRITE_QUAD(dst, ax, ay, az, bx, by, bz, cx_, cy_, cz_, dx, dy, dz, cr, cg, cb) \
+    do { \
+        (dst)[0]  = (ax);  (dst)[1]  = (ay);  (dst)[2]  = (az);  (dst)[3]  = (cr); (dst)[4]  = (cg); (dst)[5]  = (cb); \
+        (dst)[6]  = (bx);  (dst)[7]  = (by);  (dst)[8]  = (bz);  (dst)[9]  = (cr); (dst)[10] = (cg); (dst)[11] = (cb); \
+        (dst)[12] = (cx_); (dst)[13] = (cy_); (dst)[14] = (cz_); (dst)[15] = (cr); (dst)[16] = (cg); (dst)[17] = (cb); \
+        (dst)[18] = (ax);  (dst)[19] = (ay);  (dst)[20] = (az);  (dst)[21] = (cr); (dst)[22] = (cg); (dst)[23] = (cb); \
+        (dst)[24] = (cx_); (dst)[25] = (cy_); (dst)[26] = (cz_); (dst)[27] = (cr); (dst)[28] = (cg); (dst)[29] = (cb); \
+        (dst)[30] = (dx);  (dst)[31] = (dy);  (dst)[32] = (dz);  (dst)[33] = (cr); (dst)[34] = (cg); (dst)[35] = (cb); \
+        (dst) += 36; \
+    } while (0)
 
 uint64_t fir_vk3d_box(
     uint64_t x, uint64_t y, uint64_t z,
@@ -2574,7 +2571,8 @@ uint64_t fir_vk3d_box(
     uint64_t color
 ) {
     if (!g_fir_vk3d.initialized || !g_fir_vk3d.vb_ptr) return 0ULL;
-    if (g_fir_vk3d.vert_count + 36U > FIR_VK3D_3D_MAX_VERTS) return 0ULL;
+    uint32_t vc = g_fir_vk3d.vert_count;
+    if (vc + 36U > FIR_VK3D_3D_MAX_VERTS) return 0ULL;
 
     float cx = (float)((double)(int64_t)x * 0.001);
     float cy = (float)((double)(int64_t)y * 0.001);
@@ -2584,39 +2582,42 @@ uint64_t fir_vk3d_box(
     float hz = (float)((double)(int64_t)sz * 0.0005);
     if (hx <= 0.0f || hy <= 0.0f || hz <= 0.0f) return 0ULL;
 
+    /* Precompute shaded face (r, g, b) triples once per box */
     uint32_t rgb = (uint32_t)(color & 0xFFFFFFU);
-    float br = (float)((rgb >> 16) & 0xFFU) / 255.0f;
-    float bg = (float)((rgb >> 8)  & 0xFFU) / 255.0f;
-    float bb = (float)(rgb & 0xFFU) / 255.0f;
+    const float inv255 = 1.0f / 255.0f;
+    float br  = (float)((rgb >> 16) & 0xFFU) * inv255;
+    float bg  = (float)((rgb >> 8)  & 0xFFU) * inv255;
+    float bb  = (float)(rgb & 0xFFU) * inv255;
+    float r55 = br * 0.55f, g55 = bg * 0.55f, b55 = bb * 0.55f;
+    float r85 = br * 0.85f, g85 = bg * 0.85f, b85 = bb * 0.85f;
+    float r72 = br * 0.72f, g72 = bg * 0.72f, b72 = bb * 0.72f;
 
     float x0 = cx - hx, x1 = cx + hx;
     float y0 = cy - hy, y1 = cy + hy;
     float z0 = cz - hz, z1 = cz + hz;
 
+    /* Direct sequential write of 36 vertices (6 faces) with single bounds check */
+    float *dst = g_fir_vk3d.vb_ptr + (size_t)vc * 6U;
     /* Top (+Y): 1.00 */
-    fir_vk3d_push_tri(x0, y1, z0, x0, y1, z1, x1, y1, z1, br, bg, bb);
-    fir_vk3d_push_tri(x0, y1, z0, x1, y1, z1, x1, y1, z0, br, bg, bb);
-
-    /* Bottom (-Y): 0.55 */
-    fir_vk3d_push_tri(x0, y0, z0, x1, y0, z1, x0, y0, z1, br * 0.55f, bg * 0.55f, bb * 0.55f);
-    fir_vk3d_push_tri(x0, y0, z0, x1, y0, z0, x1, y0, z1, br * 0.55f, bg * 0.55f, bb * 0.55f);
-
+    FIR_VK3D_WRITE_QUAD(dst, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, br, bg, bb);
+    /* Bottom (-Y): 0.55 -> tri1(x0z0, x1z1, x0z1), tri2(x0z0, x1z0, x1z1) */
+    dst[0]  = x0; dst[1]  = y0; dst[2]  = z0; dst[3]  = r55; dst[4]  = g55; dst[5]  = b55;
+    dst[6]  = x1; dst[7]  = y0; dst[8]  = z1; dst[9]  = r55; dst[10] = g55; dst[11] = b55;
+    dst[12] = x0; dst[13] = y0; dst[14] = z1; dst[15] = r55; dst[16] = g55; dst[17] = b55;
+    dst[18] = x0; dst[19] = y0; dst[20] = z0; dst[21] = r55; dst[22] = g55; dst[23] = b55;
+    dst[24] = x1; dst[25] = y0; dst[26] = z0; dst[27] = r55; dst[28] = g55; dst[29] = b55;
+    dst[30] = x1; dst[31] = y0; dst[32] = z1; dst[33] = r55; dst[34] = g55; dst[35] = b55;
+    dst += 36;
     /* Front (+Z): 0.85 */
-    fir_vk3d_push_tri(x0, y0, z1, x1, y0, z1, x1, y1, z1, br * 0.85f, bg * 0.85f, bb * 0.85f);
-    fir_vk3d_push_tri(x0, y0, z1, x1, y1, z1, x0, y1, z1, br * 0.85f, bg * 0.85f, bb * 0.85f);
-
+    FIR_VK3D_WRITE_QUAD(dst, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, r85, g85, b85);
     /* Back (-Z): 0.85 */
-    fir_vk3d_push_tri(x1, y0, z0, x0, y0, z0, x0, y1, z0, br * 0.85f, bg * 0.85f, bb * 0.85f);
-    fir_vk3d_push_tri(x1, y0, z0, x0, y1, z0, x1, y1, z0, br * 0.85f, bg * 0.85f, bb * 0.85f);
-
+    FIR_VK3D_WRITE_QUAD(dst, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, r85, g85, b85);
     /* Right (+X): 0.72 */
-    fir_vk3d_push_tri(x1, y0, z1, x1, y0, z0, x1, y1, z0, br * 0.72f, bg * 0.72f, bb * 0.72f);
-    fir_vk3d_push_tri(x1, y0, z1, x1, y1, z0, x1, y1, z1, br * 0.72f, bg * 0.72f, bb * 0.72f);
-
+    FIR_VK3D_WRITE_QUAD(dst, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, r72, g72, b72);
     /* Left (-X): 0.72 */
-    fir_vk3d_push_tri(x0, y0, z0, x0, y0, z1, x0, y1, z1, br * 0.72f, bg * 0.72f, bb * 0.72f);
-    fir_vk3d_push_tri(x0, y0, z0, x0, y1, z1, x0, y1, z0, br * 0.72f, bg * 0.72f, bb * 0.72f);
+    FIR_VK3D_WRITE_QUAD(dst, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, r72, g72, b72);
 
+    g_fir_vk3d.vert_count = vc + 36U;
     return 1ULL;
 }
 
@@ -2650,7 +2651,8 @@ static uint64_t fir_vk3d_now_ns(void) {
 uint64_t fir_vk3d_hud_rect(uint64_t x_arg, uint64_t y_arg, uint64_t w_arg, uint64_t h_arg, uint64_t rgb_arg) {
     if (!g_fir_vk3d.initialized || !g_fir_vk3d.vb_ptr) return 0ULL;
     if (g_fir_vk3d.swap_w == 0U || g_fir_vk3d.swap_h == 0U) return 0ULL;
-    if (g_fir_vk3d.hud_vert_count + 6U > FIR_VK3D_HUD_MAX_VERTS) return 0ULL;
+    uint32_t hc = g_fir_vk3d.hud_vert_count;
+    if (hc + 6U > FIR_VK3D_HUD_MAX_VERTS) return 0ULL;
 
     int64_t px = (int64_t)x_arg;
     int64_t py = (int64_t)y_arg;
@@ -2666,26 +2668,20 @@ uint64_t fir_vk3d_hud_rect(uint64_t x_arg, uint64_t y_arg, uint64_t w_arg, uint6
     float y1 = (float)(py + ph) * inv_h - 1.0f;
 
     /* Layer HUD quads in draw order near z=0.001 so later rects (digits/highlights) pass VK_COMPARE_OP_LESS */
-    uint32_t rect_idx = g_fir_vk3d.hud_vert_count / 6U;
+    uint32_t rect_idx = hc / 6U;
     float z = 0.001f - (float)rect_idx * 0.0000003f;
     if (z < 0.00001f) z = 0.00001f;
 
     uint32_t rgb = (uint32_t)(rgb_arg & 0xFFFFFFU);
-    float r = (float)((rgb >> 16) & 0xFFU) / 255.0f;
-    float g = (float)((rgb >> 8)  & 0xFFU) / 255.0f;
-    float b = (float)(rgb & 0xFFU) / 255.0f;
+    const float inv255 = 1.0f / 255.0f;
+    float r = (float)((rgb >> 16) & 0xFFU) * inv255;
+    float g = (float)((rgb >> 8)  & 0xFFU) * inv255;
+    float b = (float)(rgb & 0xFFU) * inv255;
 
-    float *p = g_fir_vk3d.vb_ptr + (size_t)(FIR_VK3D_3D_MAX_VERTS + g_fir_vk3d.hud_vert_count) * 6U;
-    /* Triangle 1: (x0,y0) -> (x1,y0) -> (x1,y1) */
-    p[0]  = x0; p[1]  = y0; p[2]  = z; p[3]  = r; p[4]  = g; p[5]  = b;
-    p[6]  = x1; p[7]  = y0; p[8]  = z; p[9]  = r; p[10] = g; p[11] = b;
-    p[12] = x1; p[13] = y1; p[14] = z; p[15] = r; p[16] = g; p[17] = b;
-    /* Triangle 2: (x0,y0) -> (x1,y1) -> (x0,y1) */
-    p[18] = x0; p[19] = y0; p[20] = z; p[21] = r; p[22] = g; p[23] = b;
-    p[24] = x1; p[25] = y1; p[26] = z; p[27] = r; p[28] = g; p[29] = b;
-    p[30] = x0; p[31] = y1; p[32] = z; p[33] = r; p[34] = g; p[35] = b;
+    float *dst = g_fir_vk3d.vb_ptr + (size_t)(FIR_VK3D_3D_MAX_VERTS + hc) * 6U;
+    FIR_VK3D_WRITE_QUAD(dst, x0, y0, z, x1, y0, z, x1, y1, z, x0, y1, z, r, g, b);
 
-    g_fir_vk3d.hud_vert_count += 6U;
+    g_fir_vk3d.hud_vert_count = hc + 6U;
     return 1ULL;
 }
 
@@ -2792,13 +2788,12 @@ uint64_t fir_vk3d_present(void) {
     }
 
     g_fir_vk3d.vkResetCommandBuffer(g_fir_vk3d.cmd_buf, 0);
-    FirVkCommandBufferBeginInfo cbi;
-    memset(&cbi, 0, sizeof(cbi));
-    cbi.sType = FIR_VK_STYPE_COMMAND_BUFFER_BEGIN_INFO;
+    FirVkCommandBufferBeginInfo cbi = {
+        FIR_VK_STYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL
+    };
     g_fir_vk3d.vkBeginCommandBuffer(g_fir_vk3d.cmd_buf, &cbi);
 
     FirVkClearValue clears[2];
-    memset(clears, 0, sizeof(clears));
     clears[0].color.float32[0] = g_fir_vk3d.clear_r;
     clears[0].color.float32[1] = g_fir_vk3d.clear_g;
     clears[0].color.float32[2] = g_fir_vk3d.clear_b;
@@ -2807,10 +2802,12 @@ uint64_t fir_vk3d_present(void) {
     clears[1].depthStencil.stencil = 0;
 
     FirVkRenderPassBeginInfo rpbi;
-    memset(&rpbi, 0, sizeof(rpbi));
     rpbi.sType = FIR_VK_STYPE_RENDER_PASS_BEGIN_INFO;
+    rpbi.pNext = NULL;
     rpbi.renderPass = g_fir_vk3d.render_pass;
     rpbi.framebuffer = g_fir_vk3d.framebuffers[img_idx];
+    rpbi.renderArea.offset.x = 0;
+    rpbi.renderArea.offset.y = 0;
     rpbi.renderArea.extent.width = g_fir_vk3d.swap_w;
     rpbi.renderArea.extent.height = g_fir_vk3d.swap_h;
     rpbi.clearValueCount = 2;
@@ -2896,8 +2893,8 @@ uint64_t fir_vk3d_present(void) {
 
     FirVkFlags wait_stage = FIR_VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     FirVkSubmitInfo sub;
-    memset(&sub, 0, sizeof(sub));
     sub.sType = FIR_VK_STYPE_SUBMIT_INFO;
+    sub.pNext = NULL;
     sub.waitSemaphoreCount = 1;
     sub.pWaitSemaphores = &g_fir_vk3d.img_avail_sem;
     sub.pWaitDstStageMask = &wait_stage;
@@ -2951,13 +2948,14 @@ uint64_t fir_vk3d_present(void) {
     }
 
     FirVkPresentInfoKHR pi;
-    memset(&pi, 0, sizeof(pi));
     pi.sType = FIR_VK_STYPE_PRESENT_INFO_KHR;
+    pi.pNext = NULL;
     pi.waitSemaphoreCount = 1;
     pi.pWaitSemaphores = &g_fir_vk3d.render_done_sem;
     pi.swapchainCount = 1;
     pi.pSwapchains = &g_fir_vk3d.swapchain;
     pi.pImageIndices = &img_idx;
+    pi.pResults = NULL;
     FirVkResult pres = g_fir_vk3d.vkQueuePresentKHR(g_fir_vk3d.present_queue, &pi);
     if (pres != FIR_VK_SUCCESS &&
         pres != FIR_VK_SUBOPTIMAL_KHR &&

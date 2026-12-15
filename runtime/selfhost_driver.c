@@ -1344,6 +1344,7 @@ static int cmd_compile_self(
 
 #include "fir_stdlib_bridge.c"
 #include "fir_wasm_emit.c"
+#include "selfhost_firl_web.c"
 #include "selfhost_firl.c"
 #include "selfhost_cli_tools.c"
 #include "selfhost_pkg.c"
@@ -1418,6 +1419,9 @@ int main(int argc, char **argv) {
         if (is_fir_mode) {
             return cmd_build_fir(argc, argv);
         }
+    }
+    if (strcmp(argv[1], "firl-web-serve") == 0 && argc >= 2) {
+        return cmd_firl_web_serve(argc, argv);
     }
     if (strcmp(argv[1], "firl-serve") == 0 && argc >= 2) {
         return cmd_firl_serve(argc, argv);

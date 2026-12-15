@@ -1111,6 +1111,7 @@ uint64_t fir_hostcall_vm(
         case 54: return fir_json_has_key(a0, a1);
         case 55: return fir_json_stringify(a0);
         case 56: return fir_json_free(a0);
+        case 57: return fir_json_valid(a0);
 
         /* HTTP/1.1 & HTTPS(TLS) hostcalls (60..67) */
         case 60: return fir_http_listen(a0);

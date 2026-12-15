@@ -25,7 +25,7 @@
 #endif
 
 #ifndef JLSP_SERVER_VERSION
-#define JLSP_SERVER_VERSION "1.2.5"
+#define JLSP_SERVER_VERSION "1.2.6"
 #endif
 
 #ifndef JLSP_DIAG_SOURCE
@@ -460,7 +460,7 @@ static const jlsp_builtin_t JLSP_BUILTINS[] = {
     {"atomic_new", 3, "fn atomic_new(init: u64) -> u64", "```judecca\natomic_new(init) -> u64\n```\nAllocate an atomic 64-bit cell initialized to `init`."},
     {"atomic_load", 3, "fn atomic_load(a: u64) -> u64", "```judecca\natomic_load(a) -> u64\n```\nAtomically load the 64-bit value from atomic cell `a`."},
     {"atomic_store", 3, "fn atomic_store(a: u64, val: u64) -> u64", "```judecca\natomic_store(a, val) -> u64\n```\nAtomically store `val` into atomic cell `a`."},
-    {"atomic_add", 3, "fn atomic_add(a: u64, delta: u64) -> u64", "```judecca\natomic_add(a, delta) -> u64\n```\nAtomically add `delta` to `a` and return the previous value."},
+    {"atomic_add", 3, "fn atomic_add(a: u64, delta: u64) -> u64", "```judecca\natomic_add(a, delta) -> u64\n```\nAtomically add `delta` to `a` and return the new value (`prev + delta`)."},
     {"atomic_cas", 3, "fn atomic_cas(a: u64, expected: u64, desired: u64) -> u64", "```judecca\natomic_cas(a, expected, desired) -> u64\n```\nAtomic compare-and-swap on cell `a`."},
 
     /* Networking / HTTP / JSON */

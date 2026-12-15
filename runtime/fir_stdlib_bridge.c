@@ -332,6 +332,7 @@ static int jud_emit_body_c99(
     const JNameSet *locals,
     int with_stdlib,
     uint64_t word_mask,
+    int has_ret,
     StrBuf *out
 ) {
     int blk_kind[128]; /* 1 = if/else, 2 = repeat */
@@ -607,6 +608,16 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_key(_a0); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_close")) {
                 sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_close(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "json_valid")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_json_valid(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "web_log")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; printf(\"%llu\\n\", (unsigned long long)_a0); _st[_sp++] = 0ULL; }\n");
+            } else if (jtok_eq(t, "return")) {
+                if (has_ret) {
+                    sb_append_cstr(out, "    return (_sp > 0) ? _st[--_sp] : 0ULL;\n");
+                } else {
+                    sb_append_cstr(out, "    return;\n");
+                }
             } else {
                 int found = -1;
                 for (int fi = 0; fi < n_fns; fi++) {
@@ -791,7 +802,7 @@ static int jud_compile_to_c99(
         for (int k = param_cnt; k < locals.count; k++) {
             sb_appendf(out, "    uint64_t v_%s = 0;\n", locals.names[k]);
         }
-        if (jud_emit_body_c99(tv.items, fn->body_start, fn->body_end, fns, n_fns, &locals, with_stdlib, word_mask, out) != 0) {
+        if (jud_emit_body_c99(tv.items, fn->body_start, fn->body_end, fns, n_fns, &locals, with_stdlib, word_mask, fn->has_ret, out) != 0) {
             free(tv.items);
             return 1;
         }
@@ -816,7 +827,7 @@ static int jud_compile_to_c99(
         for (int k = 0; k < locals.count; k++) {
             sb_appendf(out, "    uint64_t v_%s = 0;\n", locals.names[k]);
         }
-        if (jud_emit_body_c99(tv.items, top_start, top_end, fns, n_fns, &locals, with_stdlib, word_mask, out) != 0) {
+        if (jud_emit_body_c99(tv.items, top_start, top_end, fns, n_fns, &locals, with_stdlib, word_mask, 1, out) != 0) {
             free(tv.items);
             return 1;
         }
@@ -886,6 +897,124 @@ static uint64_t derive_stdlib_isa_seed(const uint8_t *buf, size_t len) {
         h *= 0x100000001b3ULL;
     }
     return h == 0 ? 0x4a55444543434131ULL : h;
+}
+
+/* Adapt normalized .jud for the core %u8; native compiler:
+ *  - Ensures a %u8; header (replaces %u64;/%u32;/%u16; or prepends %u8;\n)
+ *  - Maps u64/i64 signature types (-> u64, :u64) to word
+ *  - Strips :return tokens (core .jud uses implicit trailing expression return)
+ */
+static int fir_adapt_jud_for_core(
+    const uint8_t *jud,
+    size_t jud_len,
+    uint8_t **out_buf,
+    size_t *out_len
+) {
+    StrBuf sb;
+    sb_init(&sb);
+
+    size_t i = 0;
+    while (i < jud_len && (jud[i] == ' ' || jud[i] == '\t' || jud[i] == '\r' || jud[i] == '\n')) {
+        i++;
+    }
+    if (i < jud_len && jud[i] == '%') {
+        size_t semi = i;
+        while (semi < jud_len && jud[semi] != ';' && jud[semi] != '\n') semi++;
+        if (semi < jud_len && jud[semi] == ';') {
+            sb_append_cstr(&sb, "%u8;");
+            i = semi + 1;
+        } else {
+            sb_append_cstr(&sb, "%u8;\n");
+            i = 0;
+        }
+    } else {
+        sb_append_cstr(&sb, "%u8;\n");
+        i = 0;
+    }
+
+    int in_str = 0;
+    int in_line_comment = 0;
+    int in_angle = 0;
+    while (i < jud_len) {
+        uint8_t c = jud[i];
+        if (in_line_comment) {
+            sb_append(&sb, (const char *)&c, 1);
+            if (c == '\n') in_line_comment = 0;
+            i++;
+            continue;
+        }
+        if (in_str) {
+            sb_append(&sb, (const char *)&c, 1);
+            if (c == '\\' && i + 1 < jud_len) {
+                i++;
+                sb_append(&sb, (const char *)&jud[i], 1);
+            } else if (c == '"') {
+                in_str = 0;
+            }
+            i++;
+            continue;
+        }
+        if (c == '/' && i + 1 < jud_len && jud[i + 1] == '/') {
+            in_line_comment = 1;
+            sb_append(&sb, "//", 2);
+            i += 2;
+            continue;
+        }
+        if (c == '"') {
+            in_str = 1;
+            sb_append(&sb, "\"", 1);
+            i++;
+            continue;
+        }
+        /* Strip :return token */
+        if (c == ':' && i + 7 <= jud_len && memcmp(jud + i, ":return", 7) == 0 &&
+            (i + 7 == jud_len || !jtok_is_ident_char((char)jud[i + 7]))) {
+            i += 7;
+            continue;
+        }
+        /* Rewrite -> u64 / -> i64 to -> word */
+        if (c == '-' && i + 1 < jud_len && jud[i + 1] == '>') {
+            sb_append(&sb, "->", 2);
+            i += 2;
+            while (i < jud_len && (jud[i] == ' ' || jud[i] == '\t')) {
+                sb_append(&sb, (const char *)&jud[i], 1);
+                i++;
+            }
+            if (i + 3 <= jud_len &&
+                (memcmp(jud + i, "u64", 3) == 0 || memcmp(jud + i, "i64", 3) == 0) &&
+                (i + 3 == jud_len || !jtok_is_ident_char((char)jud[i + 3]))) {
+                sb_append_cstr(&sb, "word");
+                i += 3;
+            }
+            continue;
+        }
+        /* Track <...> parameter lists to rewrite :u64 / :i64 -> :word */
+        if (c == '<') {
+            in_angle++;
+            sb_append(&sb, "<", 1);
+            i++;
+            continue;
+        }
+        if (c == '>' && in_angle > 0) {
+            in_angle--;
+            sb_append(&sb, ">", 1);
+            i++;
+            continue;
+        }
+        if (in_angle > 0 && c == ':' && i + 4 <= jud_len &&
+            (memcmp(jud + i + 1, "u64", 3) == 0 || memcmp(jud + i + 1, "i64", 3) == 0) &&
+            (i + 4 == jud_len || !jtok_is_ident_char((char)jud[i + 4]))) {
+            sb_append_cstr(&sb, ":word");
+            i += 4;
+            continue;
+        }
+        sb_append(&sb, (const char *)&c, 1);
+        i++;
+    }
+
+    *out_buf = (uint8_t *)sb.data;
+    *out_len = sb.len;
+    return (*out_buf != NULL) ? 0 : 1;
 }
 
 static int cmd_build_or_run(

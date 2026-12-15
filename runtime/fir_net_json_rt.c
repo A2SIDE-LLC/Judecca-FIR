@@ -526,6 +526,13 @@ static uint64_t fir_json_parse(uint64_t str_or_buf) {
     return h;
 }
 
+static uint64_t fir_json_valid(uint64_t str_or_buf) {
+    uint64_t h = fir_json_parse(str_or_buf);
+    if (h == 0ULL) return 0ULL;
+    fir_json_free(h);
+    return 1ULL;
+}
+
 /* JSON stringifier with dynamic buffer */
 typedef struct {
     char *data;

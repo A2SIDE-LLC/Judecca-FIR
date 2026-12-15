@@ -1,3 +1,4 @@
+#define FIR_HAS_BUILD_WASM_EX 1
 /*
  * JUDECCA FIR - Pure C99 WebAssembly 1.0 Binary Emitter & .jds/.jjs Frontend
  * Zero Rust, zero LLVM, zero Emscripten.
@@ -152,6 +153,78 @@ static void wasm_derive_forge_keys(uint64_t *out_key, uint64_t *out_forge_id) {
     uint64_t id = wasm_splitmix64(k ^ 0x4a55444543434131ULL); /* "JUDECCA1" */
     *out_key = k;
     *out_forge_id = id;
+}
+
+/* --------------------------------------------------------------------------
+ * Speck128/128 (32-round) compile-time block encryption & 128-bit key parser
+ * for opt-in --fir-shield 2-of-2 on-the-fly WASM block decrypt & zero-wipe VM
+ * -------------------------------------------------------------------------- */
+
+static uint64_t wasm_rol64(uint64_t v, unsigned r) {
+    return (v << r) | (v >> (64u - r));
+}
+
+static uint64_t wasm_ror64(uint64_t v, unsigned r) {
+    return (v >> r) | (v << (64u - r));
+}
+
+static void wasm_speck128_128_encrypt(uint64_t *x_io, uint64_t *y_io, uint64_t k0, uint64_t k1) {
+    uint64_t x = *x_io;
+    uint64_t y = *y_io;
+    uint64_t a = k0;
+    uint64_t b = k1;
+    for (uint64_t r = 0; r < 32u; r++) {
+        x = (wasm_ror64(x, 8u) + y) ^ a;
+        y = wasm_rol64(y, 3u) ^ x;
+        if (r < 31u) {
+            b = (wasm_ror64(b, 8u) + a) ^ r;
+            a = wasm_rol64(a, 3u) ^ b;
+        }
+    }
+    *x_io = x;
+    *y_io = y;
+}
+
+static int wasm_hex_nibble(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+    return -1;
+}
+
+static void wasm_parse_key_hex_128(const char *key_hex, uint64_t *out_lo, uint64_t *out_hi) {
+    /* Default 128-bit server share ("JUDECCAS" / "HIELDKEY") when --key-hex is omitted */
+    uint64_t def_lo = 0x4a55444543434153ULL;
+    uint64_t def_hi = 0x4849454c444b4559ULL;
+    if (!key_hex || key_hex[0] == '\0') {
+        *out_lo = def_lo;
+        *out_hi = def_hi;
+        return;
+    }
+    const char *p = key_hex;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+    uint8_t raw[16];
+    memset(raw, 0, sizeof(raw));
+    size_t nbytes = 0;
+    while (nbytes < 16 && p[0] && p[1]) {
+        int hi = wasm_hex_nibble(p[0]);
+        int lo = wasm_hex_nibble(p[1]);
+        if (hi < 0 || lo < 0) break;
+        raw[nbytes++] = (uint8_t)((hi << 4) | lo);
+        p += 2;
+    }
+    if (nbytes == 0) {
+        *out_lo = def_lo;
+        *out_hi = def_hi;
+        return;
+    }
+    uint64_t klo = 0, khi = 0;
+    for (int i = 0; i < 8; i++) {
+        klo |= ((uint64_t)raw[i]) << (i * 8);
+        khi |= ((uint64_t)raw[8 + i]) << (i * 8);
+    }
+    *out_lo = klo;
+    *out_hi = khi;
 }
 
 /* --------------------------------------------------------------------------
@@ -1472,8 +1545,9 @@ static void wasm_emit_func_body(WasmBuf *code_sec, uint32_t extra_i64_locals, co
     wasm_buf_free(&body);
 }
 
-static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_wasm,
-                               uint64_t *out_forge_id, char *err_out, size_t err_cap) {
+static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_wasm,
+                                  uint64_t *out_forge_id, int fir_shield, const char *key_hex,
+                                  char *err_out, size_t err_cap) {
     WCompiler *c = (WCompiler *)calloc(1, sizeof(WCompiler));
     if (!c) {
         snprintf(err_out, err_cap, "out of memory");
@@ -1490,9 +1564,24 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
         return -1;
     }
 
-    uint32_t max_arity = 2; /* at least 2 for fir_entry(i64), $fir_mem_set(i64, i64), fir_frame(i64, i64) */
+    uint32_t max_arity = fir_shield ? 4u : 2u; /* at least 2 (or 4 when --fir-shield adds Speck128 VM) */
     for (uint32_t i = 0; i < c->num_funcs; i++) {
         if (c->funcs[i].arity > max_arity) max_arity = c->funcs[i].arity;
+    }
+
+    /* 2-of-2 Speck128/128 shield key derivation & compile-time payload encryption */
+    uint64_t k_forge_lo = c->forge_key;
+    uint64_t k_forge_hi = wasm_splitmix64(c->forge_key ^ 0x534849454c443231ULL);
+    uint64_t share_lo = 0, share_hi = 0;
+    wasm_parse_key_hex_128(key_hex, &share_lo, &share_hi);
+    uint64_t k_final_lo = k_forge_lo ^ share_lo;
+    uint64_t k_final_hi = k_forge_hi ^ share_hi;
+    uint64_t real_magic_u64 = wasm_splitmix64(c->forge_id ^ 0x46495253484c4431ULL);
+    uint64_t real_token_u64 = wasm_splitmix64(c->forge_key ^ 0x544f4b454e534831ULL);
+    uint64_t enc_x = real_magic_u64;
+    uint64_t enc_y = real_token_u64;
+    if (fir_shield) {
+        wasm_speck128_128_encrypt(&enc_x, &enc_y, k_final_lo, k_final_hi);
     }
 
     /* WASM binary header: \0asm + version 1 */
@@ -1569,6 +1658,8 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
     }
 
     uint32_t fir_entry_idx = WASM_FN_USER_BASE + c->num_funcs;
+    uint32_t speck_dec_idx = fir_entry_idx + 1u;
+    uint32_t shield_exec_idx = fir_entry_idx + 2u;
     uint32_t main_func_idx = c->funcs[c->main_idx].func_idx;
     int fir_frame_user_idx = wcomp_find_func(c, "fir_frame");
 
@@ -1576,8 +1667,8 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        /* get_domain_hash, forge_id, mem_get, mem_set, protect_mix, users..., fir_entry */
-        uint32_t num_defined = 5 + c->num_funcs + 1;
+        /* get_domain_hash, forge_id, mem_get, mem_set, protect_mix, users..., fir_entry [, speck_dec, shield_exec] */
+        uint32_t num_defined = 5u + c->num_funcs + (fir_shield ? 3u : 1u);
         wasm_buf_uleb32(&sec, num_defined);
 
         wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 0); /* $fir_get_domain_hash: () -> i64 */
@@ -1589,6 +1680,10 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
             wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + c->funcs[i].arity);
         }
         wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 1); /* fir_entry: (i64) -> i64 */
+        if (fir_shield) {
+            wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 4); /* $fir_speck128_dec_block: (k0, k1, src, dst) -> i64 */
+            wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 3); /* fir_shield_exec: (share_lo, share_hi, domain_hash) -> i64 */
+        }
 
         wasm_emit_section(out_wasm, 3, &sec);
         wasm_buf_free(&sec);
@@ -1609,7 +1704,7 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        uint32_t num_exports = 4u + (fir_frame_user_idx >= 0 ? 1u : 0u);
+        uint32_t num_exports = 4u + (fir_frame_user_idx >= 0 ? 1u : 0u) + (fir_shield ? 1u : 0u);
         wasm_buf_uleb32(&sec, num_exports);
 
         wasm_buf_str(&sec, "memory");
@@ -1630,6 +1725,12 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
             wasm_buf_uleb32(&sec, c->funcs[fir_frame_user_idx].func_idx);
         }
 
+        if (fir_shield) {
+            wasm_buf_str(&sec, "fir_shield_exec");
+            wasm_buf_push(&sec, 0x00);
+            wasm_buf_uleb32(&sec, shield_exec_idx);
+        }
+
         wasm_emit_section(out_wasm, 7, &sec);
         wasm_buf_free(&sec);
     }
@@ -1638,7 +1739,7 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        uint32_t num_defined = 5 + c->num_funcs + 1;
+        uint32_t num_defined = 5u + c->num_funcs + (fir_shield ? 3u : 1u);
         wasm_buf_uleb32(&sec, num_defined);
 
         /* Body 0: $fir_get_domain_hash() -> i64
@@ -1776,7 +1877,7 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
             wasm_emit_func_body(&sec, c->funcs[i].extra_locals, &c->funcs[i].code);
         }
 
-        /* Last body: fir_entry(i64 domain_hash) -> i64
+        /* fir_entry(i64 domain_hash) -> i64
          * Stores domain_hash into linear memory slot 0, sets flag at slot 8, invokes main().
          */
         {
@@ -1794,15 +1895,200 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
             wasm_buf_free(&b);
         }
 
+        if (fir_shield) {
+            /* $fir_speck128_dec_block(k0: i64, k1: i64, src_off: i64, dst_off: i64) -> i64
+             * Full 32-round Speck128/128 block decryptor in WASM 1.0 bytecode.
+             * Locals: 0=k0, 1=k1, 2=src_off, 3=dst_off, 4=x, 5=y, 6=a, 7=b, 8..39=rk[0..31].
+             */
+            {
+                WasmBuf b;
+                wasm_buf_init(&b);
+                /* Load ciphertext (x, y) from src_off, src_off+8 */
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 2);      /* local.get src_off */
+                wasm_buf_push(&b, 0xa7);                              /* i32.wrap_i64 */
+                wasm_buf_push(&b, 0x29); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.load +0 */
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 4);      /* local.set x */
+
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 2);      /* local.get src_off */
+                wasm_buf_push(&b, 0xa7);                              /* i32.wrap_i64 */
+                wasm_buf_push(&b, 0x29); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 8); /* i64.load +8 */
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 5);      /* local.set y */
+
+                /* a = k0; b = k1 */
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 6);
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 1);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 7);
+
+                /* 32-round Speck128/128 key schedule into register locals rk[0..31] */
+                for (uint32_t r = 0; r < 32u; r++) {
+                    wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 6);          /* local.get a */
+                    wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 8u + r);     /* local.set rk[r] */
+                    if (r < 31u) {
+                        /* b = (rotr(b, 8) + a) ^ r */
+                        wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 7);      /* local.get b */
+                        wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 8);      /* i64.const 8 */
+                        wasm_buf_push(&b, 0x8a);                              /* i64.rotr */
+                        wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 6);      /* local.get a */
+                        wasm_buf_push(&b, 0x7c);                              /* i64.add */
+                        wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, (int64_t)r);
+                        wasm_buf_push(&b, 0x85);                              /* i64.xor */
+                        wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 7);      /* local.set b */
+                        /* a = rotl(a, 3) ^ b */
+                        wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 6);      /* local.get a */
+                        wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 3);      /* i64.const 3 */
+                        wasm_buf_push(&b, 0x89);                              /* i64.rotl */
+                        wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 7);      /* local.get b */
+                        wasm_buf_push(&b, 0x85);                              /* i64.xor */
+                        wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 6);      /* local.set a */
+                    }
+                }
+
+                /* 32-round inverse Speck128/128 decryption */
+                for (int r = 31; r >= 0; r--) {
+                    /* y = rotr(y ^ x, 3) */
+                    wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 5);          /* local.get y */
+                    wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 4);          /* local.get x */
+                    wasm_buf_push(&b, 0x85);                                  /* i64.xor */
+                    wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 3);          /* i64.const 3 */
+                    wasm_buf_push(&b, 0x8a);                                  /* i64.rotr */
+                    wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 5);          /* local.set y */
+                    /* x = rotl((x ^ rk[r]) - y, 8) */
+                    wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 4);          /* local.get x */
+                    wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 8u + (uint32_t)r); /* local.get rk[r] */
+                    wasm_buf_push(&b, 0x85);                                  /* i64.xor */
+                    wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 5);          /* local.get y */
+                    wasm_buf_push(&b, 0x7d);                                  /* i64.sub */
+                    wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 8);          /* i64.const 8 */
+                    wasm_buf_push(&b, 0x89);                                  /* i64.rotl */
+                    wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 4);          /* local.set x */
+                }
+
+                /* Store decrypted (x, y) to dst_off, dst_off+8 */
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 3);              /* local.get dst_off */
+                wasm_buf_push(&b, 0xa7);                                      /* i32.wrap_i64 */
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 4);              /* local.get x */
+                wasm_buf_push(&b, 0x37); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.store +0 */
+
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 3);              /* local.get dst_off */
+                wasm_buf_push(&b, 0xa7);                                      /* i32.wrap_i64 */
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 5);              /* local.get y */
+                wasm_buf_push(&b, 0x37); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 8); /* i64.store +8 */
+
+                /* Zero-wipe all key & plaintext WASM locals: k0(0), k1(1), plain0/x(4), plain1/y(5), a(6), b(7), rk[0..31](8..39) */
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 0);
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 1);
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 4);
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 5);
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 6);
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 7);
+                for (uint32_t r = 0; r < 32u; r++) {
+                    wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                    wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 8u + r);
+                }
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0); /* return 0 (dropped by caller) */
+                wasm_buf_push(&b, 0x0b); /* end */
+                wasm_emit_func_body(&sec, 36, &b);
+                wasm_buf_free(&b);
+            }
+
+            /* fir_shield_exec(share_lo: i64, share_hi: i64, domain_hash: i64) -> i64
+             * 1. Combines K_forge ^ (share_lo, share_hi).
+             * 2. Decrypts 16-byte block at 128..144 into scratch 160..176 on-the-fly.
+             * 3. Verifies decrypted [real_magic_u64, real_token_u64] into local register.
+             * 4. IMMEDIATELY wipes linear memory 160..176 with zeros BEFORE calling fir_entry.
+             * 5. On match -> runs real fir_entry(domain_hash); on mismatch -> silent decoy fir_entry(0xDEAD0000).
+             * Locals: 0=share_lo, 1=share_hi, 2=domain_hash, 3=diff, 4=eff_domain.
+             */
+            {
+                WasmBuf b;
+                wasm_buf_init(&b);
+                c->cur_func_salt = wasm_splitmix64(c->forge_key ^ 0x534849454c444558ULL);
+                c->const_seq = 0;
+
+                /* Call $fir_speck128_dec_block(k_forge_lo ^ share_lo, k_forge_hi ^ share_hi, 128, 160) */
+                wcomp_emit_i64_const(c, &b, k_forge_lo, 1);
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);              /* share_lo */
+                wasm_buf_push(&b, 0x85);                                      /* i64.xor */
+                wcomp_emit_i64_const(c, &b, k_forge_hi, 1);
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 1);              /* share_hi */
+                wasm_buf_push(&b, 0x85);                                      /* i64.xor */
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 128);            /* src_off = 128 */
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 160);            /* dst_off = 160 */
+                wasm_buf_push(&b, 0x10); wasm_buf_uleb32(&b, speck_dec_idx);  /* call $fir_speck128_dec_block */
+                wasm_buf_push(&b, 0x1a);                                      /* drop */
+
+                /* diff = (i64.load(160) ^ real_magic_u64) | (i64.load(168) ^ real_token_u64) */
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 160);
+                wasm_buf_push(&b, 0x29); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0);
+                wcomp_emit_i64_const(c, &b, real_magic_u64, 1);
+                wasm_buf_push(&b, 0x85);                                      /* i64.xor */
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 168);
+                wasm_buf_push(&b, 0x29); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0);
+                wcomp_emit_i64_const(c, &b, real_token_u64, 1);
+                wasm_buf_push(&b, 0x85);                                      /* i64.xor */
+                wasm_buf_push(&b, 0x84);                                      /* i64.or */
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 3);              /* local.set diff */
+
+                /* ZERO-WIPE scratch slot 160..176 IMMEDIATELY before executing user logic */
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 160);
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x37); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.store 0 */
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 168);
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x37); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.store 0 */
+
+                /* ZERO-WIPE key-holding WASM locals share_lo(0), share_hi(1) */
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 0);
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 1);
+
+                /* Branch silently: authorized -> domain_hash; unauthorized -> 0xDEAD0000 decoy */
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 3);              /* local.get diff */
+                wasm_buf_push(&b, 0x50);                                      /* i64.eqz */
+                wasm_buf_push(&b, 0x04); wasm_buf_push(&b, 0x40);             /* if (void) */
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 120);
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 1);
+                wasm_buf_push(&b, 0x36); wasm_buf_uleb32(&b, 2); wasm_buf_uleb32(&b, 0); /* mem[120] = 1 */
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 2);              /* local.get domain_hash */
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 4);              /* eff_domain = domain_hash */
+                wasm_buf_push(&b, 0x05);                                      /* else */
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 120);
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 0);
+                wasm_buf_push(&b, 0x36); wasm_buf_uleb32(&b, 2); wasm_buf_uleb32(&b, 0); /* mem[120] = 0 */
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0xDEAD0000LL);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 4);              /* eff_domain = 0xDEAD0000 */
+                wasm_buf_push(&b, 0x0b);                                      /* end if */
+
+                /* ZERO-WIPE diff(3) before invoking fir_entry(eff_domain) */
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);
+                wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 3);
+
+                /* Invoke fir_entry(eff_domain) */
+                wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 4);
+                wasm_buf_push(&b, 0x10); wasm_buf_uleb32(&b, fir_entry_idx);
+                wasm_buf_push(&b, 0x0b); /* end */
+                wasm_emit_func_body(&sec, 2, &b);
+                wasm_buf_free(&b);
+            }
+        }
+
         wasm_emit_section(out_wasm, 10, &sec);
         wasm_buf_free(&sec);
     }
 
-    /* Section 11: Data (FIRF1 Personal Forge header at linear memory offset 16) */
+    /* Section 11: Data (FIRF1 Personal Forge header at offset 16 [+ encrypted shield block at 128..144]) */
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        wasm_buf_uleb32(&sec, 1);          /* 1 data segment */
+        wasm_buf_uleb32(&sec, fir_shield ? 2u : 1u); /* 1 or 2 data segments */
         wasm_buf_uleb32(&sec, 0);          /* memory index 0 (active) */
         wasm_buf_push(&sec, 0x41);         /* i32.const 16 */
         wasm_buf_sleb32(&sec, 16);
@@ -1821,6 +2107,22 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
 
         wasm_buf_uleb32(&sec, (uint32_t)sizeof(meta));
         wasm_buf_append(&sec, meta, sizeof(meta));
+
+        if (fir_shield) {
+            /* Segment 2: 16-byte Speck128/128 encrypted protected payload block at offset 128..144 */
+            wasm_buf_uleb32(&sec, 0);      /* memory index 0 (active) */
+            wasm_buf_push(&sec, 0x41);     /* i32.const 128 */
+            wasm_buf_sleb32(&sec, 128);
+            wasm_buf_push(&sec, 0x0b);     /* end init expr */
+
+            uint8_t enc_blk[16];
+            for (int k = 0; k < 8; k++) {
+                enc_blk[k] = (uint8_t)((enc_x >> (k * 8)) & 0xffu);
+                enc_blk[8 + k] = (uint8_t)((enc_y >> (k * 8)) & 0xffu);
+            }
+            wasm_buf_uleb32(&sec, 16);
+            wasm_buf_append(&sec, enc_blk, 16);
+        }
 
         wasm_emit_section(out_wasm, 11, &sec);
         wasm_buf_free(&sec);
@@ -1867,7 +2169,8 @@ static int wasm_write_bytes(const char *path, const void *data, size_t len) {
     return 0;
 }
 
-static int wasm_emit_web_bundle(const char *dir, const WasmBuf *wasm) {
+static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
+                                   int fir_shield, const char *lease_url) {
     if (wasm_mkdir_p(dir) != 0) {
         fprintf(stderr, "wasm: failed to create web-out directory '%s'\n", dir);
         return -1;
@@ -1879,75 +2182,187 @@ static int wasm_emit_web_bundle(const char *dir, const WasmBuf *wasm) {
     snprintf(path, sizeof(path), "%s/app.wasm", dir);
     if (wasm_write_bytes(path, wasm->data, wasm->len) != 0) return -1;
 
-    /* 2. loader.js (~40 lines, zero application logic) */
-    static const char LOADER_JS[] =
-        "/* JUDECCA FIR WebAssembly 1.0 Minimal Loader */\n"
-        "(async function () {\n"
-        "  const canvas = document.getElementById('judecca-canvas');\n"
-        "  const ctx = canvas ? canvas.getContext('2d') : null;\n"
-        "  function fnv1a64(str) {\n"
-        "    let h = 0xcbf29ce484222325n;\n"
-        "    const prime = 0x100000001b3n;\n"
-        "    const mask = 0xffffffffffffffffn;\n"
-        "    for (let i = 0; i < str.length; i++) {\n"
-        "      h ^= BigInt(str.charCodeAt(i) & 0xff);\n"
-        "      h = (h * prime) & mask;\n"
-        "    }\n"
-        "    return BigInt.asIntN(64, h);\n"
-        "  }\n"
-        "  function rgbHex(rgb) {\n"
-        "    return '#' + ((rgb >>> 0) & 0xffffff).toString(16).padStart(6, '0');\n"
-        "  }\n"
-        "  const host = (typeof window !== 'undefined' && window.FIR_DOMAIN_OVERRIDE)\n"
-        "    ? String(window.FIR_DOMAIN_OVERRIDE)\n"
-        "    : ((typeof window !== 'undefined' && window.location && window.location.hostname) || 'localhost');\n"
-        "  const domainHash = fnv1a64(host);\n"
-        "  const imports = {\n"
-        "    env: {\n"
-        "      web_clear(rgb) {\n"
-        "        if (!ctx) return;\n"
-        "        ctx.fillStyle = rgbHex(rgb);\n"
-        "        ctx.fillRect(0, 0, canvas.width, canvas.height);\n"
-        "      },\n"
-        "      web_rect(x, y, w, h, rgb) {\n"
-        "        if (!ctx) return;\n"
-        "        ctx.fillStyle = rgbHex(rgb);\n"
-        "        ctx.fillRect(x, y, w, h);\n"
-        "      },\n"
-        "      web_log(val) {\n"
-        "        console.log('[JUDECCA FIR]', val.toString());\n"
-        "      },\n"
-        "      web_text(x, y, val, rgb) {\n"
-        "        if (!ctx) return;\n"
-        "        ctx.fillStyle = rgbHex(rgb);\n"
-        "        ctx.font = 'bold 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';\n"
-        "        ctx.textBaseline = 'top';\n"
-        "        ctx.fillText(val.toString(), x, y);\n"
-        "      },\n"
-        "      web_domain_hash() {\n"
-        "        return domainHash;\n"
-        "      }\n"
-        "    }\n"
-        "  };\n"
-        "  const resp = await fetch('app.wasm');\n"
-        "  const bytes = await resp.arrayBuffer();\n"
-        "  const { instance } = await WebAssembly.instantiate(bytes, imports);\n"
-        "  if (typeof instance.exports.fir_frame === 'function') {\n"
-        "    let tick = 0n;\n"
-        "    function step() {\n"
-        "      instance.exports.fir_frame(tick++, domainHash);\n"
-        "      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);\n"
-        "    }\n"
-        "    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);\n"
-        "    else instance.exports.fir_frame(0n, domainHash);\n"
-        "  } else {\n"
-        "    const rc = instance.exports.fir_entry(domainHash);\n"
-        "    console.log('[JUDECCA FIR] exit=' + rc.toString() + ' forge=' + instance.exports.fir_forge_id().toString(16));\n"
-        "  }\n"
-        "})();\n";
-
+    /* 2. loader.js */
     snprintf(path, sizeof(path), "%s/loader.js", dir);
-    if (wasm_write_bytes(path, LOADER_JS, sizeof(LOADER_JS) - 1) != 0) return -1;
+    if (!fir_shield) {
+        static const char LOADER_JS[] =
+            "/* JUDECCA FIR WebAssembly 1.0 Minimal Loader */\n"
+            "(async function () {\n"
+            "  const canvas = document.getElementById('judecca-canvas');\n"
+            "  const ctx = canvas ? canvas.getContext('2d') : null;\n"
+            "  function fnv1a64(str) {\n"
+            "    let h = 0xcbf29ce484222325n;\n"
+            "    const prime = 0x100000001b3n;\n"
+            "    const mask = 0xffffffffffffffffn;\n"
+            "    for (let i = 0; i < str.length; i++) {\n"
+            "      h ^= BigInt(str.charCodeAt(i) & 0xff);\n"
+            "      h = (h * prime) & mask;\n"
+            "    }\n"
+            "    return BigInt.asIntN(64, h);\n"
+            "  }\n"
+            "  function rgbHex(rgb) {\n"
+            "    return '#' + ((rgb >>> 0) & 0xffffff).toString(16).padStart(6, '0');\n"
+            "  }\n"
+            "  const host = (typeof window !== 'undefined' && window.FIR_DOMAIN_OVERRIDE)\n"
+            "    ? String(window.FIR_DOMAIN_OVERRIDE)\n"
+            "    : ((typeof window !== 'undefined' && window.location && window.location.hostname) || 'localhost');\n"
+            "  const domainHash = fnv1a64(host);\n"
+            "  const imports = {\n"
+            "    env: {\n"
+            "      web_clear(rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.fillRect(0, 0, canvas.width, canvas.height);\n"
+            "      },\n"
+            "      web_rect(x, y, w, h, rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.fillRect(x, y, w, h);\n"
+            "      },\n"
+            "      web_log(val) {\n"
+            "        console.log('[JUDECCA FIR]', val.toString());\n"
+            "      },\n"
+            "      web_text(x, y, val, rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.font = 'bold 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';\n"
+            "        ctx.textBaseline = 'top';\n"
+            "        ctx.fillText(val.toString(), x, y);\n"
+            "      },\n"
+            "      web_domain_hash() {\n"
+            "        return domainHash;\n"
+            "      }\n"
+            "    }\n"
+            "  };\n"
+            "  const resp = await fetch('app.wasm');\n"
+            "  const bytes = await resp.arrayBuffer();\n"
+            "  const { instance } = await WebAssembly.instantiate(bytes, imports);\n"
+            "  if (typeof instance.exports.fir_frame === 'function') {\n"
+            "    let tick = 0n;\n"
+            "    function step() {\n"
+            "      instance.exports.fir_frame(tick++, domainHash);\n"
+            "      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);\n"
+            "    }\n"
+            "    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);\n"
+            "    else instance.exports.fir_frame(0n, domainHash);\n"
+            "  } else {\n"
+            "    const rc = instance.exports.fir_entry(domainHash);\n"
+            "    console.log('[JUDECCA FIR] exit=' + rc.toString() + ' forge=' + instance.exports.fir_forge_id().toString(16));\n"
+            "  }\n"
+            "})();\n";
+        if (wasm_write_bytes(path, LOADER_JS, sizeof(LOADER_JS) - 1) != 0) return -1;
+    } else {
+        const char *lurl = (lease_url && lease_url[0] != '\0') ? lease_url : "http://127.0.0.1:9460";
+        char loader_buf[8192];
+        int n = snprintf(loader_buf, sizeof(loader_buf),
+            "/* JUDECCA FIR WebAssembly 1.0 --fir-shield Challenge-Response Loader */\n"
+            "(async function () {\n"
+            "  const canvas = document.getElementById('judecca-canvas');\n"
+            "  const ctx = canvas ? canvas.getContext('2d') : null;\n"
+            "  const LEASE_URL = (typeof window !== 'undefined' && window.FIR_LEASE_URL)\n"
+            "    ? String(window.FIR_LEASE_URL).replace(/\\/+$/, '')\n"
+            "    : '%s'.replace(/\\/+$/, '');\n"
+            "  function fnv1a64(str) {\n"
+            "    let h = 0xcbf29ce484222325n;\n"
+            "    const prime = 0x100000001b3n;\n"
+            "    const mask = 0xffffffffffffffffn;\n"
+            "    for (let i = 0; i < str.length; i++) {\n"
+            "      h ^= BigInt(str.charCodeAt(i) & 0xff);\n"
+            "      h = (h * prime) & mask;\n"
+            "    }\n"
+            "    return BigInt.asIntN(64, h);\n"
+            "  }\n"
+            "  function proofMix(x) {\n"
+            "    const M = 0xffffffffffffffffn;\n"
+            "    x = BigInt.asUintN(64, x);\n"
+            "    x = (x ^ (x >> 30n)) & M;\n"
+            "    x = (x * 0xbf58476d1ce4e5b9n) & M;\n"
+            "    x = (x ^ (x >> 27n)) & M;\n"
+            "    x = (x * 0x94d049bb133111ebn) & M;\n"
+            "    x = (x ^ (x >> 31n)) & M;\n"
+            "    return x;\n"
+            "  }\n"
+            "  function rgbHex(rgb) {\n"
+            "    return '#' + ((rgb >>> 0) & 0xffffff).toString(16).padStart(6, '0');\n"
+            "  }\n"
+            "  const host = (typeof window !== 'undefined' && window.FIR_DOMAIN_OVERRIDE)\n"
+            "    ? String(window.FIR_DOMAIN_OVERRIDE)\n"
+            "    : ((typeof window !== 'undefined' && window.location && window.location.hostname) || 'localhost');\n"
+            "  const domainHash = fnv1a64(host);\n"
+            "  const origin = (typeof window !== 'undefined' && window.location && window.location.origin)\n"
+            "    ? String(window.location.origin)\n"
+            "    : ('http://' + host);\n"
+            "  const originHash = fnv1a64(origin);\n"
+            "  const imports = {\n"
+            "    env: {\n"
+            "      web_clear(rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.fillRect(0, 0, canvas.width, canvas.height);\n"
+            "      },\n"
+            "      web_rect(x, y, w, h, rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.fillRect(x, y, w, h);\n"
+            "      },\n"
+            "      web_log(val) {\n"
+            "        console.log('[JUDECCA FIR]', val.toString());\n"
+            "      },\n"
+            "      web_text(x, y, val, rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.font = 'bold 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';\n"
+            "        ctx.textBaseline = 'top';\n"
+            "        ctx.fillText(val.toString(), x, y);\n"
+            "      },\n"
+            "      web_domain_hash() {\n"
+            "        return domainHash;\n"
+            "      }\n"
+            "    }\n"
+            "  };\n"
+            "  const resp = await fetch('app.wasm');\n"
+            "  const bytes = await resp.arrayBuffer();\n"
+            "  const { instance } = await WebAssembly.instantiate(bytes, imports);\n"
+            "  let rc = 0n;\n"
+            "  try {\n"
+            "    const chResp = await fetch(LEASE_URL + '/challenge', { method: 'GET', mode: 'cors' });\n"
+            "    if (!chResp.ok) throw new Error('challenge');\n"
+            "    const ch = await chResp.json();\n"
+            "    if (!ch || !ch.nonce) throw new Error('nonce');\n"
+            "    const nonceVal = BigInt(ch.nonce);\n"
+            "    const proof = '0x' + proofMix(BigInt.asUintN(64, nonceVal) ^ BigInt.asUintN(64, originHash)).toString(16).padStart(16, '0');\n"
+            "    const leaseResp = await fetch(LEASE_URL + '/lease', {\n"
+            "      method: 'POST',\n"
+            "      mode: 'cors',\n"
+            "      headers: { 'Content-Type': 'application/json' },\n"
+            "      body: JSON.stringify({ nonce: ch.nonce, proof })\n"
+            "    });\n"
+            "    if (!leaseResp.ok) throw new Error('lease');\n"
+            "    const lease = await leaseResp.json();\n"
+            "    const slo = BigInt.asIntN(64, BigInt(lease.share_lo));\n"
+            "    const shi = BigInt.asIntN(64, BigInt(lease.share_hi));\n"
+            "    rc = instance.exports.fir_shield_exec(slo, shi, domainHash);\n"
+            "  } catch (_e) {\n"
+            "    rc = instance.exports.fir_shield_exec(0n, 0n, 0n);\n"
+            "  }\n"
+            "  if (typeof instance.exports.fir_frame === 'function') {\n"
+            "    let tick = 0n;\n"
+            "    const mem32 = new Int32Array(instance.exports.memory.buffer);\n"
+            "    const effDomain = mem32[120 / 4] === 1 ? domainHash : 0xDEAD0000n;\n"
+            "    function step() {\n"
+            "      instance.exports.fir_frame(tick++, effDomain);\n"
+            "      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);\n"
+            "    }\n"
+            "    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);\n"
+            "    else instance.exports.fir_frame(0n, effDomain);\n"
+            "  } else {\n"
+            "    console.log('[JUDECCA FIR] shield exit=' + rc.toString() + ' forge=' + instance.exports.fir_forge_id().toString(16));\n"
+            "  }\n"
+            "})();\n",
+            lurl);
+        if (n <= 0 || (size_t)n >= sizeof(loader_buf)) return -1;
+        if (wasm_write_bytes(path, loader_buf, (size_t)n) != 0) return -1;
+    }
 
     /* 3. index.html (minimal canvas + loader.js only) */
     static const char INDEX_HTML[] =
@@ -1973,7 +2388,8 @@ static int wasm_emit_web_bundle(const char *dir, const WasmBuf *wasm) {
     return 0;
 }
 
-static int fir_build_wasm(const char *in_path, const char *out_path, const char *web_out_dir) {
+int fir_build_wasm_ex(const char *in_path, const char *out_wasm, const char *web_out_dir,
+                      int fir_shield, const char *lease_url, const char *key_hex) {
     FILE *f = fopen(in_path, "rb");
     if (!f) {
         fprintf(stderr, "wasm: failed to open '%s': %s\n", in_path, strerror(errno));
@@ -1996,7 +2412,7 @@ static int fir_build_wasm(const char *in_path, const char *out_path, const char 
     char err_msg[256];
     err_msg[0] = '\0';
 
-    if (fir_compile_to_wasm(src, nread, &wasm, &forge_id, err_msg, sizeof(err_msg)) != 0) {
+    if (fir_compile_to_wasm_ex(src, nread, &wasm, &forge_id, fir_shield, key_hex, err_msg, sizeof(err_msg)) != 0) {
         fprintf(stderr, "wasm compile error (%s): %s\n", in_path, err_msg);
         free(src);
         wasm_buf_free(&wasm);
@@ -2004,30 +2420,36 @@ static int fir_build_wasm(const char *in_path, const char *out_path, const char 
     }
     free(src);
 
-    if (out_path && out_path[0] != '\0') {
-        if (wasm_write_bytes(out_path, wasm.data, wasm.len) != 0) {
+    if (out_wasm && out_wasm[0] != '\0') {
+        if (wasm_write_bytes(out_wasm, wasm.data, wasm.len) != 0) {
             wasm_buf_free(&wasm);
             return 1;
         }
     }
 
     if (web_out_dir && web_out_dir[0] != '\0') {
-        if (wasm_emit_web_bundle(web_out_dir, &wasm) != 0) {
+        if (wasm_emit_web_bundle_ex(web_out_dir, &wasm, fir_shield, lease_url) != 0) {
             wasm_buf_free(&wasm);
             return 1;
         }
     }
 
     if (web_out_dir && web_out_dir[0] != '\0') {
-        printf("built wasm32 web bundle: %s (app.wasm=%zuB, forge_id=0x%016llx)\n",
-               web_out_dir, wasm.len, (unsigned long long)forge_id);
-    } else if (out_path && out_path[0] != '\0') {
-        printf("built wasm32 binary: %s (%zuB, forge_id=0x%016llx)\n",
-               out_path, wasm.len, (unsigned long long)forge_id);
+        printf("built wasm32 web bundle: %s (app.wasm=%zuB, forge_id=0x%016llx%s)\n",
+               web_out_dir, wasm.len, (unsigned long long)forge_id,
+               fir_shield ? ", shield=speck128-wipe" : "");
+    } else if (out_wasm && out_wasm[0] != '\0') {
+        printf("built wasm32 binary: %s (%zuB, forge_id=0x%016llx%s)\n",
+               out_wasm, wasm.len, (unsigned long long)forge_id,
+               fir_shield ? ", shield=speck128-wipe" : "");
     }
 
     wasm_buf_free(&wasm);
     return 0;
+}
+
+int fir_build_wasm(const char *in_path, const char *out_path, const char *web_out_dir) {
+    return fir_build_wasm_ex(in_path, out_path, web_out_dir, 0, NULL, NULL);
 }
 
 #endif /* JUDECCA_FIR_WASM_EMIT_C */

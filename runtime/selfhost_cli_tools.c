@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.2.5"
+#define JUDECCA_SELFHOST_VERSION "1.2.6"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -272,13 +272,43 @@ static int cmd_check(const char *in_path, int json_mode) {
         jud, jud_len, &obj, &obj_len
     );
     if (rc != 0 || obj_len == 0) {
-        uint16_t line = 1, col = 1;
-        cli_locate_syntax_error(orig, orig_len, &line, &col);
-        free(orig);
-        free(jud);
         free(obj);
-        cli_emit_err_diag(in_path, json_mode, "E2002", line, col, "compilation check failed");
-        return json_mode ? 0 : 1;
+        obj = NULL;
+        obj_len = 0;
+        uint8_t *adapted = NULL;
+        size_t adapted_len = 0;
+        if (fir_adapt_jud_for_core(jud, jud_len, &adapted, &adapted_len) == 0) {
+            rc = compile_source_bytes(
+                (void *)judecca_fn_compile_program_symbol_object,
+                adapted, adapted_len, &obj, &obj_len
+            );
+            free(adapted);
+        }
+    }
+    uint64_t digest_val = 0;
+    if (rc == 0 && obj_len > 0) {
+        digest_val = cli_fnv1a_64(obj, obj_len);
+    } else {
+        /* Fallback validation via C99/stdlib lowering for .jds programs using u64/hostcalls/strings */
+        StrBuf c99_check;
+        sb_init(&c99_check);
+        uint16_t dummy_hc[24];
+        memset(dummy_hc, 0, sizeof(dummy_hc));
+        if (jud_compile_to_c99((const char *)jud, jud_len, 1, 0ULL, dummy_hc, "", NULL, 0, &c99_check) == 0 &&
+            c99_check.len > 0) {
+            digest_val = cli_fnv1a_64((const uint8_t *)c99_check.data, c99_check.len);
+            free(c99_check.data);
+            rc = 0;
+        } else {
+            free(c99_check.data);
+            uint16_t line = 1, col = 1;
+            cli_locate_syntax_error(orig, orig_len, &line, &col);
+            free(orig);
+            free(jud);
+            free(obj);
+            cli_emit_err_diag(in_path, json_mode, "E2002", line, col, "compilation check failed");
+            return json_mode ? 0 : 1;
+        }
     }
 
     StrBuf fn_names;
@@ -286,7 +316,7 @@ static int cmd_check(const char *in_path, int json_mode) {
     size_t fn_count = cli_extract_jud_functions(jud, jud_len, &fn_names);
     char digest_hex[17];
     snprintf(digest_hex, sizeof(digest_hex), "%016llx",
-             (unsigned long long)cli_fnv1a_64(obj, obj_len));
+             (unsigned long long)digest_val);
 
     if (json_mode) {
         int emitted = 0;
@@ -626,15 +656,25 @@ static int dispatch_cli_tools(int argc, char **argv) {
     }
     if (strcmp(argv[1], "check") == 0 && argc >= 3) {
         int json_mode = 0;
-        for (int i = 3; i < argc; i++) {
+        const char *in_path = NULL;
+        for (int i = 2; i < argc; i++) {
             if (strcmp(argv[i], "--json") == 0) {
                 json_mode = 1;
-            } else {
+            } else if (argv[i][0] == '-') {
                 fprintf(stderr, "unknown check option: %s\n", argv[i]);
+                return 2;
+            } else if (!in_path) {
+                in_path = argv[i];
+            } else {
+                fprintf(stderr, "unexpected check argument: %s\n", argv[i]);
                 return 2;
             }
         }
-        return cmd_check(argv[2], json_mode);
+        if (!in_path) {
+            fprintf(stderr, "missing input file for check\n");
+            return 2;
+        }
+        return cmd_check(in_path, json_mode);
     }
     if (strcmp(argv[1], "fmt") == 0 && argc >= 3) {
         int write_in_place = 0;
