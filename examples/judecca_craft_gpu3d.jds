@@ -1,0 +1,704 @@
+word u64;
+
+// JUDECCA FIR Craft GPU3D - True 3D First-Person Voxel Sandbox
+// 100% pure .jds source (zero C, zero Rust) rendered via gl3d_* OpenGL 3D / Z-buffer.
+// Controls: W/A/S/D move, Left/Right yaw, Up/Down pitch, Space jump,
+//           Z mine/attack, X place/eat, 1-6 hotbar, ESC quit.
+
+// Integer sin(deg) * 100 for deg in 0..359
+fn sin100_q(d: word) -> word {
+    // 0..90 deg approximation: 100 * sin(d)
+    if d <= 10 {
+        d * 17 / 10
+    } else if d <= 20 {
+        17 + (d - 10) * 17 / 10
+    } else if d <= 30 {
+        34 + (d - 20) * 16 / 10
+    } else if d <= 45 {
+        50 + (d - 30) * 14 / 10
+    } else if d <= 60 {
+        71 + (d - 45) * 11 / 10
+    } else if d <= 75 {
+        87 + (d - 60) * 6 / 10
+    } else if d <= 90 {
+        96 + (d - 75) * 4 / 15
+    } else {
+        100
+    }
+}
+
+// Returns 100 + sin(deg)*100 (offset by +100 so unsigned)
+fn sin100_off(deg: word) -> word {
+    let a = deg % 360;
+    if a <= 90 {
+        100 + sin100_q(a)
+    } else if a <= 180 {
+        100 + sin100_q(180 - a)
+    } else if a <= 270 {
+        100 - sin100_q(a - 180)
+    } else {
+        100 - sin100_q(360 - a)
+    }
+}
+
+// Returns 100 + cos(deg)*100 (offset by +100 so unsigned)
+fn cos100_off(deg: word) -> word {
+    sin100_off((deg + 90) % 360)
+}
+
+fn abs_diff(a: word, b: word) -> word {
+    if a >= b { a - b } else { b - a }
+}
+
+// Terrain height (top solid block y index, 0..4) for grid (bx, bz) in 0..15
+fn terrain_h(bx: word, bz: word) -> word {
+    // Water pond depression at bx=4..6, bz=8..10
+    if bx >= 4 && bx <= 6 && bz >= 8 && bz <= 10 {
+        0
+    } else if bz <= 3 {
+        // Northern stone cliff ridge with cave cutout
+        if bx >= 9 && bx <= 12 && bz >= 2 && bz <= 3 {
+            4
+        } else if bx >= 2 && bx <= 5 {
+            3
+        } else {
+            3
+        }
+    } else if bz == 4 {
+        if bx <= 4 || bx >= 11 { 2 } else { 2 }
+    } else if bx <= 2 || bx >= 13 {
+        // Rolling side hills
+        if bz >= 5 && bz <= 11 { 2 } else { 1 }
+    } else if bx == 8 && bz == 6 {
+        2
+    } else {
+        1
+    }
+}
+
+// Draw a 3D Oak Tree rooted on top of (bx, base_y, bz)
+fn draw_oak_tree(bx: word, base_y: word, bz: word) -> word {
+    let wx = bx * 100;
+    let wz = bz * 100;
+    // 3-block brown oak trunk
+    gl3d_cube(wx, (base_y + 1) * 100, wz, 100, 0xB08968, 0x6F4E37, 0x4A3222);
+    gl3d_cube(wx, (base_y + 2) * 100, wz, 100, 0xB08968, 0x6F4E37, 0x4A3222);
+    gl3d_cube(wx, (base_y + 3) * 100, wz, 100, 0xB08968, 0x6F4E37, 0x4A3222);
+
+    // 3x3x2 green leaf canopy
+    let mut ly = 0;
+    while ly < 2 max 2 {
+        let wy = (base_y + 3 + ly) * 100;
+        let mut dx = 0;
+        while dx < 3 max 3 {
+            let mut dz = 0;
+            while dz < 3 max 3 {
+                // Skip trunk center on lower leaf layer
+                if ly == 0 && dx == 1 && dz == 1 {
+                    let skip = 0;
+                } else {
+                    let lx = (bx + dx - 1) * 100;
+                    let lz = (bz + dz - 1) * 100;
+                    let shade_top = if (dx + dz + ly) % 2 == 0 { 0x48BB78 } else { 0x38A169 };
+                    let shade_side = if (dx + dz) % 2 == 0 { 0x2F855A } else { 0x276749 };
+                    gl3d_cube(lx, wy, lz, 100, shade_top, shade_side, 0x1C4532);
+                }
+                dz = dz + 1;
+            }
+            dx = dx + 1;
+        }
+        ly = ly + 1;
+    }
+    // Crown leaf cube on top
+    gl3d_cube(wx, (base_y + 5) * 100, wz, 100, 0x68D391, 0x38A169, 0x22543D);
+    0
+}
+
+// Draw a glowing 3D torch at (wx, wy_base, wz)
+fn draw_torch(wx: word, wy_base: word, wz: word, frame: word) -> word {
+    // Wooden stick
+    gl3d_box(wx, wy_base + 24, wz, 16, 48, 16, 0xA07855, 0x7C5836);
+    // Glowing flame tip (flickers slightly)
+    let fcol = if (frame / 4) % 2 == 0 { 0xFEF08A } else { 0xFDBA74 };
+    gl3d_box(wx, wy_base + 54, wz, 20, 20, 20, 0xFFFFFF, fcol);
+    0
+}
+
+// Draw 3D Multi-Part Creeper (head + face + torso + 4 legs, flashes on fuse)
+fn draw_creeper(cx: word, cy: word, cz: word, fuse: word, frame: word) -> word {
+    let flash = if fuse > 0 && (frame / 2) % 2 == 0 { 1 } else { 0 };
+    let c_top = if flash == 1 { 0xFFFFFF } else { 0x4ADE80 };
+    let c_side = if flash == 1 { 0xFCA5A5 } else { 0x22C55E };
+    let c_dark = if flash == 1 { 0xEF4444 } else { 0x15803D };
+    let walk = if (frame / 5) % 2 == 0 { 8 } else { 0 };
+
+    // 4 blocky legs
+    gl3d_box(cx - 16, cy + 20, cz + 14 + walk, 22, 40, 22, c_side, c_dark);
+    gl3d_box(cx + 16, cy + 20, cz + 14 - walk, 22, 40, 22, c_side, c_dark);
+    gl3d_box(cx - 16, cy + 20, cz - 14 - walk, 22, 40, 22, c_side, c_dark);
+    gl3d_box(cx + 16, cy + 20, cz - 14 + walk, 22, 40, 22, c_side, c_dark);
+
+    // Tall Creeper torso
+    gl3d_box(cx, cy + 72, cz, 46, 68, 30, c_top, c_side);
+
+    // 3D Creeper head
+    gl3d_box(cx, cy + 132, cz, 56, 56, 56, c_top, c_side);
+
+    // Iconic dark Creeper face on +Z (facing player)
+    gl3d_box(cx - 13, cy + 140, cz + 29, 14, 14, 4, 0x111827, 0x111827);
+    gl3d_box(cx + 13, cy + 140, cz + 29, 14, 14, 4, 0x111827, 0x111827);
+    gl3d_box(cx, cy + 126, cz + 29, 16, 14, 4, 0x111827, 0x111827);
+    gl3d_box(cx - 10, cy + 118, cz + 29, 10, 14, 4, 0x111827, 0x111827);
+    gl3d_box(cx + 10, cy + 118, cz + 29, 10, 14, 4, 0x111827, 0x111827);
+    0
+}
+
+// Draw 3D Multi-Part Zombie (green head + cyan torso + outstretched arms + blue legs)
+fn draw_zombie(zx: word, zy: word, zz: word, frame: word) -> word {
+    let walk = if (frame / 6) % 2 == 0 { 10 } else { 0 };
+    // Blue trousers legs
+    gl3d_box(zx - 14, zy + 28, zz + walk, 22, 56, 24, 0x3B82F6, 0x1D4ED8);
+    gl3d_box(zx + 14, zy + 28, zz - walk, 22, 56, 24, 0x3B82F6, 0x1D4ED8);
+    // Cyan shirt torso
+    gl3d_box(zx, zy + 84, zz, 50, 60, 28, 0x22D3EE, 0x0891B2);
+    // Outstretched green arms reaching toward +Z
+    gl3d_box(zx - 34, zy + 96, zz + 22, 20, 20, 56, 0x4D7C0F, 0x3F6212);
+    gl3d_box(zx + 34, zy + 96, zz + 22, 20, 20, 56, 0x4D7C0F, 0x3F6212);
+    // Green zombie head + dark eyes
+    gl3d_box(zx, zy + 138, zz, 52, 52, 52, 0x65A30D, 0x4D7C0F);
+    gl3d_box(zx - 12, zy + 142, zz + 27, 12, 10, 4, 0x0F172A, 0x0F172A);
+    gl3d_box(zx + 12, zy + 142, zz + 27, 12, 10, 4, 0x0F172A, 0x0F172A);
+    0
+}
+
+// Draw 3D Multi-Part Sheep (4 tan legs + woolly white body + head)
+fn draw_sheep(sx: word, sy: word, sz: word) -> word {
+    // 4 legs
+    gl3d_box(sx - 18, sy + 16, sz + 22, 14, 32, 14, 0xD6C7B2, 0xB8A389);
+    gl3d_box(sx + 18, sy + 16, sz + 22, 14, 32, 14, 0xD6C7B2, 0xB8A389);
+    gl3d_box(sx - 18, sy + 16, sz - 22, 14, 32, 14, 0xD6C7B2, 0xB8A389);
+    gl3d_box(sx + 18, sy + 16, sz - 22, 14, 32, 14, 0xD6C7B2, 0xB8A389);
+    // Woolly white body
+    gl3d_box(sx, sy + 52, sz, 56, 46, 76, 0xF8FAFC, 0xE2E8F0);
+    // Head + eyes
+    gl3d_box(sx, sy + 64, sz + 46, 36, 34, 34, 0xF1F5F9, 0xD6C7B2);
+    gl3d_box(sx - 9, sy + 68, sz + 64, 7, 7, 4, 0x1E293B, 0x1E293B);
+    gl3d_box(sx + 9, sy + 68, sz + 64, 7, 7, 4, 0x1E293B, 0x1E293B);
+    0
+}
+
+// Draw 3D Multi-Part Pig (4 pink legs + pink body + head + snout)
+fn draw_pig(px: word, py: word, pz: word) -> word {
+    gl3d_box(px - 16, py + 14, pz + 20, 14, 28, 14, 0xF472B6, 0xDB2777);
+    gl3d_box(px + 16, py + 14, pz + 20, 14, 28, 14, 0xF472B6, 0xDB2777);
+    gl3d_box(px - 16, py + 14, pz - 20, 14, 28, 14, 0xF472B6, 0xDB2777);
+    gl3d_box(px + 16, py + 14, pz - 20, 14, 28, 14, 0xF472B6, 0xDB2777);
+    // Pink body
+    gl3d_box(px, py + 44, pz, 52, 40, 72, 0xF9A8D4, 0xF472B6);
+    // Pink head + protruding snout + eyes
+    gl3d_box(px, py + 54, pz + 44, 38, 36, 36, 0xFBCFE8, 0xF472B6);
+    gl3d_box(px, py + 48, pz + 64, 20, 14, 10, 0xF472B6, 0xEC4899);
+    gl3d_box(px - 10, py + 60, pz + 63, 7, 7, 4, 0x0F172A, 0x0F172A);
+    gl3d_box(px + 10, py + 60, pz + 63, 7, 7, 4, 0x0F172A, 0x0F172A);
+    0
+}
+
+// Draw a bobbing 3D dropped item cube
+fn draw_drop_item(ix: word, iy_base: word, iz: word, col_top: word, col_side: word, frame: word) -> word {
+    let bob = (frame * 3) % 24;
+    let dy = if bob < 12 { bob * 2 } else { (24 - bob) * 2 };
+    gl3d_cube(ix, iy_base + 24 + dy, iz, 30, col_top, col_side, col_side);
+    0
+}
+
+// Draw pixel-art heart on 2D HUD
+fn draw_hud_heart(x: word, y: word, filled: word) -> word {
+    let col = if filled == 1 { 0xEF4444 } else { 0x334155 };
+    let hi = if filled == 1 { 0xFCA5A5 } else { 0x475569 };
+    gl3d_hud_rect(x + 2, y, 4, 2, col);
+    gl3d_hud_rect(x + 8, y, 4, 2, col);
+    gl3d_hud_rect(x, y + 2, 14, 4, col);
+    gl3d_hud_rect(x + 2, y + 2, 2, 2, hi);
+    gl3d_hud_rect(x + 2, y + 6, 10, 2, col);
+    gl3d_hud_rect(x + 4, y + 8, 6, 2, col);
+    gl3d_hud_rect(x + 6, y + 10, 2, 2, col);
+    0
+}
+
+// Draw crisp "FPS" label + numeric counter, HP hearts, diamond score, crosshair, 6-slot hotbar
+fn draw_hud(fps: word, hp: word, diamonds: word, slot: word, is_night: word) -> word {
+    // Top-left FPS badge
+    gl3d_hud_rect(10, 10, 96, 26, 0x0F172A);
+    gl3d_hud_rect(10, 10, 96, 2, 0x22C55E);
+    // "F"
+    gl3d_hud_rect(16, 16, 2, 14, 0x4ADE80);
+    gl3d_hud_rect(18, 16, 6, 2, 0x4ADE80);
+    gl3d_hud_rect(18, 22, 5, 2, 0x4ADE80);
+    // "P"
+    gl3d_hud_rect(28, 16, 2, 14, 0x4ADE80);
+    gl3d_hud_rect(30, 16, 5, 2, 0x4ADE80);
+    gl3d_hud_rect(30, 22, 5, 2, 0x4ADE80);
+    gl3d_hud_rect(35, 18, 2, 4, 0x4ADE80);
+    // "S"
+    gl3d_hud_rect(41, 16, 7, 2, 0x4ADE80);
+    gl3d_hud_rect(41, 18, 2, 4, 0x4ADE80);
+    gl3d_hud_rect(41, 22, 7, 2, 0x4ADE80);
+    gl3d_hud_rect(46, 24, 2, 4, 0x4ADE80);
+    gl3d_hud_rect(41, 28, 7, 2, 0x4ADE80);
+    // Live green FPS digits
+    gl3d_hud_num(56, 16, fps, 0x4ADE80);
+
+    // Top-center Day/Night Sun & Diamond Score badge
+    gl3d_hud_rect(236, 10, 168, 26, 0x0F172A);
+    let sun_col = if is_night == 1 { 0xCBD5E1 } else { 0xFACC15 };
+    gl3d_hud_rect(244, 15, 16, 16, sun_col);
+    gl3d_hud_rect(247, 18, 10, 10, 0xFEF9C3);
+    // Diamond icon + score
+    gl3d_hud_rect(286, 17, 12, 12, 0x38BDF8);
+    gl3d_hud_rect(289, 19, 6, 6, 0xE0F2FE);
+    gl3d_hud_num(308, 16, diamonds, 0x38BDF8);
+
+    // Top-right 5 HP Hearts
+    gl3d_hud_rect(516, 10, 114, 26, 0x0F172A);
+    let mut hi = 0;
+    while hi < 5 max 5 {
+        let filled = if hi < hp { 1 } else { 0 };
+        let tmp_h = draw_hud_heart(524 + hi * 20, 17, filled);
+        hi = hi + 1;
+    }
+
+    // Center "+" Crosshair (640x480 -> center 320, 240)
+    gl3d_hud_rect(313, 239, 14, 2, 0xFFFFFF);
+    gl3d_hud_rect(319, 233, 2, 14, 0xFFFFFF);
+
+    // Bottom-center 6-slot Minecraft hotbar
+    let bar_x = 182;
+    let bar_y = 422;
+    gl3d_hud_rect(bar_x - 4, bar_y - 4, 276, 52, 0x1E293B);
+    let mut si = 0;
+    while si < 6 max 6 {
+        let sx = bar_x + si * 45;
+        let is_sel = if si == slot { 1 } else { 0 };
+        if is_sel == 1 {
+            gl3d_hud_rect(sx - 2, bar_y - 2, 44, 44, 0xFFFFFF);
+        }
+        gl3d_hud_rect(sx, bar_y, 40, 40, 0x334155);
+        gl3d_hud_rect(sx + 2, bar_y + 2, 36, 36, 0x475569);
+
+        // Slot block icons
+        if si == 0 {
+            // Grass block
+            gl3d_hud_rect(sx + 8, bar_y + 8, 24, 9, 0x4ADE80);
+            gl3d_hud_rect(sx + 8, bar_y + 17, 24, 15, 0x92400E);
+        } else if si == 1 {
+            // Stone block
+            gl3d_hud_rect(sx + 8, bar_y + 8, 24, 24, 0x94A3B8);
+            gl3d_hud_rect(sx + 12, bar_y + 12, 8, 6, 0x64748B);
+        } else if si == 2 {
+            // Oak Wood block
+            gl3d_hud_rect(sx + 8, bar_y + 8, 24, 24, 0x78350F);
+            gl3d_hud_rect(sx + 12, bar_y + 10, 4, 20, 0x92400E);
+        } else if si == 3 {
+            // Torch
+            gl3d_hud_rect(sx + 17, bar_y + 16, 6, 16, 0x92400E);
+            gl3d_hud_rect(sx + 15, bar_y + 8, 10, 9, 0xFACC15);
+        } else if si == 4 {
+            // Diamond block
+            gl3d_hud_rect(sx + 8, bar_y + 8, 24, 24, 0x0EA5E9);
+            gl3d_hud_rect(sx + 12, bar_y + 12, 10, 10, 0x7DD3FC);
+        } else {
+            // Food (Golden Apple)
+            gl3d_hud_rect(sx + 11, bar_y + 12, 18, 18, 0xEF4444);
+            gl3d_hud_rect(sx + 18, bar_y + 7, 4, 6, 0x78350F);
+            gl3d_hud_rect(sx + 22, bar_y + 8, 6, 4, 0x4ADE80);
+        }
+        si = si + 1;
+    }
+    0
+}
+
+fn main() -> word {
+    gl3d_open(640, 480);
+
+    // Player state (1/100 world units; yaw in 1/10 deg 0..3599; pitch_off 900=0 deg)
+    let mut px = 750;
+    let mut py = 390;
+    let mut pz = 1430;
+    let mut vy_off = 100;
+    let mut yaw10 = 0;
+    let mut pitch_off = 735; // -19.0 degrees looking down over the 3D voxel world
+
+    let mut hp = 5;
+    let mut diamonds = 12;
+    let mut slot = 0;
+    let mut placed_on = 0;
+    let mut placed_x = 700;
+    let mut placed_y = 200;
+    let mut placed_z = 1100;
+    let mut placed_kind = 0;
+    let mut mined_crater = 0;
+
+    // Mob states (x, z, alive, fuse)
+    let mut cr_x = 710;
+    let mut cr_z = 780;
+    let mut cr_alive = 1;
+    let mut cr_fuse = 0;
+
+    let mut zm_x = 930;
+    let mut zm_z = 730;
+    let mut zm_alive = 1;
+
+    let mut sh_x = 430;
+    let mut sh_z = 680;
+    let mut sh_alive = 1;
+
+    let mut pg_x = 980;
+    let mut pg_z = 960;
+    let mut pg_alive = 1;
+
+    // Dropped 3D items (diamond + gold)
+    let mut d1_on = 1;
+    let mut d1_x = 740;
+    let mut d1_z = 1040;
+    let mut d2_on = 1;
+    let mut d2_x = 840;
+    let mut d2_z = 960;
+
+    let headless = gl3d_key(254);
+    let max_frames = if headless == 1 { 4 } else { 100000 };
+    let mut frame = 0;
+    let mut running = 1;
+    let mut fps = 60;
+    let mut last_fps_ms = gui_ticks_ms();
+    let mut fps_frames = 0;
+    let mut tmp = 0;
+
+    while running == 1 && frame < max_frames max 100000 {
+        // Live FPS measurement
+        fps_frames = fps_frames + 1;
+        let now_ms = gui_ticks_ms();
+        if now_ms >= last_fps_ms + 500 {
+            let dt = now_ms - last_fps_ms;
+            if dt > 0 {
+                fps = (fps_frames * 1000) / dt;
+            }
+            fps_frames = 0;
+            last_fps_ms = now_ms;
+        }
+
+        // Input handling (SDL2 scancodes)
+        if gl3d_key(41) == 1 || gl3d_key(255) == 1 {
+            running = 0;
+        }
+        // Yaw Left/Right (80/79)
+        if gl3d_key(80) == 1 {
+            yaw10 = (yaw10 + 3570) % 3600;
+        }
+        if gl3d_key(79) == 1 {
+            yaw10 = (yaw10 + 30) % 3600;
+        }
+        // Pitch Up/Down (82/81)
+        if gl3d_key(82) == 1 && pitch_off < 1450 {
+            pitch_off = pitch_off + 20;
+        }
+        if gl3d_key(81) == 1 && pitch_off > 350 {
+            pitch_off = pitch_off - 20;
+        }
+
+        // WASD movement along yaw
+        let ydeg = yaw10 / 10;
+        let sin_o = sin100_off(ydeg);
+        let cos_o = cos100_off(ydeg);
+        let speed = 14;
+        // Forward vector: (+sin(yaw), -cos(yaw))
+        if gl3d_key(26) == 1 {
+            // W
+            px = px + (sin_o * speed) / 100;
+            if px >= speed { px = px - speed; }
+            pz = pz + speed;
+            let dz = (cos_o * speed) / 100;
+            if pz > dz + 150 { pz = pz - dz; }
+        }
+        if gl3d_key(22) == 1 {
+            // S
+            px = px + speed;
+            let dx = (sin_o * speed) / 100;
+            if px > dx + 100 { px = px - dx; }
+            pz = pz + (cos_o * speed) / 100;
+            if pz >= speed { pz = pz - speed; }
+        }
+        if gl3d_key(4) == 1 {
+            // A (strafe left: -cos, -sin)
+            px = px + speed;
+            let dx = (cos_o * speed) / 100;
+            if px > dx + 100 { px = px - dx; }
+            pz = pz + speed;
+            let dz = (sin_o * speed) / 100;
+            if pz > dz + 150 { pz = pz - dz; }
+        }
+        if gl3d_key(7) == 1 {
+            // D (strafe right: +cos, +sin)
+            px = px + (cos_o * speed) / 100;
+            if px >= speed { px = px - speed; }
+            pz = pz + (sin_o * speed) / 100;
+            if pz >= speed { pz = pz - speed; }
+        }
+        if px < 120 { px = 120; }
+        if px > 1480 { px = 1480; }
+        if pz < 180 { pz = 180; }
+        if pz > 1480 { pz = 1480; }
+
+        // Gravity & Jumping (Space = 44)
+        let gbx = px / 100;
+        let gbz = pz / 100;
+        let ground_eye = (terrain_h(gbx, gbz) + 2) * 100 + 60;
+        if gl3d_key(44) == 1 && py <= ground_eye + 4 {
+            vy_off = 132;
+        }
+        if vy_off > 100 {
+            py = py + (vy_off - 100);
+        } else {
+            let fall = 100 - vy_off;
+            if py > ground_eye + fall {
+                py = py - fall;
+            } else {
+                py = ground_eye;
+                vy_off = 100;
+            }
+        }
+        if py > ground_eye {
+            if vy_off > 68 { vy_off = vy_off - 3; }
+        } else {
+            py = ground_eye;
+            if vy_off < 100 { vy_off = 100; }
+        }
+
+        // Hotbar 1-6 (scancodes 30..35)
+        if gl3d_key(30) == 1 { slot = 0; }
+        if gl3d_key(31) == 1 { slot = 1; }
+        if gl3d_key(32) == 1 { slot = 2; }
+        if gl3d_key(33) == 1 { slot = 3; }
+        if gl3d_key(34) == 1 { slot = 4; }
+        if gl3d_key(35) == 1 { slot = 5; }
+
+        // Z (29): Mine / Attack
+        if gl3d_key(29) == 1 {
+            if cr_alive == 1 && abs_diff(px, cr_x) < 260 && abs_diff(pz, cr_z) < 260 {
+                cr_alive = 0;
+                diamonds = diamonds + 5;
+            } else if zm_alive == 1 && abs_diff(px, zm_x) < 260 && abs_diff(pz, zm_z) < 260 {
+                zm_alive = 0;
+                diamonds = diamonds + 3;
+            } else if sh_alive == 1 && abs_diff(px, sh_x) < 260 && abs_diff(pz, sh_z) < 260 {
+                sh_alive = 0;
+                d1_on = 1;
+                d1_x = sh_x;
+                d1_z = sh_z;
+            } else {
+                mined_crater = 1;
+                diamonds = diamonds + 1;
+            }
+        }
+
+        // X (27): Place block or Eat food
+        if gl3d_key(27) == 1 {
+            if slot == 5 {
+                if hp < 5 { hp = hp + 1; }
+            } else {
+                placed_on = 1;
+                placed_x = (px / 100) * 100;
+                placed_z = if pz > 200 { ((pz - 200) / 100) * 100 } else { 200 };
+                placed_y = (terrain_h(placed_x / 100, placed_z / 100) + 1) * 100;
+                placed_kind = slot;
+            }
+        }
+
+        // Mob AI (only step on live frames or light idle sway in headless)
+        if headless == 0 && frame % 3 == 0 {
+            // Creeper chases player & fuses when close
+            if cr_alive == 1 {
+                let dcx = abs_diff(px, cr_x);
+                let dcz = abs_diff(pz, cr_z);
+                if dcx + dcz < 190 {
+                    cr_fuse = cr_fuse + 1;
+                    if cr_fuse >= 18 {
+                        cr_alive = 0;
+                        mined_crater = 1;
+                        if hp > 1 { hp = hp - 1; }
+                    }
+                } else if dcx + dcz < 750 {
+                    if cr_x < px { cr_x = cr_x + 4; } else if cr_x > px { cr_x = cr_x - 4; }
+                    if cr_z < pz { cr_z = cr_z + 4; } else if cr_z > pz { cr_z = cr_z - 4; }
+                    cr_fuse = 0;
+                }
+            }
+            // Zombie chases player
+            if zm_alive == 1 {
+                let dzx = abs_diff(px, zm_x);
+                let dzz = abs_diff(pz, zm_z);
+                if dzx + dzz < 680 && dzx + dzz > 110 {
+                    if zm_x < px { zm_x = zm_x + 3; } else if zm_x > px { zm_x = zm_x - 3; }
+                    if zm_z < pz { zm_z = zm_z + 3; } else if zm_z > pz { zm_z = zm_z - 3; }
+                }
+            }
+            // Sheep wanders & flees
+            if sh_alive == 1 {
+                if (frame / 12) % 2 == 0 {
+                    if sh_x < 540 { sh_x = sh_x + 2; }
+                } else {
+                    if sh_x > 380 { sh_x = sh_x - 2; }
+                }
+            }
+            // Pig wanders
+            if pg_alive == 1 {
+                if (frame / 15) % 2 == 0 {
+                    if pg_z < 1120 { pg_z = pg_z + 2; }
+                } else {
+                    if pg_z > 940 { pg_z = pg_z - 2; }
+                }
+            }
+        }
+
+        // Magnetic pickup of dropped 3D items
+        if d1_on == 1 && abs_diff(px, d1_x) < 130 && abs_diff(pz, d1_z) < 130 {
+            d1_on = 0;
+            diamonds = diamonds + 2;
+        }
+        if d2_on == 1 && abs_diff(px, d2_x) < 130 && abs_diff(pz, d2_z) < 130 {
+            d2_on = 0;
+            diamonds = diamonds + 1;
+        }
+
+        // Day/Night sky cycle
+        let is_night = if (frame / 600) % 2 == 1 { 1 } else { 0 };
+        let sky_rgb = if is_night == 1 { 0x0F172A } else { 0x60A5FA };
+
+        // === BEGIN 3D FRAME ===
+        gl3d_begin(sky_rgb);
+        let pitch10 = pitch_off - 900;
+        gl3d_camera(px, py, pz, yaw10, pitch10);
+
+        // Glowing 3D Sun in the sky
+        let sun_top = if is_night == 1 { 0xE2E8F0 } else { 0xFEF08A };
+        let sun_side = if is_night == 1 { 0xCBD5E1 } else { 0xFACC15 };
+        gl3d_cube(1150, 950, 100, 140, sun_top, sun_side, sun_side);
+
+        // Fluffy 3D Minecraft Clouds
+        gl3d_box(420, 820, 260, 260, 40, 140, 0xFFFFFF, 0xE2E8F0);
+        gl3d_box(920, 860, 420, 220, 40, 120, 0xFFFFFF, 0xE2E8F0);
+
+        // Render 16x16 Multi-Height 3D Voxel Terrain
+        let mut bx = 0;
+        while bx < 16 max 16 {
+            let mut bz = 0;
+            while bz < 15 max 15 {
+                let h = terrain_h(bx, bz);
+                let wx = bx * 100;
+                let wz = bz * 100;
+
+                // Water pond at bx=4..6, bz=8..10
+                if bx >= 4 && bx <= 6 && bz >= 8 && bz <= 10 {
+                    gl3d_cube(wx, 0, wz, 100, 0x38BDF8, 0x0284C7, 0x0369A1);
+                } else {
+                    // Draw visible surface + cliff layers
+                    let mut by = 1;
+                    while by <= h max 5 {
+                        // Carve dark cave mouth at bx=10..11, bz=2..3, by=2..3
+                        let is_cave = if bx >= 10 && bx <= 11 && bz >= 2 && bz <= 3 && by >= 2 && by <= 3 {
+                            1
+                        } else {
+                            0
+                        };
+                        let is_crater = if mined_crater == 1 && bx == 7 && bz == 9 && by == 1 { 1 } else { 0 };
+                        if is_cave == 0 && is_crater == 0 {
+                            let wy = by * 100;
+                            if bz == 3 && by == 3 && (bx == 6 || bx == 8) {
+                                // Gold Ore block embedded in cliff
+                                gl3d_cube(wx, wy, wz, 100, 0xFACC15, 0xEAB308, 0x64748B);
+                            } else if bz == 3 && by == 3 && (bx == 7 || bx == 12) {
+                                // Diamond Ore block embedded in cliff
+                                gl3d_cube(wx, wy, wz, 100, 0x38BDF8, 0x0EA5E9, 0x475569);
+                            } else if bz <= 3 && by < h {
+                                // Stone cliff
+                                gl3d_cube(wx, wy, wz, 100, 0x94A3B8, 0x64748B, 0x475569);
+                            } else if by == h {
+                                // Top grass block (slight checkerboard tint for crisp voxel grid)
+                                let gtop = if (bx + bz) % 2 == 0 { 0x52B755 } else { 0x48A84C };
+                                let gside = if bz <= 3 { 0x64748B } else { 0x8B5A2B };
+                                gl3d_cube(wx, wy, wz, 100, gtop, gside, 0x5C3A21);
+                            } else {
+                                // Dirt / Stone under-block
+                                gl3d_cube(wx, wy, wz, 100, 0x8B5A2B, 0x7A4E24, 0x5C3A21);
+                            }
+                        }
+                        by = by + 1;
+                    }
+                    // Dark cave back wall so cave interior reads deep & shadowy
+                    if bx >= 10 && bx <= 11 && bz == 2 {
+                        gl3d_cube(wx, 200, 140, 100, 0x1E293B, 0x0F172A, 0x020617);
+                        gl3d_cube(wx, 300, 140, 100, 0x1E293B, 0x0F172A, 0x020617);
+                    }
+                }
+                bz = bz + 1;
+            }
+            bx = bx + 1;
+        }
+
+        // Player-placed block
+        if placed_on == 1 {
+            let ptop = if placed_kind == 0 { 0x4ADE80 } else if placed_kind == 1 { 0x94A3B8 } else if placed_kind == 2 { 0xB08968 } else { 0x38BDF8 };
+            let pside = if placed_kind == 0 { 0x8B5A2B } else if placed_kind == 1 { 0x64748B } else if placed_kind == 2 { 0x6F4E37 } else { 0x0284C7 };
+            gl3d_cube(placed_x, placed_y, placed_z, 100, ptop, pside, 0x334155);
+        }
+
+        // 3D Oak Trees (brown wood trunk + 3x3x2 green leaf canopy!)
+        tmp = draw_oak_tree(2, terrain_h(2, 6), 6);
+        tmp = draw_oak_tree(13, terrain_h(13, 6), 6);
+        tmp = draw_oak_tree(4, terrain_h(4, 2), 2);
+
+        // Glowing 3D Torches (cave entrance + foreground)
+        tmp = draw_torch(950, 150, 410, frame);
+        tmp = draw_torch(820, 150, 1140, frame);
+
+        // TRUE Multi-Part 3D Box Mobs!
+        if cr_alive == 1 {
+            let cy = terrain_h(cr_x / 100, cr_z / 100) * 100 + 50;
+            tmp = draw_creeper(cr_x, cy, cr_z, cr_fuse, frame);
+        }
+        if zm_alive == 1 {
+            let zy = terrain_h(zm_x / 100, zm_z / 100) * 100 + 50;
+            tmp = draw_zombie(zm_x, zy, zm_z, frame);
+        }
+        if sh_alive == 1 {
+            let sy = terrain_h(sh_x / 100, sh_z / 100) * 100 + 50;
+            tmp = draw_sheep(sh_x, sy, sh_z);
+        }
+        if pg_alive == 1 {
+            let pgy = terrain_h(pg_x / 100, pg_z / 100) * 100 + 50;
+            tmp = draw_pig(pg_x, pgy, pg_z);
+        }
+
+        // Bobbing 3D Dropped Items
+        if d1_on == 1 {
+            let iy1 = terrain_h(d1_x / 100, d1_z / 100) * 100 + 50;
+            tmp = draw_drop_item(d1_x, iy1, d1_z, 0x7DD3FC, 0x0EA5E9, frame);
+        }
+        if d2_on == 1 {
+            let iy2 = terrain_h(d2_x / 100, d2_z / 100) * 100 + 50;
+            tmp = draw_drop_item(d2_x, iy2, d2_z, 0xFEF08A, 0xEAB308, frame + 6);
+        }
+
+        // 2D Orthographic HUD overlay
+        tmp = draw_hud(fps, hp, diamonds, slot, is_night);
+
+        let quit_req = gl3d_present();
+        if quit_req == 1 {
+            running = 0;
+        }
+        gui_sleep(16);
+        frame = frame + 1;
+    }
+
+    gl3d_close();
+    diamonds + tmp
+}
