@@ -1379,7 +1379,7 @@ int main(int argc, char **argv) {
             argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
-    if (strcmp(argv[1], "pkg") == 0) {
+    if (strcmp(argv[1], "styx") == 0 || strcmp(argv[1], "pkg") == 0) {
         return cmd_pkg(argc, argv);
     }
     if (strcmp(argv[1], "lsp") == 0) {

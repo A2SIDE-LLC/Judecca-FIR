@@ -892,7 +892,7 @@ static int pkg_https_request_curl(
     argv[argc++] = "-X";
     argv[argc++] = (char *)method;
     argv[argc++] = "-A";
-    argv[argc++] = "judeccaFIR-pkg/1.2.6";
+    argv[argc++] = "styx/1.2.6";
     argv[argc++] = "-D";
     argv[argc++] = hdr_tmp;
     argv[argc++] = "-o";
@@ -1064,7 +1064,7 @@ static int pkg_http_request(
     snprintf(line, sizeof(line),
              "%s %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
-             "User-Agent: judeccaFIR-pkg/1.2.6\r\n"
+             "User-Agent: styx/1.2.6\r\n"
              "Connection: close\r\n",
              method, full_path, host, port);
     sb_append_cstr(&req, line);
@@ -2266,7 +2266,7 @@ static int cmd_pkg_init(int argc, char **argv) {
 
 static int cmd_pkg_add(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "Usage: %s pkg add <name> [<path_or_git_url>] [--registry <url>]\n", argv[0]);
+        fprintf(stderr, "Usage: %s styx add <name> [<path_or_git_url>] [--registry <url>]\n", argv[0]);
         return 2;
     }
     const char *name = argv[3];
@@ -2351,7 +2351,7 @@ static int cmd_pkg_add(int argc, char **argv) {
 
 static int cmd_pkg_remove(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "Usage: %s pkg remove <name>\n", argv[0]);
+        fprintf(stderr, "Usage: %s styx remove <name>\n", argv[0]);
         return 2;
     }
     const char *name = argv[3];
@@ -2711,7 +2711,7 @@ static int cmd_pkg_serve(int argc, char **argv) {
         return 1;
     }
 
-    printf("judeccaFIR pkg registry listening on http://%s (dir: %s)\n", bind_addr, reg_dir);
+    printf("judeccaFIR styx registry listening on http://%s (dir: %s)\n", bind_addr, reg_dir);
     fflush(stdout);
 
     int handled = 0;
@@ -2866,7 +2866,7 @@ static int cmd_pkg_register(int argc, char **argv) {
         }
     }
     if (!handle || handle[0] == '\0') {
-        fprintf(stderr, "Usage: %s pkg register <handle> [--registry <url>]\n", argv[0]);
+        fprintf(stderr, "Usage: %s styx register <handle> [--registry <url>]\n", argv[0]);
         return 2;
     }
     if (!pkg_validate_handle(handle)) {
@@ -3004,17 +3004,17 @@ static int cmd_pkg(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr,
             "Usage:\n"
-            "  %s pkg init [name]\n"
-            "  %s pkg add <name> [<path_or_git_url>] [--registry <url>]\n"
-            "  %s pkg remove <name>\n"
-            "  %s pkg install [--update-lock]\n"
-            "  %s pkg list\n"
-            "  %s pkg search [query] [--registry <url>]\n"
-            "  %s pkg publish [--registry <url>] [--token <secret>]\n"
-            "  %s pkg register <handle> [--registry <url>]\n"
-            "  %s pkg serve [--bind <addr:port>] [--dir <registry_dir>] [--token <secret>] [--a2id-url <url>] [--max-requests N]\n"
-            "  %s pkg build [-o <out>] [--fir] [--with-stdlib] [--target linux-x86_64|windows-x86_64]\n"
-            "  %s pkg run [--fir] [--with-stdlib] [--print-result]\n",
+            "  %s styx init [name]\n"
+            "  %s styx add <name> [<path_or_git_url>] [--registry <url>]\n"
+            "  %s styx remove <name>\n"
+            "  %s styx install [--update-lock]\n"
+            "  %s styx list\n"
+            "  %s styx search [query] [--registry <url>]\n"
+            "  %s styx publish [--registry <url>] [--token <secret>]\n"
+            "  %s styx register <handle> [--registry <url>]\n"
+            "  %s styx serve [--bind <addr:port>] [--dir <registry_dir>] [--token <secret>] [--a2id-url <url>] [--max-requests N]\n"
+            "  %s styx build [-o <out>] [--fir] [--with-stdlib] [--target linux-x86_64|windows-x86_64]\n"
+            "  %s styx run [--fir] [--with-stdlib] [--print-result]\n",
             argv[0], argv[0], argv[0], argv[0], argv[0],
             argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
