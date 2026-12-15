@@ -342,7 +342,11 @@ static int jud_emit_body_c99(
 
     for (size_t i = start; i < end; i++) {
         const JTok *t = &toks[i];
-        if (t->kind == JTOK_SEMI) continue;
+        if (t->kind == JTOK_SEMI) {
+            /* Cap operand stack at statement boundaries while preserving last value for implicit return. */
+            if (let_sp == 0) sb_append_cstr(out, "    if (_sp > 1) { _st[0] = _st[_sp - 1]; _sp = 1; }\n");
+            continue;
+        }
         if (t->kind == JTOK_NUM) {
             sb_appendf(out, "    _st[_sp++] = (0x%llxULL & 0x%llxULL);\n",
                        (unsigned long long)t->num, (unsigned long long)word_mask);
@@ -557,6 +561,8 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { uint64_t _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_hud_rect(_a0, _a1, _a2, _a3, _a4); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_hud_num")) {
                 sb_append_cstr(out, "    { uint64_t _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_hud_num(_a0, _a1, _a2, _a3); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_fps")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_gl3d_fps(); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_present")) {
                 sb_append_cstr(out, "    { _st[_sp++] = fir_gl3d_present(); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_key")) {
@@ -589,6 +595,12 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { uint64_t _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_cube(_a0, _a1, _a2, _a3); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_box")) {
                 sb_append_cstr(out, "    { uint64_t _a6 = _st[--_sp], _a5 = _st[--_sp], _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_box(_a0, _a1, _a2, _a3, _a4, _a5, _a6); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_hud_rect")) {
+                sb_append_cstr(out, "    { uint64_t _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_hud_rect(_a0, _a1, _a2, _a3, _a4); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_hud_num")) {
+                sb_append_cstr(out, "    { uint64_t _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_hud_num(_a0, _a1, _a2, _a3); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_fps")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_fps(); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_present")) {
                 sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_present(); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_key")) {

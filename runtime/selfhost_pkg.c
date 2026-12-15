@@ -892,7 +892,7 @@ static int pkg_https_request_curl(
     argv[argc++] = "-X";
     argv[argc++] = (char *)method;
     argv[argc++] = "-A";
-    argv[argc++] = "judeccaFIR-pkg/1.2.0";
+    argv[argc++] = "judeccaFIR-pkg/1.2.5";
     argv[argc++] = "-D";
     argv[argc++] = hdr_tmp;
     argv[argc++] = "-o";
@@ -1064,7 +1064,7 @@ static int pkg_http_request(
     snprintf(line, sizeof(line),
              "%s %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
-             "User-Agent: judeccaFIR-pkg/1.2.0\r\n"
+             "User-Agent: judeccaFIR-pkg/1.2.5\r\n"
              "Connection: close\r\n",
              method, full_path, host, port);
     sb_append_cstr(&req, line);

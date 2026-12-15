@@ -6,6 +6,7 @@
 #ifdef _WIN32
 #define FIR_VKAPI_PTR __stdcall
 #else
+#include <time.h>
 #define FIR_VKAPI_PTR
 #endif
 
@@ -713,6 +714,7 @@ typedef uint64_t FirVkFence;
 #define FIR_VK_ACCESS_MEMORY_READ_BIT                        0x00008000U
 
 #define FIR_VK_SUBOPTIMAL_KHR                                1000001003
+#define FIR_VK_ERROR_OUT_OF_DATE_KHR                         (-1000001004)
 
 /* SDL2 constants for dynamic Vulkan windowing */
 #define FIR_VK3D_SDL_INIT_VIDEO                              0x00000020U
@@ -1418,6 +1420,8 @@ static const uint32_t FIR_VK3D_FRAG_SPV[108] = {
 
 #define FIR_VK3D_MAX_SWAP_IMGS 8
 #define FIR_VK3D_MAX_VERTS     262144U
+#define FIR_VK3D_HUD_MAX_VERTS 16384U
+#define FIR_VK3D_3D_MAX_VERTS  (FIR_VK3D_MAX_VERTS - FIR_VK3D_HUD_MAX_VERTS)
 
 typedef struct FirVk3dState {
     int   initialized;
@@ -1481,6 +1485,7 @@ typedef struct FirVk3dState {
     FirVkDeviceMemory vb_mem;
     float            *vb_ptr;
     uint32_t          vert_count;
+    uint32_t          hud_vert_count;
 
     /* Frame state */
     float    clear_r;
@@ -1488,6 +1493,9 @@ typedef struct FirVk3dState {
     float    clear_b;
     float    mvp[16];
     uint64_t frame_count;
+    uint64_t fps_window_start_ns;
+    uint64_t fps_window_frames;
+    uint64_t fps_current;
     int      dump_done;
 
     /* Vulkan function pointers */
@@ -2521,6 +2529,7 @@ uint64_t fir_vk3d_open(uint64_t w_arg, uint64_t h_arg) {
 uint64_t fir_vk3d_begin(uint64_t sky_rgb) {
     if (!g_fir_vk3d.initialized) return 0ULL;
     g_fir_vk3d.vert_count = 0;
+    g_fir_vk3d.hud_vert_count = 0;
 
     uint32_t rgb = (uint32_t)(sky_rgb & 0xFFFFFFU);
     g_fir_vk3d.clear_r = (float)((rgb >> 16) & 0xFFU) / 255.0f;
@@ -2551,7 +2560,7 @@ static void fir_vk3d_push_tri(
     float x2, float y2, float z2,
     float r, float g, float b
 ) {
-    if (g_fir_vk3d.vert_count + 3U > FIR_VK3D_MAX_VERTS) return;
+    if (g_fir_vk3d.vert_count + 3U > FIR_VK3D_3D_MAX_VERTS) return;
     float *p = g_fir_vk3d.vb_ptr + (size_t)g_fir_vk3d.vert_count * 6U;
     p[0] = x0; p[1] = y0; p[2] = z0; p[3] = r; p[4] = g; p[5] = b;
     p[6] = x1; p[7] = y1; p[8] = z1; p[9] = r; p[10] = g; p[11] = b;
@@ -2565,7 +2574,7 @@ uint64_t fir_vk3d_box(
     uint64_t color
 ) {
     if (!g_fir_vk3d.initialized || !g_fir_vk3d.vb_ptr) return 0ULL;
-    if (g_fir_vk3d.vert_count + 36U > FIR_VK3D_MAX_VERTS) return 0ULL;
+    if (g_fir_vk3d.vert_count + 36U > FIR_VK3D_3D_MAX_VERTS) return 0ULL;
 
     float cx = (float)((double)(int64_t)x * 0.001);
     float cy = (float)((double)(int64_t)y * 0.001);
@@ -2615,19 +2624,130 @@ uint64_t fir_vk3d_cube(uint64_t x, uint64_t y, uint64_t z, uint64_t color) {
     return fir_vk3d_box(x, y, z, 1000ULL, 1000ULL, 1000ULL, color);
 }
 
+static const uint8_t FIR_VK3D_FONT_5X7[10][7] = {
+    { 0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E }, /* 0 */
+    { 0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E }, /* 1 */
+    { 0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F }, /* 2 */
+    { 0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E }, /* 3 */
+    { 0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02 }, /* 4 */
+    { 0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E }, /* 5 */
+    { 0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E }, /* 6 */
+    { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 }, /* 7 */
+    { 0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E }, /* 8 */
+    { 0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C }  /* 9 */
+};
+
+static uint64_t fir_vk3d_now_ns(void) {
+#ifdef _WIN32
+    return (uint64_t)GetTickCount64() * 1000000ULL;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0ULL;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
+}
+
+uint64_t fir_vk3d_hud_rect(uint64_t x_arg, uint64_t y_arg, uint64_t w_arg, uint64_t h_arg, uint64_t rgb_arg) {
+    if (!g_fir_vk3d.initialized || !g_fir_vk3d.vb_ptr) return 0ULL;
+    if (g_fir_vk3d.swap_w == 0U || g_fir_vk3d.swap_h == 0U) return 0ULL;
+    if (g_fir_vk3d.hud_vert_count + 6U > FIR_VK3D_HUD_MAX_VERTS) return 0ULL;
+
+    int64_t px = (int64_t)x_arg;
+    int64_t py = (int64_t)y_arg;
+    int64_t pw = (int64_t)w_arg;
+    int64_t ph = (int64_t)h_arg;
+    if (pw <= 0 || ph <= 0) return 0ULL;
+
+    float inv_w = 2.0f / (float)g_fir_vk3d.swap_w;
+    float inv_h = 2.0f / (float)g_fir_vk3d.swap_h;
+    float x0 = (float)px * inv_w - 1.0f;
+    float y0 = (float)py * inv_h - 1.0f;
+    float x1 = (float)(px + pw) * inv_w - 1.0f;
+    float y1 = (float)(py + ph) * inv_h - 1.0f;
+
+    /* Layer HUD quads in draw order near z=0.001 so later rects (digits/highlights) pass VK_COMPARE_OP_LESS */
+    uint32_t rect_idx = g_fir_vk3d.hud_vert_count / 6U;
+    float z = 0.001f - (float)rect_idx * 0.0000003f;
+    if (z < 0.00001f) z = 0.00001f;
+
+    uint32_t rgb = (uint32_t)(rgb_arg & 0xFFFFFFU);
+    float r = (float)((rgb >> 16) & 0xFFU) / 255.0f;
+    float g = (float)((rgb >> 8)  & 0xFFU) / 255.0f;
+    float b = (float)(rgb & 0xFFU) / 255.0f;
+
+    float *p = g_fir_vk3d.vb_ptr + (size_t)(FIR_VK3D_3D_MAX_VERTS + g_fir_vk3d.hud_vert_count) * 6U;
+    /* Triangle 1: (x0,y0) -> (x1,y0) -> (x1,y1) */
+    p[0]  = x0; p[1]  = y0; p[2]  = z; p[3]  = r; p[4]  = g; p[5]  = b;
+    p[6]  = x1; p[7]  = y0; p[8]  = z; p[9]  = r; p[10] = g; p[11] = b;
+    p[12] = x1; p[13] = y1; p[14] = z; p[15] = r; p[16] = g; p[17] = b;
+    /* Triangle 2: (x0,y0) -> (x1,y1) -> (x0,y1) */
+    p[18] = x0; p[19] = y0; p[20] = z; p[21] = r; p[22] = g; p[23] = b;
+    p[24] = x1; p[25] = y1; p[26] = z; p[27] = r; p[28] = g; p[29] = b;
+    p[30] = x0; p[31] = y1; p[32] = z; p[33] = r; p[34] = g; p[35] = b;
+
+    g_fir_vk3d.hud_vert_count += 6U;
+    return 1ULL;
+}
+
+uint64_t fir_vk3d_hud_num(uint64_t x_arg, uint64_t y_arg, uint64_t val, uint64_t rgb_arg) {
+    if (!g_fir_vk3d.initialized) return 0ULL;
+    int32_t x = (int32_t)(int64_t)x_arg;
+    int32_t y = (int32_t)(int64_t)y_arg;
+    int digits[20];
+    int n = 0;
+    if (val == 0ULL) {
+        digits[n++] = 0;
+    } else {
+        uint64_t v = val;
+        while (v > 0ULL && n < 20) {
+            digits[n++] = (int)(v % 10ULL);
+            v /= 10ULL;
+        }
+    }
+    int32_t cx = x;
+    for (int i = n - 1; i >= 0; i--) {
+        int d = digits[i];
+        if (d >= 0 && d <= 9) {
+            for (int r = 0; r < 7; r++) {
+                uint8_t bits = FIR_VK3D_FONT_5X7[d][r];
+                for (int col = 0; col < 5; col++) {
+                    if (bits & (1U << (4 - col))) {
+                        (void)fir_vk3d_hud_rect(
+                            (uint64_t)(int64_t)(cx + col * 2),
+                            (uint64_t)(int64_t)(y + r * 2),
+                            2ULL, 2ULL, rgb_arg);
+                    }
+                }
+            }
+        }
+        cx += 12;
+    }
+    return 1ULL;
+}
+
+uint64_t fir_vk3d_fps(void) {
+    if (!g_fir_vk3d.initialized) return 0ULL;
+    return g_fir_vk3d.fps_current;
+}
+
 uint64_t fir_vk3d_present(void) {
     if (!g_fir_vk3d.initialized) return 0ULL;
 
     g_fir_vk3d.vkWaitForFences(g_fir_vk3d.device, 1, &g_fir_vk3d.in_flight_fence, 1U, ~0ULL);
-    g_fir_vk3d.vkResetFences(g_fir_vk3d.device, 1, &g_fir_vk3d.in_flight_fence);
 
     uint32_t img_idx = 0;
     FirVkResult acq = g_fir_vk3d.vkAcquireNextImageKHR(
         g_fir_vk3d.device, g_fir_vk3d.swapchain, ~0ULL,
         g_fir_vk3d.img_avail_sem, 0, &img_idx);
+    if (acq == FIR_VK_ERROR_OUT_OF_DATE_KHR) {
+        /* Swapchain resized / out-of-date: skip frame cleanly without resetting fence */
+        return 1ULL;
+    }
     if (acq != FIR_VK_SUCCESS && acq != FIR_VK_SUBOPTIMAL_KHR) {
         return 0ULL;
     }
+
+    g_fir_vk3d.vkResetFences(g_fir_vk3d.device, 1, &g_fir_vk3d.in_flight_fence);
 
     const char *dump_path = getenv("JUDECCA_VK_DUMP_PPM");
     int do_dump = (dump_path && dump_path[0] != '\0' && !g_fir_vk3d.dump_done &&
@@ -2703,14 +2823,29 @@ uint64_t fir_vk3d_present(void) {
     FirVkRect2D sc = { { 0, 0 }, { g_fir_vk3d.swap_w, g_fir_vk3d.swap_h } };
     g_fir_vk3d.vkCmdSetViewport(g_fir_vk3d.cmd_buf, 0, 1, &vp);
     g_fir_vk3d.vkCmdSetScissor(g_fir_vk3d.cmd_buf, 0, 1, &sc);
-    g_fir_vk3d.vkCmdPushConstants(
-        g_fir_vk3d.cmd_buf, g_fir_vk3d.pipe_layout,
-        FIR_VK_SHADER_STAGE_VERTEX_BIT, 0, 64, g_fir_vk3d.mvp);
-
-    if (g_fir_vk3d.vert_count > 0U) {
+    if (g_fir_vk3d.vert_count > 0U || g_fir_vk3d.hud_vert_count > 0U) {
         FirVkDeviceSize off0 = 0;
         g_fir_vk3d.vkCmdBindVertexBuffers(g_fir_vk3d.cmd_buf, 0, 1, &g_fir_vk3d.vb_buf, &off0);
-        g_fir_vk3d.vkCmdDraw(g_fir_vk3d.cmd_buf, g_fir_vk3d.vert_count, 1, 0, 0);
+        if (g_fir_vk3d.vert_count > 0U) {
+            g_fir_vk3d.vkCmdPushConstants(
+                g_fir_vk3d.cmd_buf, g_fir_vk3d.pipe_layout,
+                FIR_VK_SHADER_STAGE_VERTEX_BIT, 0, 64, g_fir_vk3d.mvp);
+            g_fir_vk3d.vkCmdDraw(g_fir_vk3d.cmd_buf, g_fir_vk3d.vert_count, 1, 0, 0);
+        }
+        if (g_fir_vk3d.hud_vert_count > 0U) {
+            static const float id_mvp[16] = {
+                1.0f, 0.0f, 0.0f, 0.0f,
+                0.0f, 1.0f, 0.0f, 0.0f,
+                0.0f, 0.0f, 1.0f, 0.0f,
+                0.0f, 0.0f, 0.0f, 1.0f
+            };
+            g_fir_vk3d.vkCmdPushConstants(
+                g_fir_vk3d.cmd_buf, g_fir_vk3d.pipe_layout,
+                FIR_VK_SHADER_STAGE_VERTEX_BIT, 0, 64, id_mvp);
+            g_fir_vk3d.vkCmdDraw(
+                g_fir_vk3d.cmd_buf, g_fir_vk3d.hud_vert_count, 1,
+                FIR_VK3D_3D_MAX_VERTS, 0);
+        }
     }
     g_fir_vk3d.vkCmdEndRenderPass(g_fir_vk3d.cmd_buf);
 
@@ -2823,9 +2958,36 @@ uint64_t fir_vk3d_present(void) {
     pi.swapchainCount = 1;
     pi.pSwapchains = &g_fir_vk3d.swapchain;
     pi.pImageIndices = &img_idx;
-    g_fir_vk3d.vkQueuePresentKHR(g_fir_vk3d.present_queue, &pi);
+    FirVkResult pres = g_fir_vk3d.vkQueuePresentKHR(g_fir_vk3d.present_queue, &pi);
+    if (pres != FIR_VK_SUCCESS &&
+        pres != FIR_VK_SUBOPTIMAL_KHR &&
+        pres != FIR_VK_ERROR_OUT_OF_DATE_KHR) {
+        return 0ULL;
+    }
 
     g_fir_vk3d.frame_count++;
+    {
+        uint64_t now_ns = fir_vk3d_now_ns();
+        if (g_fir_vk3d.fps_window_start_ns == 0ULL) {
+            g_fir_vk3d.fps_window_start_ns = now_ns;
+            g_fir_vk3d.fps_window_frames = 1ULL;
+        } else {
+            g_fir_vk3d.fps_window_frames++;
+            uint64_t elapsed_ns = (now_ns >= g_fir_vk3d.fps_window_start_ns)
+                ? (now_ns - g_fir_vk3d.fps_window_start_ns) : 0ULL;
+            if (elapsed_ns >= 250000000ULL) {
+                uint64_t fps = (g_fir_vk3d.fps_window_frames * 1000000000ULL + elapsed_ns / 2ULL) / elapsed_ns;
+                if (fps == 0ULL && g_fir_vk3d.fps_window_frames > 0ULL) fps = 1ULL;
+                g_fir_vk3d.fps_current = fps;
+                g_fir_vk3d.fps_window_start_ns = now_ns;
+                g_fir_vk3d.fps_window_frames = 0ULL;
+            } else if (g_fir_vk3d.fps_current == 0ULL && elapsed_ns > 0ULL) {
+                uint64_t fps = (g_fir_vk3d.fps_window_frames * 1000000000ULL + elapsed_ns / 2ULL) / elapsed_ns;
+                if (fps == 0ULL) fps = 1ULL;
+                g_fir_vk3d.fps_current = fps;
+            }
+        }
+    }
     return 1ULL;
 }
 

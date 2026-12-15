@@ -1347,6 +1347,7 @@ static int cmd_compile_self(
 #include "selfhost_firl.c"
 #include "selfhost_cli_tools.c"
 #include "selfhost_pkg.c"
+#include "selfhost_lsp.c"
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -1370,14 +1371,18 @@ int main(int argc, char **argv) {
             "  %s init <dir>\n"
             "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]\n"
             "  %s pkg <init|add|remove|install|list|search|publish|register|serve|build|run> ...\n"
+            "  %s lsp\n"
             "  %s --version\n",
             argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],
             argv[0], argv[0], argv[0], argv[0], argv[0],
-            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "pkg") == 0) {
         return cmd_pkg(argc, argv);
+    }
+    if (strcmp(argv[1], "lsp") == 0) {
+        return cmd_lsp(argc, argv);
     }
     {
         int cli_rc = dispatch_cli_tools(argc, argv);

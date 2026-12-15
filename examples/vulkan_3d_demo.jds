@@ -113,6 +113,46 @@ fn draw_island(frame: word) -> word {
     1
 }
 
+fn draw_hud(fps: word, active_slot: word) -> word {
+    // Top-left dark translucent-style HUD bar with cyan accent & live FPS counter
+    vk3d_hud_rect(14, 14, 136, 34, 1976635);
+    vk3d_hud_rect(16, 16, 132, 30, 988970);
+    vk3d_hud_rect(16, 16, 4, 30, 3718648);
+    // Live FPS indicator dot + digits
+    vk3d_hud_rect(28, 28, 6, 6, 4906624);
+    vk3d_hud_num(42, 24, fps, 15923455);
+
+    // Center crosshair (960x600 -> center at 480, 300)
+    vk3d_hud_rect(470, 298, 20, 4, 988970);
+    vk3d_hud_rect(478, 290, 4, 20, 988970);
+    vk3d_hud_rect(471, 299, 18, 2, 16777215);
+    vk3d_hud_rect(479, 291, 2, 18, 16777215);
+
+    // Bottom 6-slot voxel hotbar (keys 1..6 select active block)
+    vk3d_hud_rect(321, 534, 318, 56, 1976635);
+    vk3d_hud_rect(323, 536, 314, 52, 988970);
+
+    let mut i = 0;
+    while i < 6 {
+        let sx = 333 + i * 50;
+        let sy = 542;
+        let border = if i == active_slot { 16436245 } else { 3359061 };
+        vk3d_hud_rect(sx, sy, 40, 40, border);
+        vk3d_hud_rect(sx + 3, sy + 3, 34, 34, 1515050);
+
+        // Voxel swatch color per slot (grass, stone, wood, sand, water, crystal)
+        let swatch = if i == 0 { 5025616 }
+            else if i == 1 { 9479342 }
+            else if i == 2 { 7162945 }
+            else if i == 3 { 15916439 }
+            else if i == 4 { 2201331 }
+            else { 58879 };
+        vk3d_hud_rect(sx + 9, sy + 9, 22, 22, swatch);
+        i = i + 1;
+    }
+    1
+}
+
 fn main() -> word {
     let ok = vk3d_open(960, 600);
     if ok == 0 {
@@ -124,6 +164,7 @@ fn main() -> word {
     let mut cam_z = 12500;
     let mut yaw = 0 - 32000;
     let mut pitch = 0 - 22000;
+    let mut active_slot = 0;
     let mut frame = 0;
 
     while vk3d_begin(8308963) == 1 {
@@ -139,8 +180,17 @@ fn main() -> word {
         if vk3d_key(9) == 1 { pitch = pitch + 1400; }
         if vk3d_key(10) == 1 { pitch = pitch - 1400; }
 
+        // Hotbar slot selection (keys 1..6)
+        if vk3d_key(11) == 1 { active_slot = 0; }
+        if vk3d_key(12) == 1 { active_slot = 1; }
+        if vk3d_key(13) == 1 { active_slot = 2; }
+        if vk3d_key(14) == 1 { active_slot = 3; }
+        if vk3d_key(15) == 1 { active_slot = 4; }
+        if vk3d_key(16) == 1 { active_slot = 5; }
+
         vk3d_camera(cam_x, cam_y, cam_z, yaw, pitch);
         draw_island(frame);
+        draw_hud(vk3d_fps(), active_slot);
         vk3d_present();
         frame = frame + 1;
     }

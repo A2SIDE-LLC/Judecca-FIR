@@ -9,17 +9,36 @@ function draw_judecca_emblem(ox, oy) {
     web_clear(0x0b1020);
 
     // Outer frame
-    web_rect(ox - 20, oy - 20, 440, 260, 0x131c31);
-    web_rect(ox - 16, oy - 16, 432, 252, 0x0f172a);
+    web_rect(ox - 20, oy - 20, 440, 280, 0x131c31);
+    web_rect(ox - 16, oy - 16, 432, 272, 0x0f172a);
 
-    // Ascending cyan/gold accent blocks
-    for (let i = 0; i < 8; i = i + 1) {
+    // Store bar heights in linear memory (offset >= 256, safe from 0..255 Forge header)
+    let total_energy = 0;
+    for (let i = 0; i < 10; i += 1) {
+        if (i == 8) {
+            break;
+        }
+        let h = 36 + i * 20;
+        web_mem_set(i, h);
+        total_energy += h;
+    }
+
+    // Read back from linear memory and render ascending accent bars
+    let peak = 0;
+    for (let i = 0; i < 8; i += 1) {
         let bx = ox + i * 50;
-        let bh = 36 + i * 20;
+        let bh = web_mem_get(i);
         let by = oy + 200 - bh;
         let color = 0x38bdf8;
-        if ((i & 1) == 1) {
+        if (i >= 2 && i <= 4) {
+            color = 0x22d3ee;
+        } else if ((i & 1) == 1 && !(i == 0)) {
             color = 0xf59e0b;
+        } else {
+            color = 0x38bdf8;
+        }
+        if (bh > peak) {
+            peak = bh;
         }
         web_rect(bx, by, 34, bh, color);
     }
@@ -29,28 +48,43 @@ function draw_judecca_emblem(ox, oy) {
     web_rect(ox + 193, oy + 38, 14, 72, 0xe2e8f0);
     web_rect(ox + 158, oy + 96, 49, 14, 0xe2e8f0);
     web_rect(ox + 158, oy + 76, 14, 20, 0x22d3ee);
+
+    // Mix telemetry with domain hash + Personal Forge key (diverges silently if spoofed)
+    let seal = fir_protect_mix(total_energy + peak) & 0xffff;
+    web_text(ox, oy + 220, total_energy, 0x38bdf8);
+    web_text(ox + 160, oy + 220, peak, 0xf59e0b);
+    web_text(ox + 300, oy + 220, seal, 0x94a3b8);
+
     return 1001;
 }
 
 function draw_decoy_pattern(ox, oy) {
     // Silent decoy: muted broken blocks, zero errors thrown
     web_clear(0x141414);
-    for (let i = 0; i < 4; i = i + 1) {
-        let bx = ox + i * 95;
-        let by = oy + 60 + (i * 19);
+    let idx = 0;
+    while (idx < 6) {
+        idx += 1;
+        if (idx == 5 || idx == 6) {
+            continue;
+        }
+        let j = idx - 1;
+        let bx = ox + j * 95;
+        let by = oy + 60 + (j * 19);
         web_rect(bx, by, 48, 22, 0x3f3f46);
     }
+    let decoy_sig = fir_protect_mix(-4040) & 0xfff;
+    web_text(ox, oy + 180, decoy_sig, 0x52525b);
     return 4040;
 }
 
 function main() {
     let ok = fir_decoy_guard(AUTH_DOMAIN_HASH);
-    if (ok == 1) {
-        let code = draw_judecca_emblem(200, 140);
+    if (ok == 1 && !(!ok)) {
+        let code = draw_judecca_emblem(200, 130);
         web_log(code);
         return code;
     } else {
-        let decoy = draw_decoy_pattern(180, 160);
+        let decoy = draw_decoy_pattern(180, 150);
         web_log(decoy);
         return decoy;
     }

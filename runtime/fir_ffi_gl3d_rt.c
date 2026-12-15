@@ -6,6 +6,9 @@
 
 #include <math.h>
 #include <float.h>
+#ifndef _WIN32
+#include <time.h>
+#endif
 
 /* =========================================================================
  * Part A: Native Dynamic C-ABI FFI (ffi_open / ffi_sym / ffi_call0..4 / ffi_close)
@@ -115,6 +118,11 @@ typedef struct {
     /* Software 3D framebuffer + float Z-buffer */
     uint8_t *rgb_buf;
     float *z_buf;
+
+    /* Rolling FPS tracking */
+    uint64_t fps_window_start_ns;
+    uint64_t fps_window_frames;
+    uint64_t fps_current;
 
 #ifndef _WIN32
     /* Dynamic SDL2 + OpenGL handles */
@@ -739,11 +747,50 @@ uint64_t fir_gl3d_hud_num(uint64_t x_arg, uint64_t y_arg, uint64_t val, uint64_t
     return 1ULL;
 }
 
+static uint64_t fir_gl3d_now_ns(void) {
+#ifdef _WIN32
+    return (uint64_t)GetTickCount64() * 1000000ULL;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0ULL;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
+}
+
+static void fir_gl3d_tick_fps(void) {
+    uint64_t now_ns = fir_gl3d_now_ns();
+    if (fir_gl3d.fps_window_start_ns == 0ULL) {
+        fir_gl3d.fps_window_start_ns = now_ns;
+        fir_gl3d.fps_window_frames = 1ULL;
+        return;
+    }
+    fir_gl3d.fps_window_frames++;
+    uint64_t elapsed_ns = (now_ns >= fir_gl3d.fps_window_start_ns)
+        ? (now_ns - fir_gl3d.fps_window_start_ns) : 0ULL;
+    if (elapsed_ns >= 250000000ULL) {
+        uint64_t fps = (fir_gl3d.fps_window_frames * 1000000000ULL + elapsed_ns / 2ULL) / elapsed_ns;
+        if (fps == 0ULL && fir_gl3d.fps_window_frames > 0ULL) fps = 1ULL;
+        fir_gl3d.fps_current = fps;
+        fir_gl3d.fps_window_start_ns = now_ns;
+        fir_gl3d.fps_window_frames = 0ULL;
+    } else if (fir_gl3d.fps_current == 0ULL && elapsed_ns > 0ULL) {
+        uint64_t fps = (fir_gl3d.fps_window_frames * 1000000000ULL + elapsed_ns / 2ULL) / elapsed_ns;
+        if (fps == 0ULL) fps = 1ULL;
+        fir_gl3d.fps_current = fps;
+    }
+}
+
+uint64_t fir_gl3d_fps(void) {
+    if (!fir_gl3d.inited) return 0ULL;
+    return fir_gl3d.fps_current;
+}
+
 uint64_t fir_gl3d_present(void) {
     if (!fir_gl3d.inited) return 1ULL;
     const char *ppm = fir_vm_headless_ppm_path();
     if (!fir_gl3d.hw_gl) {
         if (ppm) fir_gl3d_sw_save_ppm(ppm);
+        fir_gl3d_tick_fps();
         return (uint64_t)fir_gl3d.quit;
     }
 #ifndef _WIN32
@@ -759,6 +806,7 @@ uint64_t fir_gl3d_present(void) {
         fir_gl3d.sdl_gl_swap_win(fir_gl3d.sdl_win);
     }
 #endif
+    fir_gl3d_tick_fps();
     return (uint64_t)fir_gl3d.quit;
 }
 
@@ -778,7 +826,12 @@ uint64_t fir_gl3d_key(uint64_t scancode) {
 }
 
 uint64_t fir_gl3d_close(void) {
-    if (!fir_gl3d.inited) return 0ULL;
+    if (!fir_gl3d.inited) {
+        free(fir_gl3d.rgb_buf);
+        free(fir_gl3d.z_buf);
+        memset(&fir_gl3d, 0, sizeof(fir_gl3d));
+        return 0ULL;
+    }
     const char *ppm = fir_vm_headless_ppm_path();
     if (!fir_gl3d.hw_gl && ppm) {
         fir_gl3d_sw_save_ppm(ppm);

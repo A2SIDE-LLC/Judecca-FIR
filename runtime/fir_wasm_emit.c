@@ -3,10 +3,11 @@
  * Zero Rust, zero LLVM, zero Emscripten.
  *
  * Emits 100% W3C WebAssembly 1.0 spec-compliant .wasm binaries with:
- *   - Personal Forge (FIRF1) key-bound constant obfuscation & fir_forge_id()
- *   - Silent domain-bound decoy gate: fir_entry(domain_hash) + fir_decoy_guard(expected)
- *   - Canvas 2D / Host imports: web_clear, web_rect, web_log, web_domain_hash
- *   - Optional --web-out <dir> minimal HTML + JS loader bundle
+ *   - Personal Forge (FIRF1) 2-step ARX/XOR key-bound constant obfuscation & fir_forge_id()
+ *   - Silent domain-bound decoy gate: fir_entry(domain_hash), fir_decoy_guard(expected), fir_protect_mix(x)
+ *   - Canvas 2D / Host imports: web_clear, web_rect, web_log, web_domain_hash, web_text
+ *   - Safe linear memory array helpers: web_mem_set(idx, val), web_mem_get(idx)
+ *   - Optional --web-out <dir> minimal HTML + JS loader bundle (with optional fir_frame rAF loop)
  */
 
 #ifndef JUDECCA_FIR_WASM_EMIT_C
@@ -450,18 +451,27 @@ static int wlex_expect(WLexer *lx, WTokKind k, const char *what) {
  *   1: env.web_rect(i32, i32, i32, i32, i32)
  *   2: env.web_log(i64)
  *   3: env.web_domain_hash() -> i64
- *   4: internal $fir_get_domain_hash() -> i64
- *   5: export fir_forge_id() -> i64
- *   6 .. 6+n-1: user functions
- *   6+n: export fir_entry(i64) -> i64
+ *   4: env.web_text(i32, i32, i64, i32)
+ *   5: internal $fir_get_domain_hash() -> i64
+ *   6: export fir_forge_id() -> i64
+ *   7: internal $fir_mem_get(i64) -> i64
+ *   8: internal $fir_mem_set(i64, i64) -> i64
+ *   9: internal $fir_protect_mix(i64) -> i64
+ *   10 .. 10+n-1: user functions
+ *   10+n: export fir_entry(i64) -> i64
  */
 #define WASM_FN_WEB_CLEAR       0u
 #define WASM_FN_WEB_RECT        1u
 #define WASM_FN_WEB_LOG         2u
 #define WASM_FN_ENV_DOMAIN_HASH 3u
-#define WASM_FN_GET_DOMAIN_HASH 4u
-#define WASM_FN_FORGE_ID        5u
-#define WASM_FN_USER_BASE       6u
+#define WASM_FN_WEB_TEXT        4u
+#define WASM_FN_GET_DOMAIN_HASH 5u
+#define WASM_FN_FORGE_ID        6u
+#define WASM_FN_MEM_GET         7u
+#define WASM_FN_MEM_SET         8u
+#define WASM_FN_PROTECT_MIX     9u
+#define WASM_FN_USER_BASE       10u
+#define WASM_TYPE_I64_BASE      4u
 
 typedef struct {
     char name[128];
@@ -506,17 +516,42 @@ typedef struct {
 
     uint64_t forge_key;
     uint64_t forge_id;
+    uint64_t cur_func_salt;
+    uint32_t const_seq;
 } WCompiler;
 
 static void wcomp_emit_i64_const(WCompiler *c, WasmBuf *code, uint64_t val, int force_obfuscate) {
-    /* Obfuscate sensitive/large constants or forced constants using Personal Forge key */
+    /* 2-step Forge-keyed ARX/XOR constant decode with per-function salt:
+     *   mode 0: c_enc = (val + k2) ^ k1  =>  ((c_enc ^ k1) - k2)
+     *   mode 1: c_enc = (val ^ k2) + k1  =>  ((c_enc - k1) ^ k2)
+     * Different Forge keys produce structurally distinct instruction streams.
+     */
     if (force_obfuscate || val >= 0x10000ULL) {
-        uint64_t enc = val ^ c->forge_key;
-        wasm_buf_push(code, 0x42); /* i64.const */
-        wasm_buf_sleb64(code, (int64_t)enc);
-        wasm_buf_push(code, 0x42); /* i64.const */
-        wasm_buf_sleb64(code, (int64_t)c->forge_key);
-        wasm_buf_push(code, 0x85); /* i64.xor */
+        uint64_t seq = (uint64_t)(++c->const_seq);
+        uint64_t salt = c->cur_func_salt ? c->cur_func_salt : c->forge_key;
+        uint64_t k1 = wasm_splitmix64(salt ^ (seq * 0xbf58476d1ce4e5b9ULL));
+        uint64_t k2 = wasm_splitmix64(c->forge_key ^ k1 ^ (seq * 0x94d049bb133111ebULL));
+        if ((k1 & 1ULL) == 0ULL) {
+            uint64_t enc = (val + k2) ^ k1;
+            wasm_buf_push(code, 0x42); /* i64.const enc */
+            wasm_buf_sleb64(code, (int64_t)enc);
+            wasm_buf_push(code, 0x42); /* i64.const k1 */
+            wasm_buf_sleb64(code, (int64_t)k1);
+            wasm_buf_push(code, 0x85); /* i64.xor */
+            wasm_buf_push(code, 0x42); /* i64.const k2 */
+            wasm_buf_sleb64(code, (int64_t)k2);
+            wasm_buf_push(code, 0x7d); /* i64.sub */
+        } else {
+            uint64_t enc = (val ^ k2) + k1;
+            wasm_buf_push(code, 0x42); /* i64.const enc */
+            wasm_buf_sleb64(code, (int64_t)enc);
+            wasm_buf_push(code, 0x42); /* i64.const k1 */
+            wasm_buf_sleb64(code, (int64_t)k1);
+            wasm_buf_push(code, 0x7d); /* i64.sub */
+            wasm_buf_push(code, 0x42); /* i64.const k2 */
+            wasm_buf_sleb64(code, (int64_t)k2);
+            wasm_buf_push(code, 0x85); /* i64.xor */
+        }
     } else {
         wasm_buf_push(code, 0x42); /* i64.const */
         wasm_buf_sleb64(code, (int64_t)val);
@@ -550,7 +585,10 @@ static uint32_t wcomp_add_local(WCompiler *c, WLexer *lx, const char *name, int 
         return 0;
     }
     uint32_t idx = c->num_locals++;
-    snprintf(c->locals[idx].name, sizeof(c->locals[idx].name), "%s", name);
+    size_t nlen = strlen(name);
+    if (nlen >= sizeof(c->locals[idx].name)) nlen = sizeof(c->locals[idx].name) - 1;
+    memmove(c->locals[idx].name, name, nlen);
+    c->locals[idx].name[nlen] = '\0';
     c->locals[idx].local_idx = idx;
     c->locals[idx].is_const = is_const;
     c->locals[idx].const_val = cval;
@@ -652,6 +690,46 @@ static void wparse_primary(WCompiler *c, WLexer *lx, WasmBuf *code) {
                 return;
             }
 
+            /* Built-in: web_text(x, y, val, rgb) */
+            if (strcmp(name, "web_text") == 0) {
+                wparse_expr(c, lx, code);
+                wasm_buf_push(code, 0xa7); /* x: i32.wrap_i64 */
+                wlex_expect(lx, WTOK_COMMA, "','");
+                wparse_expr(c, lx, code);
+                wasm_buf_push(code, 0xa7); /* y: i32.wrap_i64 */
+                wlex_expect(lx, WTOK_COMMA, "','");
+                wparse_expr(c, lx, code);  /* val: i64 */
+                wlex_expect(lx, WTOK_COMMA, "','");
+                wparse_expr(c, lx, code);
+                wasm_buf_push(code, 0xa7); /* rgb: i32.wrap_i64 */
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_WEB_TEXT);
+                wasm_buf_push(code, 0x42); /* i64.const 0 */
+                wasm_buf_sleb64(code, 0);
+                return;
+            }
+
+            /* Built-in: web_mem_set(idx, val) -> i64 (clamped safely to >= 256 within 64 KiB page) */
+            if (strcmp(name, "web_mem_set") == 0) {
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_COMMA, "','");
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_MEM_SET);
+                return;
+            }
+
+            /* Built-in: web_mem_get(idx) -> i64 (clamped safely to >= 256 within 64 KiB page) */
+            if (strcmp(name, "web_mem_get") == 0) {
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_MEM_GET);
+                return;
+            }
+
             /* Built-in: web_domain_hash() -> i64 */
             if (strcmp(name, "web_domain_hash") == 0) {
                 wlex_expect(lx, WTOK_RPAREN, "')'");
@@ -665,6 +743,15 @@ static void wparse_primary(WCompiler *c, WLexer *lx, WasmBuf *code) {
                 wlex_expect(lx, WTOK_RPAREN, "')'");
                 wasm_buf_push(code, 0x10); /* call */
                 wasm_buf_uleb32(code, WASM_FN_FORGE_ID);
+                return;
+            }
+
+            /* Built-in: fir_protect_mix(x) -> i64 (mixes x with runtime domain hash & Forge key) */
+            if (strcmp(name, "fir_protect_mix") == 0) {
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_PROTECT_MIX);
                 return;
             }
 
@@ -1128,7 +1215,7 @@ static void wparse_stmt(WCompiler *c, WLexer *lx, WasmBuf *code) {
         }
         wlex_expect(lx, WTOK_SEMI, "';'");
 
-        wasm_buf_push(code, 0x02); /* block (void) */
+        wasm_buf_push(code, 0x02); /* block (void) - break target */
         wasm_buf_push(code, 0x40);
         c->ctrl_depth++;
         int blk_d = c->ctrl_depth;
@@ -1136,13 +1223,6 @@ static void wparse_stmt(WCompiler *c, WLexer *lx, WasmBuf *code) {
         wasm_buf_push(code, 0x03); /* loop (void) */
         wasm_buf_push(code, 0x40);
         c->ctrl_depth++;
-        int lp_d = c->ctrl_depth;
-
-        if (c->loop_sp < WASM_MAX_LOOPS) {
-            c->loop_block_depth[c->loop_sp] = blk_d;
-            c->loop_header_depth[c->loop_sp] = lp_d;
-            c->loop_sp++;
-        }
 
         /* Condition */
         if (lx->cur.kind != WTOK_SEMI) {
@@ -1161,8 +1241,23 @@ static void wparse_stmt(WCompiler *c, WLexer *lx, WasmBuf *code) {
         }
         wlex_expect(lx, WTOK_RPAREN, "')'");
 
+        /* Inner block around body so `continue;` exits body and runs step before `br 0` */
+        wasm_buf_push(code, 0x02); /* block (void) - continue target */
+        wasm_buf_push(code, 0x40);
+        c->ctrl_depth++;
+        int cont_d = c->ctrl_depth;
+
+        if (c->loop_sp < WASM_MAX_LOOPS) {
+            c->loop_block_depth[c->loop_sp] = blk_d;
+            c->loop_header_depth[c->loop_sp] = cont_d;
+            c->loop_sp++;
+        }
+
         /* Body */
         wparse_block(c, lx, code);
+
+        wasm_buf_push(code, 0x0b); /* end continue block */
+        c->ctrl_depth--;
 
         /* Append step */
         wasm_buf_append(code, step_buf.data, step_buf.len);
@@ -1324,6 +1419,9 @@ static int wpass2_compile(WCompiler *c, const char *src, size_t len, char *err_o
         c->cur_num_params = fn->arity;
         c->ctrl_depth = 0;
         c->loop_sp = 0;
+        uint64_t name_h = wasm_fnv1a64((const uint8_t *)fn->name, strlen(fn->name));
+        c->cur_func_salt = wasm_splitmix64(c->forge_key ^ name_h ^ ((uint64_t)(i + 1) * 0x9e3779b97f4a7c15ULL));
+        c->const_seq = 0;
 
         WLexer lx;
         memset(&lx, 0, sizeof(lx));
@@ -1392,7 +1490,7 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
         return -1;
     }
 
-    uint32_t max_arity = 1; /* at least 1 for fir_entry(i64) -> i64 */
+    uint32_t max_arity = 2; /* at least 2 for fir_entry(i64), $fir_mem_set(i64, i64), fir_frame(i64, i64) */
     for (uint32_t i = 0; i < c->num_funcs; i++) {
         if (c->funcs[i].arity > max_arity) max_arity = c->funcs[i].arity;
     }
@@ -1405,7 +1503,7 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        uint32_t num_types = 3 + (max_arity + 1);
+        uint32_t num_types = WASM_TYPE_I64_BASE + (max_arity + 1);
         wasm_buf_uleb32(&sec, num_types);
 
         /* Type 0: (i32) -> () */
@@ -1424,7 +1522,16 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
         wasm_buf_uleb32(&sec, 1); wasm_buf_push(&sec, 0x7e);
         wasm_buf_uleb32(&sec, 0);
 
-        /* Types 3..3+max_arity: (i64 x arity) -> (i64) */
+        /* Type 3: (i32, i32, i64, i32) -> ()  [env.web_text] */
+        wasm_buf_push(&sec, 0x60);
+        wasm_buf_uleb32(&sec, 4);
+        wasm_buf_push(&sec, 0x7f);
+        wasm_buf_push(&sec, 0x7f);
+        wasm_buf_push(&sec, 0x7e);
+        wasm_buf_push(&sec, 0x7f);
+        wasm_buf_uleb32(&sec, 0);
+
+        /* Types 4..4+max_arity: (i64 x arity) -> (i64) */
         for (uint32_t ar = 0; ar <= max_arity; ar++) {
             wasm_buf_push(&sec, 0x60);
             wasm_buf_uleb32(&sec, ar);
@@ -1436,11 +1543,11 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
         wasm_buf_free(&sec);
     }
 
-    /* Section 2: Import (4 functions from "env") */
+    /* Section 2: Import (5 functions from "env") */
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        wasm_buf_uleb32(&sec, 4);
+        wasm_buf_uleb32(&sec, 5);
 
         wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_clear");
         wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 0);
@@ -1452,6 +1559,9 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
         wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 2);
 
         wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_domain_hash");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 0);
+
+        wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_text");
         wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 3);
 
         wasm_emit_section(out_wasm, 2, &sec);
@@ -1460,20 +1570,25 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
 
     uint32_t fir_entry_idx = WASM_FN_USER_BASE + c->num_funcs;
     uint32_t main_func_idx = c->funcs[c->main_idx].func_idx;
+    int fir_frame_user_idx = wcomp_find_func(c, "fir_frame");
 
     /* Section 3: Function */
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        uint32_t num_defined = 2 + c->num_funcs + 1; /* get_domain_hash, forge_id, users..., fir_entry */
+        /* get_domain_hash, forge_id, mem_get, mem_set, protect_mix, users..., fir_entry */
+        uint32_t num_defined = 5 + c->num_funcs + 1;
         wasm_buf_uleb32(&sec, num_defined);
 
-        wasm_buf_uleb32(&sec, 3); /* $fir_get_domain_hash: () -> i64 */
-        wasm_buf_uleb32(&sec, 3); /* fir_forge_id: () -> i64 */
+        wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 0); /* $fir_get_domain_hash: () -> i64 */
+        wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 0); /* fir_forge_id: () -> i64 */
+        wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 1); /* $fir_mem_get: (i64) -> i64 */
+        wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 2); /* $fir_mem_set: (i64, i64) -> i64 */
+        wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 1); /* $fir_protect_mix: (i64) -> i64 */
         for (uint32_t i = 0; i < c->num_funcs; i++) {
-            wasm_buf_uleb32(&sec, 3 + c->funcs[i].arity);
+            wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + c->funcs[i].arity);
         }
-        wasm_buf_uleb32(&sec, 4); /* fir_entry: (i64) -> i64 */
+        wasm_buf_uleb32(&sec, WASM_TYPE_I64_BASE + 1); /* fir_entry: (i64) -> i64 */
 
         wasm_emit_section(out_wasm, 3, &sec);
         wasm_buf_free(&sec);
@@ -1494,7 +1609,8 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        wasm_buf_uleb32(&sec, 4);
+        uint32_t num_exports = 4u + (fir_frame_user_idx >= 0 ? 1u : 0u);
+        wasm_buf_uleb32(&sec, num_exports);
 
         wasm_buf_str(&sec, "memory");
         wasm_buf_push(&sec, 0x02); wasm_buf_uleb32(&sec, 0);
@@ -1508,6 +1624,12 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
         wasm_buf_str(&sec, "fir_forge_id");
         wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, WASM_FN_FORGE_ID);
 
+        if (fir_frame_user_idx >= 0) {
+            wasm_buf_str(&sec, "fir_frame");
+            wasm_buf_push(&sec, 0x00);
+            wasm_buf_uleb32(&sec, c->funcs[fir_frame_user_idx].func_idx);
+        }
+
         wasm_emit_section(out_wasm, 7, &sec);
         wasm_buf_free(&sec);
     }
@@ -1516,7 +1638,7 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        uint32_t num_defined = 2 + c->num_funcs + 1;
+        uint32_t num_defined = 5 + c->num_funcs + 1;
         wasm_buf_uleb32(&sec, num_defined);
 
         /* Body 0: $fir_get_domain_hash() -> i64
@@ -1538,17 +1660,118 @@ static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_was
             wasm_buf_free(&b);
         }
 
-        /* Body 1: fir_forge_id() -> i64 (obfuscated with Personal Forge key) */
+        /* Body 1: fir_forge_id() -> i64 (2-step ARX/XOR obfuscated with Personal Forge key) */
         {
             WasmBuf b;
             wasm_buf_init(&b);
+            c->cur_func_salt = wasm_splitmix64(c->forge_key ^ 0x464f524745494431ULL);
+            c->const_seq = 0;
             wcomp_emit_i64_const(c, &b, c->forge_id, 1);
             wasm_buf_push(&b, 0x0b); /* end */
             wasm_emit_func_body(&sec, 0, &b);
             wasm_buf_free(&b);
         }
 
-        /* Bodies 2..: User functions */
+        /* Body 2: $fir_mem_get(idx: i64) -> i64
+         * Clamps idx to [0, 8159], maps to linear memory byte offset 256 + idx * 8
+         * (range [256 .. 65528], never touches 0..255 Forge/domain header or overflows 64 KiB).
+         */
+        {
+            WasmBuf b;
+            wasm_buf_init(&b);
+            /* if (idx < 0) idx = 0 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 */
+            wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);          /* i64.const 0 */
+            wasm_buf_push(&b, 0x53);                                  /* i64.lt_s */
+            wasm_buf_push(&b, 0x04); wasm_buf_push(&b, 0x40);         /* if (void) */
+            wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);          /*   i64.const 0 */
+            wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 0);          /*   local.set 0 */
+            wasm_buf_push(&b, 0x0b);                                  /* end */
+            /* if (idx > 8159) idx = 8159 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 */
+            wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 8159);       /* i64.const 8159 */
+            wasm_buf_push(&b, 0x55);                                  /* i64.gt_s */
+            wasm_buf_push(&b, 0x04); wasm_buf_push(&b, 0x40);         /* if (void) */
+            wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 8159);       /*   i64.const 8159 */
+            wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 0);          /*   local.set 0 */
+            wasm_buf_push(&b, 0x0b);                                  /* end */
+            /* i64.load(256 + (i32.wrap_i64(idx) << 3)) */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 256);        /* i32.const 256 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 */
+            wasm_buf_push(&b, 0xa7);                                  /* i32.wrap_i64 */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 3);          /* i32.const 3 */
+            wasm_buf_push(&b, 0x74);                                  /* i32.shl */
+            wasm_buf_push(&b, 0x6a);                                  /* i32.add */
+            wasm_buf_push(&b, 0x29); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.load */
+            wasm_buf_push(&b, 0x0b);                                  /* end func */
+            wasm_emit_func_body(&sec, 0, &b);
+            wasm_buf_free(&b);
+        }
+
+        /* Body 3: $fir_mem_set(idx: i64, val: i64) -> i64
+         * Clamps idx to [0, 8159], stores val at byte offset 256 + idx * 8, returns val.
+         */
+        {
+            WasmBuf b;
+            wasm_buf_init(&b);
+            /* if (idx < 0) idx = 0 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 */
+            wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);          /* i64.const 0 */
+            wasm_buf_push(&b, 0x53);                                  /* i64.lt_s */
+            wasm_buf_push(&b, 0x04); wasm_buf_push(&b, 0x40);         /* if (void) */
+            wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0);          /*   i64.const 0 */
+            wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 0);          /*   local.set 0 */
+            wasm_buf_push(&b, 0x0b);                                  /* end */
+            /* if (idx > 8159) idx = 8159 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 */
+            wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 8159);       /* i64.const 8159 */
+            wasm_buf_push(&b, 0x55);                                  /* i64.gt_s */
+            wasm_buf_push(&b, 0x04); wasm_buf_push(&b, 0x40);         /* if (void) */
+            wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 8159);       /*   i64.const 8159 */
+            wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 0);          /*   local.set 0 */
+            wasm_buf_push(&b, 0x0b);                                  /* end */
+            /* i64.store(256 + (i32.wrap_i64(idx) << 3), val) */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 256);        /* i32.const 256 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 */
+            wasm_buf_push(&b, 0xa7);                                  /* i32.wrap_i64 */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 3);          /* i32.const 3 */
+            wasm_buf_push(&b, 0x74);                                  /* i32.shl */
+            wasm_buf_push(&b, 0x6a);                                  /* i32.add */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 1);          /* local.get 1 (val) */
+            wasm_buf_push(&b, 0x37); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.store */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 1);          /* return val */
+            wasm_buf_push(&b, 0x0b);                                  /* end func */
+            wasm_emit_func_body(&sec, 0, &b);
+            wasm_buf_free(&b);
+        }
+
+        /* Body 4: $fir_protect_mix(x: i64) -> i64
+         * Mixes x with runtime domain hash and Personal Forge key using SplitMix64 avalanche.
+         * Silently diverges if domain hash is spoofed or stripped, with zero exceptions.
+         */
+        {
+            WasmBuf b;
+            wasm_buf_init(&b);
+            c->cur_func_salt = wasm_splitmix64(c->forge_key ^ 0x50524f544d495831ULL);
+            c->const_seq = 0;
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 (x) */
+            wasm_buf_push(&b, 0x10); wasm_buf_uleb32(&b, WASM_FN_GET_DOMAIN_HASH); /* domain_hash */
+            wasm_buf_push(&b, 0x85);                                  /* i64.xor */
+            wcomp_emit_i64_const(c, &b, c->forge_key, 1);             /* obfuscated forge_key */
+            wasm_buf_push(&b, 0x85);                                  /* i64.xor */
+            wcomp_emit_i64_const(c, &b, 0x9e3779b97f4a7c15ULL, 1);    /* golden ratio mult */
+            wasm_buf_push(&b, 0x7e);                                  /* i64.mul */
+            wasm_buf_push(&b, 0x22); wasm_buf_uleb32(&b, 0);          /* local.tee 0 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 */
+            wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 30);         /* i64.const 30 */
+            wasm_buf_push(&b, 0x88);                                  /* i64.shr_u */
+            wasm_buf_push(&b, 0x85);                                  /* i64.xor */
+            wasm_buf_push(&b, 0x0b);                                  /* end func */
+            wasm_emit_func_body(&sec, 0, &b);
+            wasm_buf_free(&b);
+        }
+
+        /* Bodies 5..: User functions */
         for (uint32_t i = 0; i < c->num_funcs; i++) {
             wasm_emit_func_body(&sec, c->funcs[i].extra_locals, &c->funcs[i].code);
         }
@@ -1694,6 +1917,13 @@ static int wasm_emit_web_bundle(const char *dir, const WasmBuf *wasm) {
         "      web_log(val) {\n"
         "        console.log('[JUDECCA FIR]', val.toString());\n"
         "      },\n"
+        "      web_text(x, y, val, rgb) {\n"
+        "        if (!ctx) return;\n"
+        "        ctx.fillStyle = rgbHex(rgb);\n"
+        "        ctx.font = 'bold 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';\n"
+        "        ctx.textBaseline = 'top';\n"
+        "        ctx.fillText(val.toString(), x, y);\n"
+        "      },\n"
         "      web_domain_hash() {\n"
         "        return domainHash;\n"
         "      }\n"
@@ -1702,8 +1932,18 @@ static int wasm_emit_web_bundle(const char *dir, const WasmBuf *wasm) {
         "  const resp = await fetch('app.wasm');\n"
         "  const bytes = await resp.arrayBuffer();\n"
         "  const { instance } = await WebAssembly.instantiate(bytes, imports);\n"
-        "  const rc = instance.exports.fir_entry(domainHash);\n"
-        "  console.log('[JUDECCA FIR] exit=' + rc.toString() + ' forge=' + instance.exports.fir_forge_id().toString(16));\n"
+        "  if (typeof instance.exports.fir_frame === 'function') {\n"
+        "    let tick = 0n;\n"
+        "    function step() {\n"
+        "      instance.exports.fir_frame(tick++, domainHash);\n"
+        "      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);\n"
+        "    }\n"
+        "    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);\n"
+        "    else instance.exports.fir_frame(0n, domainHash);\n"
+        "  } else {\n"
+        "    const rc = instance.exports.fir_entry(domainHash);\n"
+        "    console.log('[JUDECCA FIR] exit=' + rc.toString() + ' forge=' + instance.exports.fir_forge_id().toString(16));\n"
+        "  }\n"
         "})();\n";
 
     snprintf(path, sizeof(path), "%s/loader.js", dir);
