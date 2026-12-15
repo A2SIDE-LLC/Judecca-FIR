@@ -14,6 +14,10 @@
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1E2430?style=flat-square" /></a>
 </p>
 
+<p align="center">
+  <img src="https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto" alt="Visitors" />
+</p>
+
 <p align="center"><a href="README.md">日本語</a> · <a href="README.en.md">English</a> · <strong>한국어</strong></p>
 
 <p align="center">
@@ -267,10 +271,6 @@ GitHub Linguist는 공식 사전에 등록된 확장자만 집계합니다(`.jud
 [MIT License](LICENSE) 하에 배포됩니다.
 
 ---
-
-<p align="center">
-  <img src="https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto" alt="Visitors" />
-</p>
 
 <p align="center">
   <sub>Developed by</sub><br />

@@ -14,6 +14,10 @@
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1E2430?style=flat-square" /></a>
 </p>
 
+<p align="center">
+  <img src="https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto" alt="Visitors" />
+</p>
+
 <p align="center"><a href="README.md">日本語</a> · <strong>English</strong> · <a href="README.ko.md">한국어</a></p>
 
 <p align="center">
@@ -267,10 +271,6 @@ GitHub Linguist only counts extensions registered in its official dictionary (wh
 Released under the [MIT License](LICENSE).
 
 ---
-
-<p align="center">
-  <img src="https://count.getloli.com/@judecca%20FIR?theme=original-new&padding=13&offset=0&align=top&scale=1.5&pixelated=1&darkmode=auto" alt="Visitors" />
-</p>
 
 <p align="center">
   <sub>Developed by</sub><br />
