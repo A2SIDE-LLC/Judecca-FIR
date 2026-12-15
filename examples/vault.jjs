@@ -1,0 +1,123 @@
+// JUDECCA IX — Maximum-Security WebAssembly Vault (Pure .jjs)
+// Compiled with: judeccaFIR build vault.jjs --target wasm32 --fir-shield --fir-lease ... --web-out dist/
+// Zero app logic in HTML/JS: all UI, animation, Personal Forge seal, and silent decoy run inside .wasm!
+
+function draw_bar(x, y, w, h, rgb) {
+    web_rect(x, y, w, h, rgb);
+    return 0;
+}
+
+function draw_real_vault(tick, seal) {
+    // Deep obsidian background
+    web_clear(0x090b12);
+
+    // Top crimson accent strip & header panel
+    web_rect(0, 0, 800, 4, 0xdc2626);
+    web_rect(24, 24, 752, 68, 0x111624);
+    web_rect(24, 24, 6, 68, 0xdc2626);
+    web_text(46, 52, 900126, 0xf8fafc); // JUDECCA IX v1.2.6 code
+    web_text(46, 76, seal, 0x38bdf8);   // Live Personal Forge + ProtectMix Seal
+
+    // Status pill (AUTHORIZED / 2-OF-2 SPECK128 VERIFIED)
+    web_rect(570, 38, 186, 38, 0x064e3b);
+    web_rect(570, 38, 4, 38, 0x10b981);
+    web_text(590, 62, 200202, 0x6ee7b7);
+
+    // Left panel: Animated JUDECCA IX Hexagon Emblem (pure WASM geometry)
+    web_rect(24, 112, 360, 260, 0x111624);
+    web_rect(24, 112, 360, 2, 0x1e293b);
+
+    let pulse = (tick % 60);
+    if (pulse > 30) {
+        pulse = 60 - pulse;
+    }
+    let cx = 204;
+    let cy = 242;
+
+    // Outer pulsing crimson frame
+    let r1 = 84 + (pulse / 3);
+    web_rect(cx - r1, cy - r1, r1 * 2, 4, 0x991b1b);
+    web_rect(cx - r1, cy + r1 - 4, r1 * 2, 4, 0x991b1b);
+    web_rect(cx - r1, cy - r1, 4, r1 * 2, 0x991b1b);
+    web_rect(cx + r1 - 4, cy - r1, 4, r1 * 2, 0x991b1b);
+
+    // Inner obsidian core + bright crimson IX monogram
+    web_rect(cx - 64, cy - 64, 128, 128, 0x0b0f19);
+    web_rect(cx - 46, cy - 36, 12, 72, 0xf8fafc);  // I
+    web_rect(cx - 18, cy - 36, 12, 18, 0xdc2626);  // X top-left
+    web_rect(cx + 34, cy - 36, 12, 18, 0xdc2626);  // X top-right
+    web_rect(cx - 4, cy - 18, 12, 36, 0xef4444);   // X mid-left
+    web_rect(cx + 20, cy - 18, 12, 36, 0xef4444);  // X mid-right
+    web_rect(cx + 8, cy - 8, 12, 16, 0xfca5a5);    // X center core
+    web_rect(cx - 18, cy + 18, 12, 18, 0xdc2626);  // X bot-left
+    web_rect(cx + 34, cy + 18, 12, 18, 0xdc2626);  // X bot-right
+
+    // Right panel: Live Telemetry Bars (computed inside WASM linear memory)
+    web_rect(404, 112, 372, 260, 0x111624);
+    web_rect(404, 112, 372, 2, 0x1e293b);
+
+    let i = 0;
+    while (i < 12) {
+        let wave = ((tick * 3 + i * 19) % 140);
+        if (wave > 70) {
+            wave = 140 - wave;
+        }
+        let bh = 32 + wave * 2;
+        web_mem_set(i, bh);
+        let col = 0x38bdf8;
+        if (i == 5 || i == 6) {
+            col = 0xdc2626;
+        } else if (i % 2 == 0) {
+            col = 0x0ea5e9;
+        }
+        draw_bar(426 + i * 28, 344 - bh, 18, bh, col);
+        i += 1;
+    }
+
+    // Bottom security telemetry footer
+    web_rect(24, 392, 752, 84, 0x111624);
+    web_rect(24, 392, 752, 2, 0x334155);
+    web_text(44, 424, tick, 0x94a3b8);
+    web_text(220, 424, web_mem_get(5), 0xf87171);
+    web_text(420, 424, fir_forge_id() & 0xfffffff, 0x38bdf8);
+    web_text(640, 424, 128128, 0x10b981); // Speck128/128 wipe active
+
+    return 1001;
+}
+
+function draw_silent_decoy(tick) {
+    // Silent decoy rendered when scraped/cloned/wrong-origin/missing-lease (ZERO errors!)
+    web_clear(0x161618);
+    web_rect(0, 0, 800, 4, 0x52525b);
+    web_rect(24, 24, 752, 68, 0x222226);
+    web_text(46, 60, 404000, 0x71717a);
+
+    // Subtly broken/static gray placeholder blocks
+    let k = 0;
+    while (k < 6) {
+        web_rect(48 + k * 116, 160 + (k % 2) * 24, 92, 120, 0x27272a);
+        k += 1;
+    }
+    web_rect(24, 392, 752, 84, 0x222226);
+    web_text(44, 434, 999999, 0x52525b);
+    return 4040;
+}
+
+function fir_frame(tick, dom) {
+    // FNV-1a 64-bit hash of "127.0.0.1" = 0xaabafe7104d914be (verified by fir_shield_exec 2-of-2 Speck128!)
+    let auth = fir_decoy_guard(0xaabafe7104d914be);
+    if (auth == 1) {
+        let seal = fir_protect_mix(tick + 126) & 0xffffff;
+        return draw_real_vault(tick, seal);
+    }
+    return draw_silent_decoy(tick);
+}
+
+function main() {
+    let auth = fir_decoy_guard(0xaabafe7104d914be);
+    if (auth == 1) {
+        let seal = fir_protect_mix(126) & 0xffffff;
+        return draw_real_vault(12, seal);
+    }
+    return draw_silent_decoy(12);
+}

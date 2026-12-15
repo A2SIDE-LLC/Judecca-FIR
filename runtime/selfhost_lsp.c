@@ -25,7 +25,7 @@
 #endif
 
 #ifndef JLSP_SERVER_VERSION
-#define JLSP_SERVER_VERSION "1.2.6"
+#define JLSP_SERVER_VERSION "1.2.7"
 #endif
 
 #ifndef JLSP_DIAG_SOURCE
@@ -54,10 +54,17 @@ static void jlsp_buf_free(jlsp_buf_t *b) {
 }
 
 static int jlsp_buf_reserve(jlsp_buf_t *b, size_t extra) {
+    if (extra >= SIZE_MAX - b->len) return 0;
     size_t need = b->len + extra + 1;
     if (need <= b->cap) return 1;
-    size_t ncap = b->cap ? b->cap * 2 : 256;
-    while (ncap < need) ncap *= 2;
+    size_t ncap = b->cap ? b->cap : 256;
+    while (ncap < need) {
+        if (ncap > SIZE_MAX / 2) {
+            ncap = need;
+            break;
+        }
+        ncap *= 2;
+    }
     char *nd = (char *)realloc(b->data, ncap);
     if (!nd) return 0;
     b->data = nd;
@@ -154,9 +161,10 @@ static const char *jlsp_skip_string(const char *p, const char *end) {
     return NULL;
 }
 
-static const char *jlsp_skip_value(const char *p, const char *end);
+static const char *jlsp_skip_value(const char *p, const char *end, int depth);
 
-static const char *jlsp_skip_object(const char *p, const char *end) {
+static const char *jlsp_skip_object(const char *p, const char *end, int depth) {
+    if (depth > 64) return NULL;
     if (p >= end || *p != '{') return NULL;
     p = jlsp_skip_ws(p + 1, end);
     if (p < end && *p == '}') return p + 1;
@@ -167,7 +175,7 @@ static const char *jlsp_skip_object(const char *p, const char *end) {
         p = jlsp_skip_ws(p, end);
         if (p >= end || *p != ':') return NULL;
         p = jlsp_skip_ws(p + 1, end);
-        p = jlsp_skip_value(p, end);
+        p = jlsp_skip_value(p, end, depth);
         if (!p) return NULL;
         p = jlsp_skip_ws(p, end);
         if (p < end && *p == ',') {
@@ -180,13 +188,14 @@ static const char *jlsp_skip_object(const char *p, const char *end) {
     return NULL;
 }
 
-static const char *jlsp_skip_array(const char *p, const char *end) {
+static const char *jlsp_skip_array(const char *p, const char *end, int depth) {
+    if (depth > 64) return NULL;
     if (p >= end || *p != '[') return NULL;
     p = jlsp_skip_ws(p + 1, end);
     if (p < end && *p == ']') return p + 1;
     while (p < end) {
         p = jlsp_skip_ws(p, end);
-        p = jlsp_skip_value(p, end);
+        p = jlsp_skip_value(p, end, depth);
         if (!p) return NULL;
         p = jlsp_skip_ws(p, end);
         if (p < end && *p == ',') {
@@ -199,12 +208,13 @@ static const char *jlsp_skip_array(const char *p, const char *end) {
     return NULL;
 }
 
-static const char *jlsp_skip_value(const char *p, const char *end) {
+static const char *jlsp_skip_value(const char *p, const char *end, int depth) {
+    if (depth > 64) return NULL;
     p = jlsp_skip_ws(p, end);
     if (p >= end) return NULL;
     if (*p == '"') return jlsp_skip_string(p, end);
-    if (*p == '{') return jlsp_skip_object(p, end);
-    if (*p == '[') return jlsp_skip_array(p, end);
+    if (*p == '{') return jlsp_skip_object(p, end, depth + 1);
+    if (*p == '[') return jlsp_skip_array(p, end, depth + 1);
     if (*p == '-' || isdigit((unsigned char)*p)) {
         if (*p == '-') p++;
         while (p < end && isdigit((unsigned char)*p)) p++;
@@ -308,7 +318,7 @@ static int jlsp_obj_get(const char *obj, const char *end, const char *key,
         if (p >= end || *p != ':') return 0;
         p = jlsp_skip_ws(p + 1, end);
         const char *vs = p;
-        const char *ve = jlsp_skip_value(p, end);
+        const char *ve = jlsp_skip_value(p, end, 0);
         if (!ve) return 0;
         if ((size_t)(ke - ks) == klen + 2 && memcmp(ks + 1, key, klen) == 0) {
             *val_s = vs;
@@ -335,7 +345,7 @@ static int jlsp_arr_last(const char *arr, const char *end,
     while (p < end) {
         p = jlsp_skip_ws(p, end);
         const char *vs = p;
-        const char *ve = jlsp_skip_value(p, end);
+        const char *ve = jlsp_skip_value(p, end, 0);
         if (!ve) return found;
         *val_s = vs;
         *val_e = ve;

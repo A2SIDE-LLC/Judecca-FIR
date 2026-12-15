@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.6"><img alt="Release v1.2.6" src="https://img.shields.io/badge/release-v1.2.6-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.7"><img alt="Release v1.2.7" src="https://img.shields.io/badge/release-v1.2.7-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 860 fn" src="https://img.shields.io/badge/self--host-860%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.6">v1.2.6 독립 바이너리</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.7">v1.2.7 독립 바이너리</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -73,7 +73,7 @@
 
 ## Judecca FIR란 무엇인가
 
-**Judecca FIR**는 기존 컴파일러의 동작 방식을 뒤집어 설계한 독립형 셀프 호스팅 시스템 프로그래밍 언어(`v1.2.6`, **`main` 브랜치 Rust 0%**, **LLVM 미사용**)입니다.
+**Judecca FIR**는 기존 컴파일러의 동작 방식을 뒤집어 설계한 독립형 셀프 호스팅 시스템 프로그래밍 언어(`v1.2.7`, **`main` 브랜치 Rust 0%**, **LLVM 미사용**)입니다.
 
 > **작성자에게는 쾌적하고 C 수준의 속도 — 무단 복사자에게는 조용히 디코이를 실행하며, 범용 리버스 엔지니어링 도구에는 구조적으로 저항합니다.**
 
@@ -83,7 +83,7 @@
 |---|---|---|---|---|
 | **일반 컴파일러** (C / Rust / Go) | 쾌적함 | 빠름 | 작음 | 누구나 소스를 복사하거나 직접 디스어셈블 가능 |
 | **외부 패커 / 난독화 도구** | 불편함 | 느림 | 비대함 | 범용 언패커 하나로 모든 사용자의 바이너리가 해제됨 |
-| **Judecca FIR (`v1.2.6`)** | **Rust풍 `.jds` 또는 AI용 `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **빌더별 256-bit Forge ISA + 사일런트 디코이 `.j9` + Speck128 `FIR2`** |
+| **Judecca FIR (`v1.2.7`)** | **Rust풍 `.jds` 또는 AI용 `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **빌더별 256-bit Forge ISA + 사일런트 디코이 `.j9` + Speck128 `FIR2`** |
 
 ---
 
@@ -142,7 +142,7 @@ Judecca FIR는 세 가지 집요한 엔지니어링 질문에서 출발했습니
 </p>
 
 ```bash
-make download-seed   # v1.2.6 judeccaFIR (2.0 MB, Rust 0%) 다운로드
+make download-seed   # v1.2.7 judeccaFIR (2.0 MB, Rust 0%) 다운로드
 make galaga
 ./galaga
 ```
@@ -180,12 +180,12 @@ flowchart LR
 
 ## 직접 검증해 보기 (Rust 불필요)
 
-### 1. `v1.2.6` 독립형 컴파일러 다운로드 (2.0 MB, `libc.so.6`만 의존)
+### 1. `v1.2.7` 독립형 컴파일러 다운로드 (2.0 MB, `libc.so.6`만 의존)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
 make download-seed
-./judeccaFIR --version   # -> judeccaFIR 1.2.6
+./judeccaFIR --version   # -> judeccaFIR 1.2.7
 ```
 
 ### 2. Personal Forge 격리 검증 (같은 파일, 다른 빌더)
@@ -236,7 +236,7 @@ make test       # rustc/cargo 호출 0회로 8개 E2E 테스트를 약 12초 만
 ## 자주 묻는 질문 (FAQ)
 
 ### Q. `judeccaFIR`는 정말로 Rust 0%인가요?
-**네.** `v1.2.6` `judeccaFIR` 바이너리(`2.0 MB`)에 대한 포렌식 검사 결과는 다음과 같습니다.
+**네.** `v1.2.7` `judeccaFIR` 바이너리(`2.0 MB`)에 대한 포렌식 검사 결과는 다음과 같습니다.
 
 | 검증 항목 | 결과 |
 |---|---|

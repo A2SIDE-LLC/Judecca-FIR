@@ -316,6 +316,12 @@ static int firl_parse_host_port(
         memcpy(host_out, spec, hlen);
         host_out[hlen] = '\0';
     }
+    if (strcmp(host_out, "localhost") != 0) {
+        struct in_addr ipv4_chk;
+        if (inet_pton(AF_INET, host_out, &ipv4_chk) != 1) {
+            return -1;
+        }
+    }
     char *endp = NULL;
     long p = strtol(colon + 1, &endp, 10);
     if (!endp || *endp != '\0' || p < 0 || p > 65535) return -1;
@@ -1307,9 +1313,14 @@ static int cmd_build_fir(int argc, char **argv) {
     }
 
     /* Linux ELF64 shielded executable */
-    char tmp_c[256];
-    snprintf(tmp_c, sizeof(tmp_c), "/tmp/judecca_fir_runner_%ld_%lu.c",
-             (long)getpid(), (unsigned long)(firl_rand_u64() & 0xffffffffULL));
+    char tmp_dir[] = "/tmp/judecca_fir_XXXXXX";
+    if (!mkdtemp(tmp_dir)) {
+        fprintf(stderr, "judecca-selfhost: mkdtemp failed\n");
+        free(fir2_blob);
+        return 1;
+    }
+    char tmp_c[512];
+    snprintf(tmp_c, sizeof(tmp_c), "%s/runner.c", tmp_dir);
     if (firl_write_linux_runner_c(
             tmp_c,
             fir2_blob,
@@ -1322,6 +1333,8 @@ static int cmd_build_fir(int argc, char **argv) {
             fir_on_the_fly
         ) != 0) {
         free(fir2_blob);
+        unlink(tmp_c);
+        rmdir(tmp_dir);
         return 1;
     }
     free(fir2_blob);
@@ -1339,5 +1352,6 @@ static int cmd_build_fir(int argc, char **argv) {
     cc_argv[9] = NULL;
     int rc = run_process(cc_argv);
     unlink(tmp_c);
+    rmdir(tmp_dir);
     return rc == 0 ? 0 : 1;
 }

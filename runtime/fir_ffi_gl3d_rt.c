@@ -14,31 +14,71 @@
  * Part A: Native Dynamic C-ABI FFI (ffi_open / ffi_sym / ffi_call0..4 / ffi_close)
  * ========================================================================= */
 
+#define FIR_FFI_MAX_LIBS 64U
+#define FIR_FFI_MAX_SYMS 256U
+
+typedef struct {
+    void *dl;
+    int used;
+} FirFfiLibEntry;
+
+typedef struct {
+    void *fn;
+    uint32_t lib_idx;
+    int used;
+} FirFfiSymEntry;
+
+static FirFfiLibEntry g_ffi_libs[FIR_FFI_MAX_LIBS];
+static FirFfiSymEntry g_ffi_syms[FIR_FFI_MAX_SYMS];
+
 uint64_t fir_ffi_open(uint64_t lib_name_ptr) {
     const char *name = (const char *)(uintptr_t)lib_name_ptr;
     if (!name || name[0] == '\0') return 0ULL;
+    uint32_t slot = FIR_FFI_MAX_LIBS;
+    for (uint32_t i = 0; i < FIR_FFI_MAX_LIBS; i++) {
+        if (!g_ffi_libs[i].used) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot >= FIR_FFI_MAX_LIBS) return 0ULL;
 #ifdef _WIN32
     HMODULE h = LoadLibraryA(name);
-    return (uint64_t)(uintptr_t)h;
+    if (!h) return 0ULL;
+    g_ffi_libs[slot].dl = (void *)h;
 #else
     void *h = dlopen(name, RTLD_LAZY);
-    return (uint64_t)(uintptr_t)h;
+    if (!h) return 0ULL;
+    g_ffi_libs[slot].dl = h;
 #endif
+    g_ffi_libs[slot].used = 1;
+    return (uint64_t)(slot + 1U);
 }
 
 uint64_t fir_ffi_sym(uint64_t lib_handle, uint64_t sym_name_ptr) {
     const char *sym = (const char *)(uintptr_t)sym_name_ptr;
     if (!sym || sym[0] == '\0') return 0ULL;
+    if (lib_handle < 1ULL || lib_handle > (uint64_t)FIR_FFI_MAX_LIBS) return 0ULL;
+    uint32_t lib_idx = (uint32_t)(lib_handle - 1ULL);
+    if (!g_ffi_libs[lib_idx].used || !g_ffi_libs[lib_idx].dl) return 0ULL;
+    uint32_t slot = FIR_FFI_MAX_SYMS;
+    for (uint32_t s = 0; s < FIR_FFI_MAX_SYMS; s++) {
+        if (!g_ffi_syms[s].used) {
+            slot = s;
+            break;
+        }
+    }
+    if (slot >= FIR_FFI_MAX_SYMS) return 0ULL;
 #ifdef _WIN32
-    HMODULE h = (HMODULE)(uintptr_t)lib_handle;
-    if (!h) return 0ULL;
-    void *p = (void *)GetProcAddress(h, sym);
-    return (uint64_t)(uintptr_t)p;
+    void *p = (void *)GetProcAddress((HMODULE)g_ffi_libs[lib_idx].dl, sym);
 #else
-    void *h = (void *)(uintptr_t)lib_handle;
-    void *p = dlsym(h ? h : RTLD_DEFAULT, sym);
-    return (uint64_t)(uintptr_t)p;
+    void *p = dlsym(g_ffi_libs[lib_idx].dl, sym);
 #endif
+    if (!p) return 0ULL;
+    g_ffi_syms[slot].fn = p;
+    g_ffi_syms[slot].lib_idx = lib_idx;
+    g_ffi_syms[slot].used = 1;
+    return (uint64_t)(slot + 1U);
 }
 
 typedef uint64_t (*fir_ffi_fn0_t)(void);
@@ -47,37 +87,74 @@ typedef uint64_t (*fir_ffi_fn2_t)(uint64_t, uint64_t);
 typedef uint64_t (*fir_ffi_fn3_t)(uint64_t, uint64_t, uint64_t);
 typedef uint64_t (*fir_ffi_fn4_t)(uint64_t, uint64_t, uint64_t, uint64_t);
 
-uint64_t fir_ffi_call0(uint64_t fn) {
-    if (!fn) return 0ULL;
-    return ((fir_ffi_fn0_t)(uintptr_t)fn)();
+static void *fir_ffi_resolve_sym(uint64_t sym_handle) {
+    if (sym_handle < 1ULL || sym_handle > (uint64_t)FIR_FFI_MAX_SYMS) return NULL;
+    uint32_t idx = (uint32_t)(sym_handle - 1ULL);
+    if (!g_ffi_syms[idx].used || !g_ffi_syms[idx].fn) return NULL;
+    uint32_t lib_idx = g_ffi_syms[idx].lib_idx;
+    if (lib_idx >= FIR_FFI_MAX_LIBS || !g_ffi_libs[lib_idx].used) return NULL;
+    return g_ffi_syms[idx].fn;
 }
 
-uint64_t fir_ffi_call1(uint64_t fn, uint64_t a0) {
-    if (!fn) return 0ULL;
-    return ((fir_ffi_fn1_t)(uintptr_t)fn)(a0);
+uint64_t fir_ffi_call0(uint64_t sym_handle) {
+    void *p = fir_ffi_resolve_sym(sym_handle);
+    if (!p) return 0ULL;
+    fir_ffi_fn0_t fn;
+    memcpy(&fn, &p, sizeof(fn));
+    return fn();
 }
 
-uint64_t fir_ffi_call2(uint64_t fn, uint64_t a0, uint64_t a1) {
-    if (!fn) return 0ULL;
-    return ((fir_ffi_fn2_t)(uintptr_t)fn)(a0, a1);
+uint64_t fir_ffi_call1(uint64_t sym_handle, uint64_t a0) {
+    void *p = fir_ffi_resolve_sym(sym_handle);
+    if (!p) return 0ULL;
+    fir_ffi_fn1_t fn;
+    memcpy(&fn, &p, sizeof(fn));
+    return fn(a0);
 }
 
-uint64_t fir_ffi_call3(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2) {
-    if (!fn) return 0ULL;
-    return ((fir_ffi_fn3_t)(uintptr_t)fn)(a0, a1, a2);
+uint64_t fir_ffi_call2(uint64_t sym_handle, uint64_t a0, uint64_t a1) {
+    void *p = fir_ffi_resolve_sym(sym_handle);
+    if (!p) return 0ULL;
+    fir_ffi_fn2_t fn;
+    memcpy(&fn, &p, sizeof(fn));
+    return fn(a0, a1);
 }
 
-uint64_t fir_ffi_call4(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
-    if (!fn) return 0ULL;
-    return ((fir_ffi_fn4_t)(uintptr_t)fn)(a0, a1, a2, a3);
+uint64_t fir_ffi_call3(uint64_t sym_handle, uint64_t a0, uint64_t a1, uint64_t a2) {
+    void *p = fir_ffi_resolve_sym(sym_handle);
+    if (!p) return 0ULL;
+    fir_ffi_fn3_t fn;
+    memcpy(&fn, &p, sizeof(fn));
+    return fn(a0, a1, a2);
+}
+
+uint64_t fir_ffi_call4(uint64_t sym_handle, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+    void *p = fir_ffi_resolve_sym(sym_handle);
+    if (!p) return 0ULL;
+    fir_ffi_fn4_t fn;
+    memcpy(&fn, &p, sizeof(fn));
+    return fn(a0, a1, a2, a3);
 }
 
 uint64_t fir_ffi_close(uint64_t lib_handle) {
-    if (!lib_handle) return 0ULL;
+    if (lib_handle < 1ULL || lib_handle > (uint64_t)FIR_FFI_MAX_LIBS) return 0ULL;
+    uint32_t lib_idx = (uint32_t)(lib_handle - 1ULL);
+    if (!g_ffi_libs[lib_idx].used) return 0ULL;
+    for (uint32_t s = 0; s < FIR_FFI_MAX_SYMS; s++) {
+        if (g_ffi_syms[s].used && g_ffi_syms[s].lib_idx == lib_idx) {
+            g_ffi_syms[s].fn = NULL;
+            g_ffi_syms[s].lib_idx = 0U;
+            g_ffi_syms[s].used = 0;
+        }
+    }
+    void *dl = g_ffi_libs[lib_idx].dl;
+    g_ffi_libs[lib_idx].dl = NULL;
+    g_ffi_libs[lib_idx].used = 0;
+    if (!dl) return 0ULL;
 #ifdef _WIN32
-    return FreeLibrary((HMODULE)(uintptr_t)lib_handle) ? 0ULL : (uint64_t)(int64_t)-1;
+    return FreeLibrary((HMODULE)dl) ? 0ULL : (uint64_t)(int64_t)-1;
 #else
-    return (uint64_t)(int64_t)dlclose((void *)(uintptr_t)lib_handle);
+    return (uint64_t)(int64_t)dlclose(dl);
 #endif
 }
 
@@ -501,8 +578,12 @@ uint64_t fir_gl3d_open(uint64_t w_arg, uint64_t h_arg) {
             fir_gl3d.gl_vertex2f = (void (*)(float, float))dlsym(glib, "glVertex2f");
 
             if (fir_gl3d.sdl_init && fir_gl3d.sdl_create_win && fir_gl3d.sdl_gl_create_ctx &&
-                fir_gl3d.sdl_gl_swap_win && fir_gl3d.gl_viewport && fir_gl3d.gl_clear &&
-                fir_gl3d.gl_frustum && fir_gl3d.gl_begin && fir_gl3d.gl_vertex3f &&
+                fir_gl3d.sdl_gl_swap_win && fir_gl3d.gl_viewport && fir_gl3d.gl_clear_color &&
+                fir_gl3d.gl_clear && fir_gl3d.gl_enable && fir_gl3d.gl_disable &&
+                fir_gl3d.gl_matrix_mode && fir_gl3d.gl_load_identity && fir_gl3d.gl_frustum &&
+                fir_gl3d.gl_ortho && fir_gl3d.gl_rotatef && fir_gl3d.gl_translatef &&
+                fir_gl3d.gl_begin && fir_gl3d.gl_end && fir_gl3d.gl_color3ub &&
+                fir_gl3d.gl_vertex3f && fir_gl3d.gl_vertex2f &&
                 fir_gl3d.sdl_init(FIR_SDL_INIT_VIDEO) == 0) {
                 fir_gl3d.sdl_win = fir_gl3d.sdl_create_win(
                     "JUDECCA FIR OpenGL 3D",
@@ -684,21 +765,31 @@ uint64_t fir_gl3d_hud_rect(uint64_t x_arg, uint64_t y_arg, uint64_t w_arg, uint6
         fir_gl3d.gl_begin(FIR_GL_QUADS);
         fir_gl3d.gl_color3ub(cr, cg, cb);
         fir_gl3d.gl_vertex2f((float)x, (float)y);
-        fir_gl3d.gl_vertex2f((float)(x + w), (float)y);
-        fir_gl3d.gl_vertex2f((float)(x + w), (float)(y + h));
-        fir_gl3d.gl_vertex2f((float)x, (float)(y + h));
+        fir_gl3d.gl_vertex2f((float)((int64_t)x + (int64_t)w), (float)y);
+        fir_gl3d.gl_vertex2f((float)((int64_t)x + (int64_t)w), (float)((int64_t)y + (int64_t)h));
+        fir_gl3d.gl_vertex2f((float)x, (float)((int64_t)y + (int64_t)h));
         fir_gl3d.gl_end();
         return 1ULL;
     }
 #endif
 
     if (!fir_gl3d.rgb_buf) return 0ULL;
-    int x0 = x < 0 ? 0 : x;
-    int y0 = y < 0 ? 0 : y;
-    int x1 = x + w;
-    int y1 = y + h;
-    if (x1 > fir_gl3d.w) x1 = fir_gl3d.w;
-    if (y1 > fir_gl3d.h) y1 = fir_gl3d.h;
+    int64_t x0_64 = (int64_t)x;
+    int64_t y0_64 = (int64_t)y;
+    int64_t x1_64 = (int64_t)x + (int64_t)w;
+    int64_t y1_64 = (int64_t)y + (int64_t)h;
+    if (x0_64 < 0) x0_64 = 0;
+    if (y0_64 < 0) y0_64 = 0;
+    if (x0_64 > (int64_t)fir_gl3d.w) x0_64 = (int64_t)fir_gl3d.w;
+    if (y0_64 > (int64_t)fir_gl3d.h) y0_64 = (int64_t)fir_gl3d.h;
+    if (x1_64 < 0) x1_64 = 0;
+    if (y1_64 < 0) y1_64 = 0;
+    if (x1_64 > (int64_t)fir_gl3d.w) x1_64 = (int64_t)fir_gl3d.w;
+    if (y1_64 > (int64_t)fir_gl3d.h) y1_64 = (int64_t)fir_gl3d.h;
+    int x0 = (int)x0_64;
+    int y0 = (int)y0_64;
+    int x1 = (int)x1_64;
+    int y1 = (int)y1_64;
     for (int py = y0; py < y1; py++) {
         uint8_t *row = &fir_gl3d.rgb_buf[(size_t)py * (size_t)fir_gl3d.w * 3u];
         for (int px = x0; px < x1; px++) {

@@ -217,6 +217,39 @@ static int firl_web_find_header(const char *req, size_t hdr_len, const char *nam
     return 0;
 }
 
+static int firl_web_count_header(const char *req, size_t hdr_len, const char *name) {
+    size_t nlen = strlen(name);
+    const char *p = req;
+    const char *end = req + hdr_len;
+    int count = 0;
+    while (p < end) {
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *line_end = nl ? nl : end;
+        size_t llen = (size_t)(line_end - p);
+        while (llen > 0 && (p[llen - 1] == '\r' || p[llen - 1] == ' ' || p[llen - 1] == '\t')) {
+            llen--;
+        }
+        if (llen > nlen && firl_web_strncasecmp(p, name, nlen) == 0) {
+            size_t k = nlen;
+            while (k < llen && (p[k] == ' ' || p[k] == '\t')) k++;
+            if (k < llen && p[k] == ':') {
+                count++;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return count;
+}
+
+static int firl_web_origin_is_valid_syntax(const char *origin_hdr) {
+    if (!origin_hdr) return 1;
+    for (const unsigned char *p = (const unsigned char *)origin_hdr; *p; p++) {
+        if (*p < 0x21 || *p >= 0x7F) return 0;
+    }
+    return 1;
+}
+
 static int firl_web_origin_allowed(const FirlWebState *st, const char *origin_hdr) {
     if (strcmp(st->allowed_origin, "*") == 0) return 1;
     if (!origin_hdr || origin_hdr[0] == '\0') return 0;
@@ -379,20 +412,68 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
     const char *hdr_end = NULL;
     size_t content_length = 0;
     int cl_parsed = 0;
+    int timed_out = 0;
+    struct timespec start_ts;
+    clock_gettime(CLOCK_MONOTONIC, &start_ts);
 
     while (total + 1 < sizeof(req)) {
+        struct timespec now_ts;
+        clock_gettime(CLOCK_MONOTONIC, &now_ts);
+        int64_t elapsed_ms = (int64_t)(now_ts.tv_sec - start_ts.tv_sec) * 1000LL
+                           + (int64_t)(now_ts.tv_nsec - start_ts.tv_nsec) / 1000000LL;
+        if (elapsed_ms >= 5000LL) {
+            timed_out = 1;
+            break;
+        }
+        int64_t rem_ms = 5000LL - elapsed_ms;
+        struct timeval rtv;
+        rtv.tv_sec = (time_t)(rem_ms / 1000LL);
+        rtv.tv_usec = (suseconds_t)((rem_ms % 1000LL) * 1000LL);
+        if (rtv.tv_sec == 0 && rtv.tv_usec < 1000) rtv.tv_usec = 1000;
+        (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+
         ssize_t n = recv(cfd, req + total, sizeof(req) - 1 - total, 0);
-        if (n <= 0) break;
+        if (n <= 0) {
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                timed_out = 1;
+            }
+            break;
+        }
         total += (size_t)n;
         req[total] = '\0';
 
         if (!hdr_end) {
             hdr_end = strstr(req, "\r\n\r\n");
             if (hdr_end) {
-                char cl_buf[64];
-                if (firl_web_find_header(req, (size_t)(hdr_end - req), "Content-Length", cl_buf, sizeof(cl_buf))) {
-                    long cl = strtol(cl_buf, NULL, 10);
-                    if (cl > 0 && cl < 4096) content_length = (size_t)cl;
+                size_t hdr_len = (size_t)(hdr_end - req);
+                if (firl_web_count_header(req, hdr_len, "Transfer-Encoding") > 0) {
+                    firl_web_send_json(cfd, 400, "Bad Request", NULL, NULL, "{\"error\":\"transfer_encoding_not_supported\"}");
+                    return;
+                }
+                int cl_count = firl_web_count_header(req, hdr_len, "Content-Length");
+                if (cl_count > 1) {
+                    firl_web_send_json(cfd, 400, "Bad Request", NULL, NULL, "{\"error\":\"duplicate_content_length\"}");
+                    return;
+                }
+                if (cl_count == 1) {
+                    char cl_buf[64];
+                    if (!firl_web_find_header(req, hdr_len, "Content-Length", cl_buf, sizeof(cl_buf)) ||
+                        cl_buf[0] == '\0') {
+                        firl_web_send_json(cfd, 400, "Bad Request", NULL, NULL, "{\"error\":\"invalid_content_length\"}");
+                        return;
+                    }
+                    errno = 0;
+                    char *endp = NULL;
+                    long cl = strtol(cl_buf, &endp, 10);
+                    if (endp == cl_buf || *endp != '\0' || cl < 0) {
+                        firl_web_send_json(cfd, 400, "Bad Request", NULL, NULL, "{\"error\":\"invalid_content_length\"}");
+                        return;
+                    }
+                    if (errno == ERANGE || cl >= 4096) {
+                        firl_web_send_json(cfd, 413, "Payload Too Large", NULL, NULL, "{\"error\":\"payload_too_large\"}");
+                        return;
+                    }
+                    content_length = (size_t)cl;
                 }
                 cl_parsed = 1;
             }
@@ -403,9 +484,22 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
         }
     }
 
+    if (timed_out) {
+        firl_web_send_json(cfd, 408, "Request Timeout", NULL, NULL, "{\"error\":\"request_timeout\"}");
+        return;
+    }
+
     if (total == 0 || !hdr_end) {
         firl_web_send_json(cfd, 400, "Bad Request", NULL, NULL, "{\"error\":\"bad_request\"}");
         return;
+    }
+
+    if (cl_parsed) {
+        size_t body_have = total - (size_t)((hdr_end + 4) - req);
+        if (body_have < content_length) {
+            firl_web_send_json(cfd, 400, "Bad Request", NULL, NULL, "{\"error\":\"incomplete_body\"}");
+            return;
+        }
     }
 
     char method[16] = {0};
@@ -421,8 +515,12 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
 
     char origin_hdr[512];
     firl_web_find_header(req, (size_t)(hdr_end - req), "Origin", origin_hdr, sizeof(origin_hdr));
+    if (origin_hdr[0] != '\0' && !firl_web_origin_is_valid_syntax(origin_hdr)) {
+        firl_web_send_json(cfd, 403, "Forbidden", NULL, NULL, "{\"error\":\"invalid_origin\"}");
+        return;
+    }
     const char *cors_allow = (strcmp(st->allowed_origin, "*") == 0)
-        ? (origin_hdr[0] ? origin_hdr : "*")
+        ? "*"
         : st->allowed_origin;
 
     /* Health endpoint */

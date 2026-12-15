@@ -6,7 +6,9 @@
 #ifdef _WIN32
 #define FIR_VKAPI_PTR __stdcall
 #else
+#include <fcntl.h>
 #include <time.h>
+#include <unistd.h>
 #define FIR_VKAPI_PTR
 #endif
 
@@ -1426,6 +1428,7 @@ static const uint32_t FIR_VK3D_FRAG_SPV[108] = {
 typedef struct FirVk3dState {
     int   initialized;
     int   quit;
+    int   sdl_inited;
     void *sdl_lib;
     void *vk_lib;
     void *sdl_win;
@@ -1662,8 +1665,9 @@ static void fir_vk3d_cleanup(void) {
     if (g_fir_vk3d.sdl_win && g_fir_vk3d.sdl_destroy_win) {
         g_fir_vk3d.sdl_destroy_win(g_fir_vk3d.sdl_win);
     }
-    if (g_fir_vk3d.sdl_quit) {
+    if (g_fir_vk3d.sdl_inited && g_fir_vk3d.sdl_quit) {
         g_fir_vk3d.sdl_quit();
+        g_fir_vk3d.sdl_inited = 0;
     }
     if (g_fir_vk3d.vk_lib) {
         fir_vk_close_lib(g_fir_vk3d.vk_lib);
@@ -1811,6 +1815,7 @@ uint64_t fir_vk3d_open(uint64_t w_arg, uint64_t h_arg) {
         fir_vk3d_cleanup();
         return 0ULL;
     }
+    g_fir_vk3d.sdl_inited = 1;
     g_fir_vk3d.sdl_win = g_fir_vk3d.sdl_create_win(
         "JUDECCA Vulkan 1.x 3D",
         FIR_VK3D_SDL_WINPOS_CENTERED, FIR_VK3D_SDL_WINPOS_CENTERED,
@@ -2095,6 +2100,10 @@ uint64_t fir_vk3d_open(uint64_t w_arg, uint64_t h_arg) {
         if (sh < caps.minImageExtent.height) sh = caps.minImageExtent.height;
         if (sh > caps.maxImageExtent.height) sh = caps.maxImageExtent.height;
     }
+    if (sw == 0U || sh == 0U) {
+        fir_vk3d_cleanup();
+        return 0ULL;
+    }
     g_fir_vk3d.swap_w = sw;
     g_fir_vk3d.swap_h = sh;
 
@@ -2142,8 +2151,8 @@ uint64_t fir_vk3d_open(uint64_t w_arg, uint64_t h_arg) {
     uint32_t actual_imgs = 0;
     g_fir_vk3d.vkGetSwapchainImagesKHR(g_fir_vk3d.device, g_fir_vk3d.swapchain, &actual_imgs, NULL);
     if (actual_imgs == 0 || actual_imgs > FIR_VK3D_MAX_SWAP_IMGS) {
-        if (actual_imgs > FIR_VK3D_MAX_SWAP_IMGS) actual_imgs = FIR_VK3D_MAX_SWAP_IMGS;
-        else { fir_vk3d_cleanup(); return 0ULL; }
+        fir_vk3d_cleanup();
+        return 0ULL;
     }
     g_fir_vk3d.vkGetSwapchainImagesKHR(g_fir_vk3d.device, g_fir_vk3d.swapchain, &actual_imgs, g_fir_vk3d.swap_imgs);
     g_fir_vk3d.swap_img_count = actual_imgs;
@@ -2742,6 +2751,9 @@ uint64_t fir_vk3d_present(void) {
     if (acq != FIR_VK_SUCCESS && acq != FIR_VK_SUBOPTIMAL_KHR) {
         return 0ULL;
     }
+    if (img_idx >= g_fir_vk3d.swap_img_count) {
+        return 0ULL;
+    }
 
     g_fir_vk3d.vkResetFences(g_fir_vk3d.device, 1, &g_fir_vk3d.in_flight_fence);
 
@@ -2913,7 +2925,18 @@ uint64_t fir_vk3d_present(void) {
         g_fir_vk3d.vkWaitForFences(g_fir_vk3d.device, 1, &g_fir_vk3d.in_flight_fence, 1U, ~0ULL);
         void *px = NULL;
         if (g_fir_vk3d.vkMapMemory(g_fir_vk3d.device, stg_mem, 0, stg_size, 0, &px) == FIR_VK_SUCCESS && px) {
-            FILE *fp = fopen(dump_path, "wb");
+            FILE *fp = NULL;
+#ifdef _WIN32
+            fp = fopen(dump_path, "wb");
+#else
+            {
+                int dump_fd = open(dump_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+                if (dump_fd >= 0) {
+                    fp = fdopen(dump_fd, "wb");
+                    if (!fp) close(dump_fd);
+                }
+            }
+#endif
             if (fp) {
                 fprintf(fp, "P6\n%u %u\n255\n", (unsigned)g_fir_vk3d.swap_w, (unsigned)g_fir_vk3d.swap_h);
                 const uint8_t *src = (const uint8_t *)px;

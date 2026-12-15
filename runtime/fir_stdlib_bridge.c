@@ -437,7 +437,58 @@ static int jud_emit_body_c99(
             continue;
         }
         if (t->kind == JTOK_STR) {
-            sb_appendf(out, "    _st[_sp++] = (uint64_t)(uintptr_t)%.*s;\n", (int)t->len, t->ptr);
+            sb_append_cstr(out, "    _st[_sp++] = (uint64_t)(uintptr_t)\"");
+            size_t s_start = (t->len >= 2 && t->ptr[0] == '"') ? 1 : 0;
+            size_t s_end = (t->len >= 2 && t->ptr[t->len - 1] == '"') ? (t->len - 1) : t->len;
+            for (size_t k = s_start; k < s_end; ) {
+                unsigned char ch = (unsigned char)t->ptr[k];
+                if (ch == '\\' && k + 1 < s_end) {
+                    unsigned char nc = (unsigned char)t->ptr[k + 1];
+                    if (nc == 'n') { sb_append_cstr(out, "\\n"); k += 2; continue; }
+                    if (nc == 'r') { sb_append_cstr(out, "\\r"); k += 2; continue; }
+                    if (nc == 't') { sb_append_cstr(out, "\\t"); k += 2; continue; }
+                    if (nc == '\\') { sb_append_cstr(out, "\\\\"); k += 2; continue; }
+                    if (nc == '"') { sb_append_cstr(out, "\\\""); k += 2; continue; }
+                    if (nc == '0') {
+                        sb_append_cstr(out, "\\x00");
+                        if (k + 2 < s_end) {
+                            unsigned char nx = (unsigned char)t->ptr[k + 2];
+                            if ((nx >= '0' && nx <= '9') || (nx >= 'a' && nx <= 'f') || (nx >= 'A' && nx <= 'F')) {
+                                sb_append_cstr(out, "\"\"");
+                            }
+                        }
+                        k += 2;
+                        continue;
+                    }
+                    sb_append_cstr(out, "\\\\");
+                    k += 1;
+                    continue;
+                }
+                if (ch == '\\') {
+                    sb_append_cstr(out, "\\\\");
+                } else if (ch == '"') {
+                    sb_append_cstr(out, "\\\"");
+                } else if (ch == '\n') {
+                    sb_append_cstr(out, "\\n");
+                } else if (ch == '\r') {
+                    sb_append_cstr(out, "\\r");
+                } else if (ch == '\0' || ch < 0x20 || ch == 0x7f) {
+                    char hexbuf[8];
+                    snprintf(hexbuf, sizeof(hexbuf), "\\x%02x", (unsigned)ch);
+                    sb_append_cstr(out, hexbuf);
+                    if (k + 1 < s_end) {
+                        unsigned char nx = (unsigned char)t->ptr[k + 1];
+                        if ((nx >= '0' && nx <= '9') || (nx >= 'a' && nx <= 'f') || (nx >= 'A' && nx <= 'F')) {
+                            sb_append_cstr(out, "\"\"");
+                        }
+                    }
+                } else {
+                    char raw = (char)ch;
+                    sb_append(out, &raw, 1);
+                }
+                k += 1;
+            }
+            sb_append_cstr(out, "\";\n");
             continue;
         }
         if (t->kind == JTOK_HC) {
@@ -756,7 +807,21 @@ static int jud_compile_to_c99(
         for (int i = 0; i < 24; i++) {
             sb_appendf(out, "#define %s 0x%04xu\n", hc_names[i], (unsigned)hc_ids[i]);
         }
-        sb_appendf(out, "#include \"%s\"\n\n", rt_c_path);
+        if (!rt_c_path || rt_c_path[0] == '\0') {
+            fprintf(stderr, "jud_compile_to_c99: invalid runtime include path\n");
+            free(tv.items);
+            return 1;
+        }
+        for (const char *p = rt_c_path; *p; p++) {
+            if (*p == '"' || *p == '\n' || *p == '\r' || *p == '\\') {
+                fprintf(stderr, "jud_compile_to_c99: unsafe character in runtime include path\n");
+                free(tv.items);
+                return 1;
+            }
+        }
+        sb_append_cstr(out, "#include \"");
+        sb_append_cstr(out, rt_c_path);
+        sb_append_cstr(out, "\"\n\n");
     } else {
         sb_append_cstr(out,
             "static uint64_t fir_hostcall_vm(uint8_t id, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {\n"
@@ -1075,17 +1140,24 @@ static int cmd_build_or_run(
     }
     free(jud);
 
+    char tmp_dir[] = "/tmp/judecca_bld_XXXXXX";
+    if (!mkdtemp(tmp_dir)) {
+        fprintf(stderr, "judecca-selfhost: mkdtemp failed\n");
+        free(csrc.data);
+        return 1;
+    }
     char tmp_c[4096];
     char tmp_exe[4096];
-    snprintf(tmp_c, sizeof(tmp_c), "/tmp/judecca_selfhost_build_%llu.c", (unsigned long long)getpid());
+    snprintf(tmp_c, sizeof(tmp_c), "%s/build.c", tmp_dir);
     const char *final_out = out_path;
     if (do_run) {
-        snprintf(tmp_exe, sizeof(tmp_exe), "/tmp/judecca_selfhost_run_%llu", (unsigned long long)getpid());
+        snprintf(tmp_exe, sizeof(tmp_exe), "%s/run_bin", tmp_dir);
         final_out = tmp_exe;
     }
 
     if (write_entire_file(tmp_c, (const uint8_t *)csrc.data, csrc.len) != 0) {
         free(csrc.data);
+        rmdir(tmp_dir);
         return 1;
     }
     free(csrc.data);
@@ -1107,7 +1179,10 @@ static int cmd_build_or_run(
 
     int rc = run_process(cc_argv);
     unlink(tmp_c);
-    if (rc != 0) return 1;
+    if (rc != 0) {
+        rmdir(tmp_dir);
+        return 1;
+    }
 
     if (do_run) {
         char *run_argv[2];
@@ -1115,8 +1190,10 @@ static int cmd_build_or_run(
         run_argv[1] = NULL;
         int rrc = run_process(run_argv);
         unlink(final_out);
+        rmdir(tmp_dir);
         return rrc;
     }
+    rmdir(tmp_dir);
     return 0;
 }
 

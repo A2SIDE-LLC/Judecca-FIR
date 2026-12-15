@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.6"><img alt="Release v1.2.6" src="https://img.shields.io/badge/release-v1.2.6-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.7"><img alt="Release v1.2.7" src="https://img.shields.io/badge/release-v1.2.7-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 860 fn" src="https://img.shields.io/badge/self--host-860%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.6">v1.2.6 Standalone Binary</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.7">v1.2.7 Standalone Binary</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -73,7 +73,7 @@
 
 ## What is Judecca FIR?
 
-**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.2.6`, **0% Rust on `main`**, **no LLVM**) built around a simple inversion of how compilers normally work:
+**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.2.7`, **0% Rust on `main`**, **no LLVM**) built around a simple inversion of how compilers normally work:
 
 > **Effortless and C-fast for the author — silently deceptive to copy-pasters, and structurally hostile to generic reverse-engineering tools.**
 
@@ -83,7 +83,7 @@ Most toolchains force you to pick one side of a painful trade-off:
 |---|---|---|---|---|
 | **Ordinary Compiler** (C / Rust / Go) | Great | Fast | Small | Anyone can copy source or disassemble directly |
 | **Third-Party Packer / Obfuscator** | Painful | Slow | Bloated | One generic unpacker breaks every user's binary |
-| **Judecca FIR (`v1.2.6`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **Per-builder 256-bit Forge ISA + silent decoy `.j9` + Speck128 `FIR2`** |
+| **Judecca FIR (`v1.2.7`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **Per-builder 256-bit Forge ISA + silent decoy `.j9` + Speck128 `FIR2`** |
 
 ---
 
@@ -142,7 +142,7 @@ Judecca FIR grew out of three stubborn engineering questions:
 </p>
 
 ```bash
-make download-seed   # fetches v1.2.6 judeccaFIR (2.0 MB, 0% Rust)
+make download-seed   # fetches v1.2.7 judeccaFIR (2.0 MB, 0% Rust)
 make galaga
 ./galaga
 ```
@@ -180,12 +180,12 @@ flowchart LR
 
 ## Try It Yourself — Reproducible Proofs (No Rust Required)
 
-### 1. Download the `v1.2.6` Standalone Compiler (2.0 MB, `libc.so.6` only)
+### 1. Download the `v1.2.7` Standalone Compiler (2.0 MB, `libc.so.6` only)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
 make download-seed
-./judeccaFIR --version   # -> judeccaFIR 1.2.6
+./judeccaFIR --version   # -> judeccaFIR 1.2.7
 ```
 
 ### 2. Prove Personal Forge Isolation (Same File, Different Builders)
@@ -236,7 +236,7 @@ make test       # runs all 8 end-to-end tests in ~12 seconds with 0 calls to rus
 ## FAQ — The Questions Everyone Asks
 
 ### Q. Is `judeccaFIR` really 0% Rust?
-**Yes.** Forensic inspection of the `v1.2.6` `judeccaFIR` binary (`2.0 MB`):
+**Yes.** Forensic inspection of the `v1.2.7` `judeccaFIR` binary (`2.0 MB`):
 
 | Check | Result |
 |---|---|

@@ -27,12 +27,12 @@
 
 typedef struct {
     _Atomic uint64_t val;
-    int in_use;
+    _Atomic int in_use;
 } FirSyncAtomic;
 
 typedef struct {
     pthread_mutex_t mu;
-    int in_use;
+    _Atomic int in_use;
 } FirSyncMutex;
 
 typedef struct {
@@ -45,7 +45,7 @@ typedef struct {
     uint64_t tail;
     uint64_t count;
     int closed;
-    int in_use;
+    _Atomic int in_use;
 } FirSyncChan;
 
 typedef uint64_t (*fir_sync_thread_fn_t)(uint64_t);
@@ -55,8 +55,8 @@ typedef struct {
     fir_sync_thread_fn_t fn;
     uint64_t arg;
     uint64_t ret;
-    int in_use;
-    int joined;
+    _Atomic int in_use;
+    _Atomic int joined;
 } FirSyncThread;
 
 static pthread_mutex_t fir_sync_reg_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -82,7 +82,7 @@ static uint64_t fir_sync_atomic_new(uint64_t init_val) {
     }
     uint32_t idx = fir_sync_atomic_count++;
     atomic_init(&fir_sync_atomics[idx].val, init_val);
-    fir_sync_atomics[idx].in_use = 1;
+    atomic_store_explicit(&fir_sync_atomics[idx].in_use, 1, memory_order_release);
     pthread_mutex_unlock(&fir_sync_reg_mu);
     return (uint64_t)(idx + 1U);
 }
@@ -90,14 +90,14 @@ static uint64_t fir_sync_atomic_new(uint64_t init_val) {
 static uint64_t fir_sync_atomic_load(uint64_t h) {
     if (h == 0ULL || h > (uint64_t)FIR_SYNC_MAX_ATOMICS) return 0ULL;
     uint32_t idx = (uint32_t)(h - 1ULL);
-    if (!fir_sync_atomics[idx].in_use) return 0ULL;
+    if (!atomic_load_explicit(&fir_sync_atomics[idx].in_use, memory_order_acquire)) return 0ULL;
     return atomic_load_explicit(&fir_sync_atomics[idx].val, memory_order_seq_cst);
 }
 
 static uint64_t fir_sync_atomic_store(uint64_t h, uint64_t val) {
     if (h == 0ULL || h > (uint64_t)FIR_SYNC_MAX_ATOMICS) return 0ULL;
     uint32_t idx = (uint32_t)(h - 1ULL);
-    if (!fir_sync_atomics[idx].in_use) return 0ULL;
+    if (!atomic_load_explicit(&fir_sync_atomics[idx].in_use, memory_order_acquire)) return 0ULL;
     atomic_store_explicit(&fir_sync_atomics[idx].val, val, memory_order_seq_cst);
     return val;
 }
@@ -105,7 +105,7 @@ static uint64_t fir_sync_atomic_store(uint64_t h, uint64_t val) {
 static uint64_t fir_sync_atomic_add(uint64_t h, uint64_t delta) {
     if (h == 0ULL || h > (uint64_t)FIR_SYNC_MAX_ATOMICS) return 0ULL;
     uint32_t idx = (uint32_t)(h - 1ULL);
-    if (!fir_sync_atomics[idx].in_use) return 0ULL;
+    if (!atomic_load_explicit(&fir_sync_atomics[idx].in_use, memory_order_acquire)) return 0ULL;
     uint64_t prev = atomic_fetch_add_explicit(&fir_sync_atomics[idx].val, delta, memory_order_seq_cst);
     return prev + delta;
 }
@@ -113,7 +113,7 @@ static uint64_t fir_sync_atomic_add(uint64_t h, uint64_t delta) {
 static uint64_t fir_sync_atomic_cas(uint64_t h, uint64_t expected, uint64_t desired) {
     if (h == 0ULL || h > (uint64_t)FIR_SYNC_MAX_ATOMICS) return 0ULL;
     uint32_t idx = (uint32_t)(h - 1ULL);
-    if (!fir_sync_atomics[idx].in_use) return 0ULL;
+    if (!atomic_load_explicit(&fir_sync_atomics[idx].in_use, memory_order_acquire)) return 0ULL;
     uint64_t exp = expected;
     return atomic_compare_exchange_strong_explicit(
         &fir_sync_atomics[idx].val, &exp, desired,
@@ -135,7 +135,7 @@ static uint64_t fir_sync_mutex_new(void) {
         pthread_mutex_unlock(&fir_sync_reg_mu);
         return 0ULL;
     }
-    fir_sync_mutexes[idx].in_use = 1;
+    atomic_store_explicit(&fir_sync_mutexes[idx].in_use, 1, memory_order_release);
     pthread_mutex_unlock(&fir_sync_reg_mu);
     return (uint64_t)(idx + 1U);
 }
@@ -143,14 +143,14 @@ static uint64_t fir_sync_mutex_new(void) {
 static uint64_t fir_sync_mutex_lock(uint64_t m) {
     if (m == 0ULL || m > (uint64_t)FIR_SYNC_MAX_MUTEXES) return 0ULL;
     uint32_t idx = (uint32_t)(m - 1ULL);
-    if (!fir_sync_mutexes[idx].in_use) return 0ULL;
+    if (!atomic_load_explicit(&fir_sync_mutexes[idx].in_use, memory_order_acquire)) return 0ULL;
     return pthread_mutex_lock(&fir_sync_mutexes[idx].mu) == 0 ? 1ULL : 0ULL;
 }
 
 static uint64_t fir_sync_mutex_unlock(uint64_t m) {
     if (m == 0ULL || m > (uint64_t)FIR_SYNC_MAX_MUTEXES) return 0ULL;
     uint32_t idx = (uint32_t)(m - 1ULL);
-    if (!fir_sync_mutexes[idx].in_use) return 0ULL;
+    if (!atomic_load_explicit(&fir_sync_mutexes[idx].in_use, memory_order_acquire)) return 0ULL;
     return pthread_mutex_unlock(&fir_sync_mutexes[idx].mu) == 0 ? 1ULL : 0ULL;
 }
 
@@ -197,7 +197,7 @@ static uint64_t fir_sync_chan_new(uint64_t capacity) {
     c->tail = 0ULL;
     c->count = 0ULL;
     c->closed = 0;
-    c->in_use = 1;
+    atomic_store_explicit(&c->in_use, 1, memory_order_release);
     pthread_mutex_unlock(&fir_sync_reg_mu);
     return (uint64_t)(idx + 1U);
 }
@@ -205,7 +205,7 @@ static uint64_t fir_sync_chan_new(uint64_t capacity) {
 static uint64_t fir_sync_chan_send(uint64_t ch, uint64_t val) {
     if (ch == 0ULL || ch > (uint64_t)FIR_SYNC_MAX_CHANS) return 0ULL;
     FirSyncChan *c = &fir_sync_chans[(uint32_t)(ch - 1ULL)];
-    if (!c->in_use) return 0ULL;
+    if (!atomic_load_explicit(&c->in_use, memory_order_acquire)) return 0ULL;
 
     pthread_mutex_lock(&c->mu);
     while (!c->closed && c->count >= c->cap) {
@@ -226,7 +226,7 @@ static uint64_t fir_sync_chan_send(uint64_t ch, uint64_t val) {
 static uint64_t fir_sync_chan_recv(uint64_t ch) {
     if (ch == 0ULL || ch > (uint64_t)FIR_SYNC_MAX_CHANS) return 0ULL;
     FirSyncChan *c = &fir_sync_chans[(uint32_t)(ch - 1ULL)];
-    if (!c->in_use) return 0ULL;
+    if (!atomic_load_explicit(&c->in_use, memory_order_acquire)) return 0ULL;
 
     pthread_mutex_lock(&c->mu);
     while (!c->closed && c->count == 0ULL) {
@@ -247,7 +247,7 @@ static uint64_t fir_sync_chan_recv(uint64_t ch) {
 static uint64_t fir_sync_chan_close(uint64_t ch) {
     if (ch == 0ULL || ch > (uint64_t)FIR_SYNC_MAX_CHANS) return 0ULL;
     FirSyncChan *c = &fir_sync_chans[(uint32_t)(ch - 1ULL)];
-    if (!c->in_use) return 0ULL;
+    if (!atomic_load_explicit(&c->in_use, memory_order_acquire)) return 0ULL;
 
     pthread_mutex_lock(&c->mu);
     c->closed = 1;
@@ -279,25 +279,23 @@ static uint64_t fir_sync_thread_spawn(uint64_t fn_ptr, uint64_t arg) {
     t->fn = (fir_sync_thread_fn_t)(uintptr_t)fn_ptr;
     t->arg = arg;
     t->ret = 0ULL;
-    t->joined = 0;
-    t->in_use = 1;
-    pthread_mutex_unlock(&fir_sync_reg_mu);
-
+    atomic_store_explicit(&t->joined, 0, memory_order_relaxed);
     if (pthread_create(&t->tid, NULL, fir_sync_thread_trampoline, (void *)t) != 0) {
-        pthread_mutex_lock(&fir_sync_reg_mu);
-        t->in_use = 0;
+        fir_sync_thread_count--;
         pthread_mutex_unlock(&fir_sync_reg_mu);
         return 0ULL;
     }
+    atomic_store_explicit(&t->in_use, 1, memory_order_release);
+    pthread_mutex_unlock(&fir_sync_reg_mu);
     return (uint64_t)(idx + 1U);
 }
 
 static uint64_t fir_sync_thread_join(uint64_t tid_handle) {
     if (tid_handle == 0ULL || tid_handle > (uint64_t)FIR_SYNC_MAX_THREADS) return 0ULL;
     FirSyncThread *t = &fir_sync_threads[(uint32_t)(tid_handle - 1ULL)];
-    if (!t->in_use || t->joined) return 0ULL;
+    if (!atomic_load_explicit(&t->in_use, memory_order_acquire)) return 0ULL;
+    if (atomic_exchange_explicit(&t->joined, 1, memory_order_acq_rel) != 0) return 0ULL;
     if (pthread_join(t->tid, NULL) != 0) return 0ULL;
-    t->joined = 1;
     return t->ret;
 }
 

@@ -46,9 +46,17 @@ static void wasm_buf_free(WasmBuf *b) {
 }
 
 static int wasm_buf_reserve(WasmBuf *b, size_t extra) {
-    if (b->len + extra <= b->cap) return 0;
-    size_t ncap = b->cap ? b->cap * 2 : 256;
-    while (ncap < b->len + extra) ncap *= 2;
+    if (extra > SIZE_MAX - b->len || b->len + extra > (256U << 20)) return -1;
+    size_t need = b->len + extra;
+    if (need <= b->cap) return 0;
+    size_t ncap = b->cap ? b->cap : 256;
+    while (ncap < need) {
+        if (ncap > SIZE_MAX / 2) {
+            ncap = need;
+            break;
+        }
+        ncap *= 2;
+    }
     uint8_t *nd = (uint8_t *)realloc(b->data, ncap);
     if (!nd) return -1;
     b->data = nd;
@@ -591,7 +599,11 @@ typedef struct {
     uint64_t forge_id;
     uint64_t cur_func_salt;
     uint32_t const_seq;
+    int fir_shield;
+    int parse_depth;
 } WCompiler;
+
+#define WASM_MAX_PARSE_DEPTH 256
 
 static void wcomp_emit_i64_const(WCompiler *c, WasmBuf *code, uint64_t val, int force_obfuscate) {
     /* 2-step Forge-keyed ARX/XOR constant decode with per-function salt:
@@ -699,7 +711,20 @@ static int wtry_const_ident(const WCompiler *c, const char *name, uint64_t *out)
     return 0;
 }
 
+static void wparse_primary_inner(WCompiler *c, WLexer *lx, WasmBuf *code);
+
 static void wparse_primary(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    if (lx->err) return;
+    if (c->parse_depth >= WASM_MAX_PARSE_DEPTH) {
+        wlex_error(lx, "maximum parse recursion depth exceeded");
+        return;
+    }
+    c->parse_depth++;
+    wparse_primary_inner(c, lx, code);
+    c->parse_depth--;
+}
+
+static void wparse_primary_inner(WCompiler *c, WLexer *lx, WasmBuf *code) {
     if (lx->err) return;
 
     if (lx->cur.kind == WTOK_INT || lx->cur.kind == WTOK_KW_TRUE || lx->cur.kind == WTOK_KW_FALSE) {
@@ -850,6 +875,10 @@ static void wparse_primary(WCompiler *c, WLexer *lx, WasmBuf *code) {
                 wlex_expect(lx, WTOK_RPAREN, "')'");
 
                 wasm_buf_push(code, 0x51); /* i64.eq -> i32 */
+                if (c->fir_shield) {
+                    wasm_buf_push(code, 0x23); wasm_buf_uleb32(code, 0); /* global.get 0 (shield auth) */
+                    wasm_buf_push(code, 0x71); /* i32.and */
+                }
                 wasm_buf_push(code, 0xad); /* i64.extend_i32_u -> i64 */
                 return;
             }
@@ -909,7 +938,20 @@ static void wparse_primary(WCompiler *c, WLexer *lx, WasmBuf *code) {
     wlex_error(lx, "expected expression");
 }
 
+static void wparse_unary_inner(WCompiler *c, WLexer *lx, WasmBuf *code);
+
 static void wparse_unary(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    if (lx->err) return;
+    if (c->parse_depth >= WASM_MAX_PARSE_DEPTH) {
+        wlex_error(lx, "maximum parse recursion depth exceeded");
+        return;
+    }
+    c->parse_depth++;
+    wparse_unary_inner(c, lx, code);
+    c->parse_depth--;
+}
+
+static void wparse_unary_inner(WCompiler *c, WLexer *lx, WasmBuf *code) {
     if (lx->cur.kind == WTOK_MINUS) {
         wlex_next(lx);
         wasm_buf_push(code, 0x42); /* i64.const 0 */
@@ -1156,7 +1198,20 @@ static void wparse_simple_stmt(WCompiler *c, WLexer *lx, WasmBuf *code) {
     wasm_buf_push(code, 0x1a); /* drop */
 }
 
+static void wparse_stmt_inner(WCompiler *c, WLexer *lx, WasmBuf *code);
+
 static void wparse_stmt(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    if (lx->err) return;
+    if (c->parse_depth >= WASM_MAX_PARSE_DEPTH) {
+        wlex_error(lx, "maximum parse recursion depth exceeded");
+        return;
+    }
+    c->parse_depth++;
+    wparse_stmt_inner(c, lx, code);
+    c->parse_depth--;
+}
+
+static void wparse_stmt_inner(WCompiler *c, WLexer *lx, WasmBuf *code) {
     if (lx->err) return;
 
     if (lx->cur.kind == WTOK_SEMI) {
@@ -1351,11 +1406,19 @@ static void wparse_stmt(WCompiler *c, WLexer *lx, WasmBuf *code) {
 }
 
 static void wparse_block(WCompiler *c, WLexer *lx, WasmBuf *code) {
-    if (wlex_expect(lx, WTOK_LBRACE, "'{'") != 0) return;
-    while (!lx->err && lx->cur.kind != WTOK_RBRACE && lx->cur.kind != WTOK_EOF) {
-        wparse_stmt(c, lx, code);
+    if (lx->err) return;
+    if (c->parse_depth >= WASM_MAX_PARSE_DEPTH) {
+        wlex_error(lx, "maximum parse recursion depth exceeded");
+        return;
     }
-    wlex_expect(lx, WTOK_RBRACE, "'}'");
+    c->parse_depth++;
+    if (wlex_expect(lx, WTOK_LBRACE, "'{'") == 0) {
+        while (!lx->err && lx->cur.kind != WTOK_RBRACE && lx->cur.kind != WTOK_EOF) {
+            wparse_stmt(c, lx, code);
+        }
+        wlex_expect(lx, WTOK_RBRACE, "'}'");
+    }
+    c->parse_depth--;
 }
 
 /* --------------------------------------------------------------------------
@@ -1554,6 +1617,7 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
         return -1;
     }
     c->main_idx = -1;
+    c->fir_shield = fir_shield ? 1 : 0;
     wasm_derive_forge_keys(&c->forge_key, &c->forge_id);
     if (out_forge_id) *out_forge_id = c->forge_id;
 
@@ -1700,21 +1764,39 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
         wasm_buf_free(&sec);
     }
 
+    /* Section 6: Global (private non-exported shield auth flag when --fir-shield is enabled) */
+    if (fir_shield) {
+        WasmBuf sec;
+        wasm_buf_init(&sec);
+        wasm_buf_uleb32(&sec, 1);  /* 1 global */
+        wasm_buf_push(&sec, 0x7f); /* valtype: i32 */
+        wasm_buf_push(&sec, 0x01); /* mutability: var */
+        wasm_buf_push(&sec, 0x41); /* i32.const 0 */
+        wasm_buf_sleb32(&sec, 0);
+        wasm_buf_push(&sec, 0x0b); /* end init expr */
+        wasm_emit_section(out_wasm, 6, &sec);
+        wasm_buf_free(&sec);
+    }
+
     /* Section 7: Export */
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        uint32_t num_exports = 4u + (fir_frame_user_idx >= 0 ? 1u : 0u) + (fir_shield ? 1u : 0u);
+        uint32_t num_exports = fir_shield
+            ? (3u + (fir_frame_user_idx >= 0 ? 1u : 0u))
+            : (4u + (fir_frame_user_idx >= 0 ? 1u : 0u));
         wasm_buf_uleb32(&sec, num_exports);
 
         wasm_buf_str(&sec, "memory");
         wasm_buf_push(&sec, 0x02); wasm_buf_uleb32(&sec, 0);
 
-        wasm_buf_str(&sec, "main");
-        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, main_func_idx);
+        if (!fir_shield) {
+            wasm_buf_str(&sec, "main");
+            wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, main_func_idx);
 
-        wasm_buf_str(&sec, "fir_entry");
-        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, fir_entry_idx);
+            wasm_buf_str(&sec, "fir_entry");
+            wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, fir_entry_idx);
+        }
 
         wasm_buf_str(&sec, "fir_forge_id");
         wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, WASM_FN_FORGE_ID);
@@ -1743,11 +1825,17 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
         wasm_buf_uleb32(&sec, num_defined);
 
         /* Body 0: $fir_get_domain_hash() -> i64
+         * When fir_shield==1, requires private global 0 (set only by successful fir_shield_exec);
+         * otherwise silently returns 0xDEAD0000 decoy domain hash.
          * If mem[8] != 0 (set by fir_entry), return i64.load(0); else call env.web_domain_hash().
          */
         {
             WasmBuf b;
             wasm_buf_init(&b);
+            if (fir_shield) {
+                wasm_buf_push(&b, 0x23); wasm_buf_uleb32(&b, 0);      /* global.get 0 */
+                wasm_buf_push(&b, 0x04); wasm_buf_push(&b, 0x7e);     /* if (i64) */
+            }
             wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 8);          /* i32.const 8 */
             wasm_buf_push(&b, 0x28); wasm_buf_uleb32(&b, 2); wasm_buf_uleb32(&b, 0); /* i32.load */
             wasm_buf_push(&b, 0x04); wasm_buf_push(&b, 0x7e);         /* if (i64) */
@@ -1756,6 +1844,11 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
             wasm_buf_push(&b, 0x05);                                  /* else */
             wasm_buf_push(&b, 0x10); wasm_buf_uleb32(&b, WASM_FN_ENV_DOMAIN_HASH); /* call env.web_domain_hash */
             wasm_buf_push(&b, 0x0b);                                  /* end if */
+            if (fir_shield) {
+                wasm_buf_push(&b, 0x05);                              /* else (unauthenticated) */
+                wasm_buf_push(&b, 0x42); wasm_buf_sleb64(&b, 0xDEAD0000LL);
+                wasm_buf_push(&b, 0x0b);                              /* end if */
+            }
             wasm_buf_push(&b, 0x0b);                                  /* end func */
             wasm_emit_func_body(&sec, 0, &b);
             wasm_buf_free(&b);
@@ -2054,12 +2147,16 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
                 wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 3);              /* local.get diff */
                 wasm_buf_push(&b, 0x50);                                      /* i64.eqz */
                 wasm_buf_push(&b, 0x04); wasm_buf_push(&b, 0x40);             /* if (void) */
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 1);
+                wasm_buf_push(&b, 0x24); wasm_buf_uleb32(&b, 0);              /* global.set 0 = 1 */
                 wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 120);
                 wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 1);
                 wasm_buf_push(&b, 0x36); wasm_buf_uleb32(&b, 2); wasm_buf_uleb32(&b, 0); /* mem[120] = 1 */
                 wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 2);              /* local.get domain_hash */
                 wasm_buf_push(&b, 0x21); wasm_buf_uleb32(&b, 4);              /* eff_domain = domain_hash */
                 wasm_buf_push(&b, 0x05);                                      /* else */
+                wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 0);
+                wasm_buf_push(&b, 0x24); wasm_buf_uleb32(&b, 0);              /* global.set 0 = 0 */
                 wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 120);
                 wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 0);
                 wasm_buf_push(&b, 0x36); wasm_buf_uleb32(&b, 2); wasm_buf_uleb32(&b, 0); /* mem[120] = 0 */
@@ -2098,7 +2195,7 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
         memset(meta, 0, sizeof(meta));
         memcpy(meta, "FIRF1WSM", 8);
         uint64_t fid = c->forge_id;
-        uint64_t fchk = c->forge_key ^ 0x5741534d46495231ULL;
+        uint64_t fchk = wasm_splitmix64(c->forge_key ^ c->forge_id ^ 0x5741534d46495231ULL);
         for (int k = 0; k < 8; k++) {
             meta[8 + k] = (uint8_t)((fid >> (k * 8)) & 0xffu);
             meta[16 + k] = (uint8_t)((fchk >> (k * 8)) & 0xffu);
@@ -2169,8 +2266,31 @@ static int wasm_write_bytes(const char *path, const void *data, size_t len) {
     return 0;
 }
 
+static int wasm_validate_lease_url(const char *url) {
+    if (!url) return -1;
+    size_t prefix_len = 0;
+    if (strncmp(url, "http://", 7) == 0) prefix_len = 7;
+    else if (strncmp(url, "https://", 8) == 0) prefix_len = 8;
+    else return -1;
+    size_t len = strlen(url);
+    if (len <= prefix_len || len > 2048) return -1;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)url[i];
+        if (ch <= 0x20 || ch >= 0x7f) return -1;
+        if (ch == '\'' || ch == '"' || ch == '\\' || ch == '<' || ch == '>') return -1;
+    }
+    return 0;
+}
+
 static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
                                    int fir_shield, const char *lease_url) {
+    if (fir_shield) {
+        const char *lurl_chk = (lease_url && lease_url[0] != '\0') ? lease_url : "http://127.0.0.1:9460";
+        if (wasm_validate_lease_url(lurl_chk) != 0) {
+            fprintf(stderr, "wasm: invalid lease_url (must start with http:// or https:// with no quotes, whitespace, or control chars)\n");
+            return -1;
+        }
+    }
     if (wasm_mkdir_p(dir) != 0) {
         fprintf(stderr, "wasm: failed to create web-out directory '%s'\n", dir);
         return -1;

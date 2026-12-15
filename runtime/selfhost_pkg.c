@@ -833,10 +833,6 @@ static int pkg_https_request_curl(
     size_t body_len,
     PkgHttpResponse *out_resp
 ) {
-    static unsigned long curl_seq = 0;
-    curl_seq++;
-    unsigned long long pid = (unsigned long long)getpid();
-
     char full_url[2048];
     int ulen = snprintf(full_url, sizeof(full_url), "%s%s", registry_url, req_path ? req_path : "");
     if (ulen <= 0 || (size_t)ulen >= sizeof(full_url)) {
@@ -844,19 +840,22 @@ static int pkg_https_request_curl(
         return -1;
     }
 
+    char tmp_dir[] = "/tmp/judecca_pkg_XXXXXX";
+    if (!mkdtemp(tmp_dir)) {
+        fprintf(stderr, "E5011: failed to create private temp dir\n");
+        return -1;
+    }
     char hdr_tmp[256];
     char body_tmp[256];
     char req_tmp[256];
-    snprintf(hdr_tmp, sizeof(hdr_tmp), "/tmp/judecca_curl_hdr_%llu_%lu.tmp", pid, curl_seq);
-    snprintf(body_tmp, sizeof(body_tmp), "/tmp/judecca_curl_body_%llu_%lu.tmp", pid, curl_seq);
-    snprintf(req_tmp, sizeof(req_tmp), "/tmp/judecca_curl_req_%llu_%lu.tmp", pid, curl_seq);
-    unlink(hdr_tmp);
-    unlink(body_tmp);
-    unlink(req_tmp);
+    snprintf(hdr_tmp, sizeof(hdr_tmp), "%s/curl_hdr.tmp", tmp_dir);
+    snprintf(body_tmp, sizeof(body_tmp), "%s/curl_body.tmp", tmp_dir);
+    snprintf(req_tmp, sizeof(req_tmp), "%s/curl_req.tmp", tmp_dir);
 
     int has_body = (body && body_len > 0);
     if (has_body) {
         if (write_entire_file(req_tmp, body, body_len) != 0) {
+            cli_rm_rf(tmp_dir);
             fprintf(stderr, "E5011: failed to stage HTTPS request body\n");
             return -1;
         }
@@ -892,7 +891,7 @@ static int pkg_https_request_curl(
     argv[argc++] = "-X";
     argv[argc++] = (char *)method;
     argv[argc++] = "-A";
-    argv[argc++] = "styx/1.2.6";
+    argv[argc++] = "styx/1.2.7";
     argv[argc++] = "-D";
     argv[argc++] = hdr_tmp;
     argv[argc++] = "-o";
@@ -918,8 +917,7 @@ static int pkg_https_request_curl(
     int rc = run_process(argv);
     if (has_body) unlink(req_tmp);
     if (rc != 0) {
-        unlink(hdr_tmp);
-        unlink(body_tmp);
+        cli_rm_rf(tmp_dir);
         fprintf(stderr, "E5011: HTTPS request to %s failed (curl exit %d)\n", full_url, rc);
         return -1;
     }
@@ -929,7 +927,7 @@ static int pkg_https_request_curl(
     unlink(hdr_tmp);
     if (!hbuf || hlen == 0) {
         free(hbuf);
-        unlink(body_tmp);
+        cli_rm_rf(tmp_dir);
         fprintf(stderr, "E5011: empty HTTPS response headers from %s\n", full_url);
         return -1;
     }
@@ -946,7 +944,7 @@ static int pkg_https_request_curl(
     const char *sp1 = (const char *)memchr(sline, ' ', hlen - block_start);
     if (!sp1) {
         free(hbuf);
-        unlink(body_tmp);
+        cli_rm_rf(tmp_dir);
         fprintf(stderr, "E5011: malformed HTTPS status line\n");
         return -1;
     }
@@ -983,7 +981,7 @@ static int pkg_https_request_curl(
 
     size_t blen = 0;
     uint8_t *bbuf = read_entire_file(body_tmp, &blen);
-    unlink(body_tmp);
+    cli_rm_rf(tmp_dir);
     out_resp->body = (uint8_t *)malloc(blen + 1);
     if (!out_resp->body) {
         free(bbuf);
@@ -993,6 +991,14 @@ static int pkg_https_request_curl(
     out_resp->body[blen] = '\0';
     out_resp->body_len = blen;
     free(bbuf);
+    return 0;
+}
+
+static int pkg_has_crlf(const char *s) {
+    if (!s) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == '\r' || *p == '\n') return 1;
+    }
     return 0;
 }
 
@@ -1007,6 +1013,11 @@ static int pkg_http_request(
     PkgHttpResponse *out_resp
 ) {
     memset(out_resp, 0, sizeof(*out_resp));
+    if (pkg_has_crlf(method) || pkg_has_crlf(registry_url) ||
+        pkg_has_crlf(req_path) || pkg_has_crlf(token)) {
+        fprintf(stderr, "E5011: rejected CR/LF in HTTP request parameter\n");
+        return -1;
+    }
     if (registry_url && strncmp(registry_url, "https://", 8) == 0) {
         return pkg_https_request_curl(method, registry_url, req_path, token, extra_headers, body, body_len, out_resp);
     }
@@ -1015,6 +1026,10 @@ static int pkg_http_request(
     int port = 80;
     if (pkg_parse_http_url(registry_url, host, sizeof(host), &port, base_path, sizeof(base_path)) != 0) {
         fprintf(stderr, "E5011: invalid registry URL '%s'\n", registry_url);
+        return -1;
+    }
+    if (pkg_has_crlf(host) || pkg_has_crlf(base_path)) {
+        fprintf(stderr, "E5011: rejected CR/LF in registry host/path\n");
         return -1;
     }
 
@@ -1064,7 +1079,7 @@ static int pkg_http_request(
     snprintf(line, sizeof(line),
              "%s %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
-             "User-Agent: styx/1.2.6\r\n"
+             "User-Agent: styx/1.2.7\r\n"
              "Connection: close\r\n",
              method, full_path, host, port);
     sb_append_cstr(&req, line);
@@ -1539,7 +1554,7 @@ static int pkg_resolve_caller_identity(
                         bearer[blen - 1] == '\r' || bearer[blen - 1] == '\n')) {
         bearer[--blen] = '\0';
     }
-    if (blen == 0) return -1;
+    if (blen == 0 || pkg_has_crlf(bearer)) return -1;
 
     /* 1. Admin token */
     if (admin_token && admin_token[0] != '\0' && strcmp(bearer, admin_token) == 0) {
@@ -1905,6 +1920,114 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
     free(body);
 }
 
+static int pkg_tar_entry_path_is_safe(const char *entry_path) {
+    if (!entry_path || entry_path[0] == '\0') return 0;
+    if (entry_path[0] == '/') return 0;
+    const char *p = entry_path;
+    while (*p != '\0') {
+        if (*p == '\\') return 0;
+        const char *slash = strchr(p, '/');
+        size_t clen = slash ? (size_t)(slash - p) : strlen(p);
+        if (clen == 2 && p[0] == '.' && p[1] == '.') return 0;
+        if (!slash) break;
+        p = slash + 1;
+    }
+    return 1;
+}
+
+static int pkg_validate_tar_archive(const char *tgz_path) {
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(pfd[0]);
+        if (dup2(pfd[1], STDOUT_FILENO) < 0) _exit(127);
+        close(pfd[1]);
+        char *argv[4];
+        argv[0] = "tar";
+        argv[1] = "-tvzf";
+        argv[2] = (char *)tgz_path;
+        argv[3] = NULL;
+        execvp("tar", argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+
+    StrBuf out;
+    sb_init(&out);
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(pfd[0], buf, sizeof(buf))) > 0) {
+        sb_append(&out, buf, (size_t)n);
+    }
+    close(pfd[0]);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            free(out.data);
+            return -1;
+        }
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        free(out.data);
+        return -1;
+    }
+
+    int entry_count = 0;
+    int safe = 1;
+    size_t pos = 0;
+    while (pos < out.len) {
+        size_t lstart = pos;
+        while (pos < out.len && out.data[pos] != '\n') pos++;
+        size_t llen = pos - lstart;
+        if (pos < out.len && out.data[pos] == '\n') pos++;
+        while (llen > 0 && out.data[lstart + llen - 1] == '\r') llen--;
+        if (llen == 0) continue;
+
+        const char *line = out.data + lstart;
+        char ftype = line[0];
+        if (ftype != '-' && ftype != 'd') {
+            safe = 0;
+            break;
+        }
+        /* tar -tvzf format: mode owner/group size YYYY-MM-DD HH:MM path */
+        size_t i = 0;
+        int fields = 0;
+        while (i < llen && fields < 5) {
+            while (i < llen && (line[i] == ' ' || line[i] == '\t')) i++;
+            if (i >= llen) break;
+            while (i < llen && line[i] != ' ' && line[i] != '\t') i++;
+            fields++;
+        }
+        while (i < llen && (line[i] == ' ' || line[i] == '\t')) i++;
+        if (fields < 5 || i >= llen) {
+            safe = 0;
+            break;
+        }
+        size_t plen = llen - i;
+        if (plen >= 4096) {
+            safe = 0;
+            break;
+        }
+        char entry_path[4096];
+        memcpy(entry_path, line + i, plen);
+        entry_path[plen] = '\0';
+        if (!pkg_tar_entry_path_is_safe(entry_path)) {
+            safe = 0;
+            break;
+        }
+        entry_count++;
+    }
+    free(out.data);
+    return (safe && entry_count > 0) ? 0 : -1;
+}
+
 static int pkg_fetch_from_registry(const char *spec, const char *out_dir) {
     /* spec format: registry:http://host:port[/prefix]/<name> */
     const char *rest = spec + 9;
@@ -1952,17 +2075,30 @@ static int pkg_fetch_from_registry(const char *spec, const char *out_dir) {
         return -1;
     }
 
+    char tmp_dir[] = "/tmp/judecca_pkg_XXXXXX";
+    if (!mkdtemp(tmp_dir)) {
+        fprintf(stderr, "E5013: failed to create private temp dir\n");
+        pkg_http_response_free(&resp);
+        return -1;
+    }
     char tmp_tar[4096];
-    snprintf(tmp_tar, sizeof(tmp_tar), "/tmp/judecca_reg_dl_%llu.tar.gz", (unsigned long long)getpid());
+    snprintf(tmp_tar, sizeof(tmp_tar), "%s/pkg.tar.gz", tmp_dir);
     if (write_entire_file(tmp_tar, resp.body, resp.body_len) != 0) {
+        cli_rm_rf(tmp_dir);
         fprintf(stderr, "E5013: failed to write temporary archive %s\n", tmp_tar);
         pkg_http_response_free(&resp);
         return -1;
     }
     pkg_http_response_free(&resp);
 
+    if (pkg_validate_tar_archive(tmp_tar) != 0) {
+        cli_rm_rf(tmp_dir);
+        fprintf(stderr, "E5013: rejected unsafe archive entry in package '%s'\n", pkg_name);
+        return -1;
+    }
+
     if (cli_mkdir_p(out_dir) != 0) {
-        unlink(tmp_tar);
+        cli_rm_rf(tmp_dir);
         fprintf(stderr, "E5004: failed to create directory %s\n", out_dir);
         return -1;
     }
@@ -1975,7 +2111,7 @@ static int pkg_fetch_from_registry(const char *spec, const char *out_dir) {
     tar_argv[4] = (char *)out_dir;
     tar_argv[5] = NULL;
     int trc = run_process(tar_argv);
-    unlink(tmp_tar);
+    cli_rm_rf(tmp_dir);
     if (trc != 0) {
         fprintf(stderr, "E5013: failed to extract package archive for '%s'\n", pkg_name);
         return -1;
@@ -2003,14 +2139,19 @@ static int pkg_fetch_dep(const char *name, const char *spec, char *out_dir, size
     }
 
     if (pkg_is_git_url(spec)) {
-        char *git_argv[7];
+        if (spec[0] == '-' || strncmp(spec, "git@-", 5) == 0) {
+            fprintf(stderr, "E5004: rejected unsafe git URL '%s'\n", spec);
+            return -1;
+        }
+        char *git_argv[8];
         git_argv[0] = "git";
         git_argv[1] = "clone";
         git_argv[2] = "--depth";
         git_argv[3] = "1";
-        git_argv[4] = (char *)spec;
-        git_argv[5] = out_dir;
-        git_argv[6] = NULL;
+        git_argv[4] = "--";
+        git_argv[5] = (char *)spec;
+        git_argv[6] = out_dir;
+        git_argv[7] = NULL;
         if (run_process(git_argv) != 0) {
             fprintf(stderr, "E5004: git clone failed for %s (%s)\n", name, spec);
             return -1;
@@ -2514,11 +2655,15 @@ static int pkg_do_build(
     int print_result,
     const char *target
 ) {
+    char tmp_dir[] = "/tmp/judecca_pkg_XXXXXX";
+    if (!mkdtemp(tmp_dir)) {
+        fprintf(stderr, "E5004: failed to create private temp dir\n");
+        return 1;
+    }
     char bundle_path[4096];
-    snprintf(bundle_path, sizeof(bundle_path), "/tmp/judecca_pkg_bundle_%llu.jds",
-             (unsigned long long)getpid());
+    snprintf(bundle_path, sizeof(bundle_path), "%s/bundle.jds", tmp_dir);
     if (pkg_bundle_sources(m, bundle_path) != 0) {
-        unlink(bundle_path);
+        cli_rm_rf(tmp_dir);
         return 1;
     }
 
@@ -2542,7 +2687,7 @@ static int pkg_do_build(
         rc = cmd_build_or_run(0, bundle_path, out_path, with_stdlib, NULL, print_result, 0, 0);
     }
 
-    unlink(bundle_path);
+    cli_rm_rf(tmp_dir);
     return rc;
 }
 
@@ -2611,16 +2756,21 @@ static int cmd_pkg_run(int argc, char **argv) {
         return 1;
     }
 
+    char tmp_dir[] = "/tmp/judecca_pkg_XXXXXX";
+    if (!mkdtemp(tmp_dir)) {
+        fprintf(stderr, "E5004: failed to create private temp dir\n");
+        return 1;
+    }
     char tmp_exe[4096];
-    snprintf(tmp_exe, sizeof(tmp_exe), "/tmp/judecca_pkg_run_%llu", (unsigned long long)getpid());
+    snprintf(tmp_exe, sizeof(tmp_exe), "%s/run_bin", tmp_dir);
     int brc = pkg_do_build(argv[0], &m, tmp_exe, use_fir, with_stdlib, print_result, NULL);
     if (brc != 0) {
-        unlink(tmp_exe);
+        cli_rm_rf(tmp_dir);
         return brc;
     }
 
     int rrc = pkg_exec_exit_code(tmp_exe);
-    unlink(tmp_exe);
+    cli_rm_rf(tmp_dir);
     return rrc;
 }
 
@@ -2778,9 +2928,13 @@ static int cmd_pkg_publish(int argc, char **argv) {
         return 1;
     }
 
+    char tmp_dir[] = "/tmp/judecca_pkg_XXXXXX";
+    if (!mkdtemp(tmp_dir)) {
+        fprintf(stderr, "E5012: failed to create private temp dir\n");
+        return 1;
+    }
     char tmp_tar[4096];
-    snprintf(tmp_tar, sizeof(tmp_tar), "/tmp/judecca_pub_%llu.tar.gz", (unsigned long long)getpid());
-    unlink(tmp_tar);
+    snprintf(tmp_tar, sizeof(tmp_tar), "%s/pub.tar.gz", tmp_dir);
 
     char *tar_argv[6];
     tar_argv[0] = "tar";
@@ -2790,14 +2944,14 @@ static int cmd_pkg_publish(int argc, char **argv) {
     tar_argv[4] = "src";
     tar_argv[5] = NULL;
     if (run_process(tar_argv) != 0) {
-        unlink(tmp_tar);
+        cli_rm_rf(tmp_dir);
         fprintf(stderr, "E5012: failed to pack project archive with tar\n");
         return 1;
     }
 
     size_t tar_len = 0;
     uint8_t *tar_buf = read_entire_file(tmp_tar, &tar_len);
-    unlink(tmp_tar);
+    cli_rm_rf(tmp_dir);
     if (!tar_buf || tar_len == 0) {
         free(tar_buf);
         fprintf(stderr, "E5012: failed to read packed archive\n");

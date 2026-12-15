@@ -13,6 +13,7 @@
 
 #ifndef _WIN32
 #include <netdb.h>
+#include <sys/time.h>
 #endif
 
 #define FIR_BUF_TAG   0x4A42554600000000ULL
@@ -541,9 +542,17 @@ typedef struct {
 } FirDynStr;
 
 static int fir_ds_reserve(FirDynStr *ds, size_t extra) {
-    if (ds->len + extra + 1 <= ds->cap) return 0;
-    size_t ncap = ds->cap ? ds->cap * 2 : 128;
-    while (ncap < ds->len + extra + 1) ncap *= 2;
+    if (extra >= SIZE_MAX - ds->len) return -1;
+    size_t need = ds->len + extra + 1;
+    if (need <= ds->cap) return 0;
+    size_t ncap = ds->cap ? ds->cap : 128;
+    while (ncap < need) {
+        if (ncap > SIZE_MAX / 2) {
+            ncap = need;
+            break;
+        }
+        ncap *= 2;
+    }
     char *nd = (char *)realloc(ds->data, ncap);
     if (!nd) return -1;
     ds->data = nd;
@@ -620,6 +629,12 @@ typedef int   (*fir_ssl_connect_fn)(void *);
 typedef int   (*fir_ssl_write_fn)(void *, const void *, int);
 typedef int   (*fir_ssl_read_fn)(void *, void *, int);
 typedef int   (*fir_ssl_shutdown_fn)(void *);
+typedef int   (*fir_ssl_ctx_set_default_verify_paths_fn)(void *);
+typedef void  (*fir_ssl_ctx_set_verify_fn)(void *, int, void *);
+typedef int   (*fir_ssl_set1_host_fn)(void *, const char *);
+typedef long  (*fir_ssl_get_verify_result_fn)(const void *);
+typedef void *(*fir_ssl_get_peer_cert_fn)(const void *);
+typedef void  (*fir_x509_free_fn)(void *);
 
 typedef struct {
     int loaded;
@@ -629,11 +644,17 @@ typedef struct {
     fir_tls_method_fn tls_client_method;
     fir_ssl_ctx_new_fn ssl_ctx_new;
     fir_ssl_ctx_free_fn ssl_ctx_free;
+    fir_ssl_ctx_set_default_verify_paths_fn ssl_ctx_set_default_verify_paths;
+    fir_ssl_ctx_set_verify_fn ssl_ctx_set_verify;
     fir_ssl_new_fn ssl_new;
     fir_ssl_free_fn ssl_free;
     fir_ssl_set_fd_fn ssl_set_fd;
+    fir_ssl_set1_host_fn ssl_set1_host;
     fir_ssl_ctrl_fn ssl_ctrl;
     fir_ssl_connect_fn ssl_connect;
+    fir_ssl_get_verify_result_fn ssl_get_verify_result;
+    fir_ssl_get_peer_cert_fn ssl_get_peer_cert;
+    fir_x509_free_fn x509_free;
     fir_ssl_write_fn ssl_write;
     fir_ssl_read_fn ssl_read;
     fir_ssl_shutdown_fn ssl_shutdown;
@@ -672,10 +693,33 @@ static int fir_ossl_load(void) {
     fir_ossl.ssl_write    = (fir_ssl_write_fn)dlsym(fir_ossl.ssl_handle, "SSL_write");
     fir_ossl.ssl_read     = (fir_ssl_read_fn)dlsym(fir_ossl.ssl_handle, "SSL_read");
     fir_ossl.ssl_shutdown = (fir_ssl_shutdown_fn)dlsym(fir_ossl.ssl_handle, "SSL_shutdown");
+    fir_ossl.ssl_ctx_set_default_verify_paths =
+        (fir_ssl_ctx_set_default_verify_paths_fn)dlsym(fir_ossl.ssl_handle, "SSL_CTX_set_default_verify_paths");
+    fir_ossl.ssl_ctx_set_verify =
+        (fir_ssl_ctx_set_verify_fn)dlsym(fir_ossl.ssl_handle, "SSL_CTX_set_verify");
+    fir_ossl.ssl_set1_host =
+        (fir_ssl_set1_host_fn)dlsym(fir_ossl.ssl_handle, "SSL_set1_host");
+    fir_ossl.ssl_get_verify_result =
+        (fir_ssl_get_verify_result_fn)dlsym(fir_ossl.ssl_handle, "SSL_get_verify_result");
+    fir_ossl.ssl_get_peer_cert =
+        (fir_ssl_get_peer_cert_fn)dlsym(fir_ossl.ssl_handle, "SSL_get1_peer_certificate");
+    if (!fir_ossl.ssl_get_peer_cert) {
+        fir_ossl.ssl_get_peer_cert =
+            (fir_ssl_get_peer_cert_fn)dlsym(fir_ossl.ssl_handle, "SSL_get_peer_certificate");
+    }
+    fir_ossl.x509_free = fir_ossl.crypto_handle
+        ? (fir_x509_free_fn)dlsym(fir_ossl.crypto_handle, "X509_free")
+        : NULL;
+    if (!fir_ossl.x509_free) {
+        fir_ossl.x509_free = (fir_x509_free_fn)dlsym(fir_ossl.ssl_handle, "X509_free");
+    }
 
     if (!fir_ossl.tls_client_method || !fir_ossl.ssl_ctx_new || !fir_ossl.ssl_ctx_free ||
+        !fir_ossl.ssl_ctx_set_default_verify_paths || !fir_ossl.ssl_ctx_set_verify ||
         !fir_ossl.ssl_new || !fir_ossl.ssl_free || !fir_ossl.ssl_set_fd ||
-        !fir_ossl.ssl_connect || !fir_ossl.ssl_write || !fir_ossl.ssl_read) {
+        !fir_ossl.ssl_set1_host || !fir_ossl.ssl_connect ||
+        !fir_ossl.ssl_get_verify_result || !fir_ossl.ssl_get_peer_cert || !fir_ossl.x509_free ||
+        !fir_ossl.ssl_write || !fir_ossl.ssl_read) {
         return -1;
     }
     fir_ossl.ok = 1;
@@ -818,16 +862,21 @@ static int fir_http_decode_chunked(const char *in, size_t in_len, char **out_buf
         int has_hex = 0;
         while (pos < in_len) {
             char c = in[pos];
-            if (c >= '0' && c <= '9') { chunk_sz = (chunk_sz << 4) | (size_t)(c - '0'); has_hex = 1; pos++; }
-            else if (c >= 'a' && c <= 'f') { chunk_sz = (chunk_sz << 4) | (size_t)(c - 'a' + 10); has_hex = 1; pos++; }
-            else if (c >= 'A' && c <= 'F') { chunk_sz = (chunk_sz << 4) | (size_t)(c - 'A' + 10); has_hex = 1; pos++; }
+            size_t digit = 0;
+            if (c >= '0' && c <= '9') { digit = (size_t)(c - '0'); }
+            else if (c >= 'a' && c <= 'f') { digit = (size_t)(c - 'a' + 10); }
+            else if (c >= 'A' && c <= 'F') { digit = (size_t)(c - 'A' + 10); }
             else break;
+            if (chunk_sz > (SIZE_MAX >> 4)) { free(ds.data); return -1; }
+            chunk_sz = (chunk_sz << 4) | digit;
+            has_hex = 1;
+            pos++;
         }
         if (!has_hex) break;
         while (pos < in_len && in[pos] != '\n') pos++;
         if (pos < in_len && in[pos] == '\n') pos++;
         if (chunk_sz == 0) break;
-        if (pos + chunk_sz > in_len) chunk_sz = in_len - pos;
+        if (chunk_sz > in_len - pos) chunk_sz = in_len - pos;
         if (fir_ds_append(&ds, in + pos, chunk_sz) != 0) { free(ds.data); return -1; }
         pos += chunk_sz;
         if (pos + 1 < in_len && in[pos] == '\r' && in[pos + 1] == '\n') pos += 2;
@@ -914,6 +963,14 @@ static uint64_t fir_http_accept_reply(uint64_t srv_h, uint64_t status, uint64_t 
     return req_body_h;
 }
 
+static int fir_str_has_bad_http_chars(const char *s, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c == 0x7F) return 1;
+    }
+    return 0;
+}
+
 static int fir_parse_url(
     const char *url, size_t ulen,
     int *out_is_https,
@@ -939,6 +996,7 @@ static int fir_parse_url(
     while (hend < ulen && url[hend] != '/' && url[hend] != ':') hend++;
     size_t hlen = hend - hstart;
     if (hlen == 0 || hlen >= host_cap) return -1;
+    if (fir_str_has_bad_http_chars(url + hstart, hlen)) return -1;
     memcpy(host, url + hstart, hlen);
     host[hlen] = '\0';
 
@@ -955,9 +1013,11 @@ static int fir_parse_url(
         *out_port = (uint16_t)port;
     }
 
-    if (p < ulen && url[p] == '/') {
+    if (p < ulen) {
+        if (url[p] != '/') return -1;
         size_t plen = ulen - p;
         if (plen >= path_cap) return -1;
+        if (fir_str_has_bad_http_chars(url + p, plen)) return -1;
         memcpy(path, url + p, plen);
         path[plen] = '\0';
     } else {
@@ -1003,6 +1063,10 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
     if (fir_parse_url(url, ulen, &is_https, host, sizeof(host), &port, path, sizeof(path)) != 0) {
         return 0ULL;
     }
+    if (fir_str_has_bad_http_chars(host, strlen(host)) ||
+        fir_str_has_bad_http_chars(path, strlen(path))) {
+        return 0ULL;
+    }
 
     int sock = -1;
 #ifdef _WIN32
@@ -1031,6 +1095,22 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
     }
     if (sock < 0) return 0ULL;
 
+#ifdef _WIN32
+    {
+        DWORD tv_ms = 15000;
+        (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv_ms, sizeof(tv_ms));
+        (void)setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv_ms, sizeof(tv_ms));
+    }
+#else
+    {
+        struct timeval tv;
+        tv.tv_sec = 15;
+        tv.tv_usec = 0;
+        (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        (void)setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    }
+#endif
+
     /* Build HTTP/1.1 request */
     FirDynStr req = { NULL, 0, 0 };
     char req_hdr[3072];
@@ -1056,7 +1136,7 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
             path, host, (unsigned)port
         );
     }
-    if (n <= 0 || fir_ds_append(&req, req_hdr, (size_t)n) != 0 ||
+    if (n <= 0 || (size_t)n >= sizeof(req_hdr) || fir_ds_append(&req, req_hdr, (size_t)n) != 0 ||
         (blen > 0 && fir_ds_append(&req, body, blen) != 0)) {
         free(req.data);
 #ifdef _WIN32
@@ -1067,8 +1147,10 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
         return 0ULL;
     }
 
+    const size_t FIR_HTTP_MAX_RESP_BYTES = 32u * 1024u * 1024u;
     FirDynStr raw = { NULL, 0, 0 };
     char rbuf[4096];
+    int resp_overflow = 0;
 
     if (is_https) {
 #ifndef _WIN32
@@ -1079,12 +1161,26 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
         }
         void *ctx = fir_ossl.ssl_ctx_new(fir_ossl.tls_client_method());
         if (!ctx) { free(req.data); close(sock); return 0ULL; }
+        if (fir_ossl.ssl_ctx_set_default_verify_paths(ctx) != 1) {
+            fir_ossl.ssl_ctx_free(ctx);
+            free(req.data);
+            close(sock);
+            return 0ULL;
+        }
+        fir_ossl.ssl_ctx_set_verify(ctx, 1 /* SSL_VERIFY_PEER */, NULL);
         void *ssl = fir_ossl.ssl_new(ctx);
         if (!ssl) { fir_ossl.ssl_ctx_free(ctx); free(req.data); close(sock); return 0ULL; }
         fir_ossl.ssl_set_fd(ssl, sock);
         if (fir_ossl.ssl_ctrl) {
             /* SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0 */
             (void)fir_ossl.ssl_ctrl(ssl, 55, 0, (void *)host);
+        }
+        if (fir_ossl.ssl_set1_host(ssl, host) != 1) {
+            fir_ossl.ssl_free(ssl);
+            fir_ossl.ssl_ctx_free(ctx);
+            free(req.data);
+            close(sock);
+            return 0ULL;
         }
         if (fir_ossl.ssl_connect(ssl) <= 0) {
             fir_ossl.ssl_free(ssl);
@@ -1093,6 +1189,19 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
             close(sock);
             return 0ULL;
         }
+        void *peer_cert = fir_ossl.ssl_get_peer_cert(ssl);
+        long verify_res = fir_ossl.ssl_get_verify_result(ssl);
+        if (!peer_cert || verify_res != 0L) {
+            if (peer_cert) fir_ossl.x509_free(peer_cert);
+            if (fir_ossl.ssl_shutdown) (void)fir_ossl.ssl_shutdown(ssl);
+            fir_ossl.ssl_free(ssl);
+            fir_ossl.ssl_ctx_free(ctx);
+            free(req.data);
+            close(sock);
+            return 0ULL;
+        }
+        fir_ossl.x509_free(peer_cert);
+
         size_t sent = 0;
         while (sent < req.len) {
             int w = fir_ossl.ssl_write(ssl, req.data + sent, (int)(req.len - sent));
@@ -1103,7 +1212,14 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
             for (;;) {
                 int r = fir_ossl.ssl_read(ssl, rbuf, (int)sizeof(rbuf));
                 if (r <= 0) break;
-                if (fir_ds_append(&raw, rbuf, (size_t)r) != 0) break;
+                if ((size_t)r > FIR_HTTP_MAX_RESP_BYTES - raw.len) {
+                    resp_overflow = 1;
+                    break;
+                }
+                if (fir_ds_append(&raw, rbuf, (size_t)r) != 0) {
+                    resp_overflow = 1;
+                    break;
+                }
             }
         }
         if (fir_ossl.ssl_shutdown) (void)fir_ossl.ssl_shutdown(ssl);
@@ -1120,7 +1236,14 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
             for (;;) {
                 ssize_t r = recv(sock, rbuf, sizeof(rbuf), 0);
                 if (r <= 0) break;
-                if (fir_ds_append(&raw, rbuf, (size_t)r) != 0) break;
+                if ((size_t)r > FIR_HTTP_MAX_RESP_BYTES - raw.len) {
+                    resp_overflow = 1;
+                    break;
+                }
+                if (fir_ds_append(&raw, rbuf, (size_t)r) != 0) {
+                    resp_overflow = 1;
+                    break;
+                }
             }
         }
 #ifdef _WIN32
@@ -1131,7 +1254,7 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
     }
     free(req.data);
 
-    if (!raw.data || raw.len == 0) {
+    if (resp_overflow || !raw.data || raw.len == 0) {
         free(raw.data);
         return 0ULL;
     }
