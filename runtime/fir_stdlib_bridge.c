@@ -579,6 +579,22 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { _st[_sp++] = fir_vk_print_info(); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_shutdown")) {
                 sb_append_cstr(out, "    { _st[_sp++] = fir_vk_shutdown(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_open")) {
+                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_open(_a0, _a1); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_begin")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_begin(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_camera")) {
+                sb_append_cstr(out, "    { uint64_t _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_camera(_a0, _a1, _a2, _a3, _a4); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_cube")) {
+                sb_append_cstr(out, "    { uint64_t _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_cube(_a0, _a1, _a2, _a3); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_box")) {
+                sb_append_cstr(out, "    { uint64_t _a6 = _st[--_sp], _a5 = _st[--_sp], _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_box(_a0, _a1, _a2, _a3, _a4, _a5, _a6); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_present")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_present(); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_key")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_key(_a0); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_close")) {
+                sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_close(); }\n");
             } else {
                 int found = -1;
                 for (int fi = 0; fi < n_fns; fi++) {

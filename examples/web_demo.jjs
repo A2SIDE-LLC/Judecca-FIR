@@ -1,0 +1,57 @@
+// JUDECCA FIR - Pure .jjs WebAssembly 1.0 Canvas 2D Demo with Silent Decoy Gate
+// Authorized domain: "localhost" (FNV-1a 64-bit = 0xdb3f053403ad937a)
+// On an unauthorized domain, silently renders a decoy pattern and returns a decoy code.
+
+const AUTH_DOMAIN_HASH = 0xdb3f053403ad937a;
+
+function draw_judecca_emblem(ox, oy) {
+    // Crisp dark slate backdrop + geometric JUDECCA emblem bars
+    web_clear(0x0b1020);
+
+    // Outer frame
+    web_rect(ox - 20, oy - 20, 440, 260, 0x131c31);
+    web_rect(ox - 16, oy - 16, 432, 252, 0x0f172a);
+
+    // Ascending cyan/gold accent blocks
+    for (let i = 0; i < 8; i = i + 1) {
+        let bx = ox + i * 50;
+        let bh = 36 + i * 20;
+        let by = oy + 200 - bh;
+        let color = 0x38bdf8;
+        if ((i & 1) == 1) {
+            color = 0xf59e0b;
+        }
+        web_rect(bx, by, 34, bh, color);
+    }
+
+    // Center emblem crest ("J" + FIR seal bar)
+    web_rect(ox + 150, oy + 24, 100, 14, 0xe2e8f0);
+    web_rect(ox + 193, oy + 38, 14, 72, 0xe2e8f0);
+    web_rect(ox + 158, oy + 96, 49, 14, 0xe2e8f0);
+    web_rect(ox + 158, oy + 76, 14, 20, 0x22d3ee);
+    return 1001;
+}
+
+function draw_decoy_pattern(ox, oy) {
+    // Silent decoy: muted broken blocks, zero errors thrown
+    web_clear(0x141414);
+    for (let i = 0; i < 4; i = i + 1) {
+        let bx = ox + i * 95;
+        let by = oy + 60 + (i * 19);
+        web_rect(bx, by, 48, 22, 0x3f3f46);
+    }
+    return 4040;
+}
+
+function main() {
+    let ok = fir_decoy_guard(AUTH_DOMAIN_HASH);
+    if (ok == 1) {
+        let code = draw_judecca_emblem(200, 140);
+        web_log(code);
+        return code;
+    } else {
+        let decoy = draw_decoy_pattern(180, 160);
+        web_log(decoy);
+        return decoy;
+    }
+}

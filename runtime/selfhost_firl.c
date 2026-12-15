@@ -693,6 +693,7 @@ static int cmd_build_fir(int argc, char **argv) {
     const char *target = "linux-x86_64";
     const char *lease_spec = NULL;
     const char *key_hex = NULL;
+    const char *web_out_dir = NULL;
     int fir_mode = 0;
 
     for (int i = 2; i < argc; i++) {
@@ -706,6 +707,8 @@ static int cmd_build_fir(int argc, char **argv) {
             lease_spec = argv[++i];
         } else if (strcmp(argv[i], "--fir-key-hex") == 0 && i + 1 < argc) {
             key_hex = argv[++i];
+        } else if (strcmp(argv[i], "--web-out") == 0 && i + 1 < argc) {
+            web_out_dir = argv[++i];
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "unknown build option: %s\n", argv[i]);
             return 2;
@@ -719,9 +722,22 @@ static int cmd_build_fir(int argc, char **argv) {
         }
     }
 
+    int is_wasm_target = (strcmp(target, "wasm32") == 0 ||
+                          strcmp(target, "wasm32-unknown-unknown") == 0 ||
+                          strcmp(target, "wasm") == 0);
+    if (is_wasm_target) {
+        if (!in_path || (!out_path && !web_out_dir)) {
+            fprintf(stderr,
+                "Usage: %s build <in.jds|in.jjs> --target wasm32 [-o <out.wasm>] [--web-out <dir>]\n",
+                argv[0]);
+            return 2;
+        }
+        return fir_build_wasm(in_path, out_path, web_out_dir);
+    }
+
     if (!in_path || !out_path) {
         fprintf(stderr,
-            "Usage: %s build <in> -o <out> [--fir] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n",
+            "Usage: %s build <in> -o <out> [--fir] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n",
             argv[0]);
         return 2;
     }

@@ -1,0 +1,1793 @@
+/*
+ * JUDECCA FIR - Pure C99 WebAssembly 1.0 Binary Emitter & .jds/.jjs Frontend
+ * Zero Rust, zero LLVM, zero Emscripten.
+ *
+ * Emits 100% W3C WebAssembly 1.0 spec-compliant .wasm binaries with:
+ *   - Personal Forge (FIRF1) key-bound constant obfuscation & fir_forge_id()
+ *   - Silent domain-bound decoy gate: fir_entry(domain_hash) + fir_decoy_guard(expected)
+ *   - Canvas 2D / Host imports: web_clear, web_rect, web_log, web_domain_hash
+ *   - Optional --web-out <dir> minimal HTML + JS loader bundle
+ */
+
+#ifndef JUDECCA_FIR_WASM_EMIT_C
+#define JUDECCA_FIR_WASM_EMIT_C
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+/* --------------------------------------------------------------------------
+ * Dynamic byte buffer + LEB128 encoders
+ * -------------------------------------------------------------------------- */
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+} WasmBuf;
+
+static void wasm_buf_init(WasmBuf *b) {
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+}
+
+static void wasm_buf_free(WasmBuf *b) {
+    free(b->data);
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+}
+
+static int wasm_buf_reserve(WasmBuf *b, size_t extra) {
+    if (b->len + extra <= b->cap) return 0;
+    size_t ncap = b->cap ? b->cap * 2 : 256;
+    while (ncap < b->len + extra) ncap *= 2;
+    uint8_t *nd = (uint8_t *)realloc(b->data, ncap);
+    if (!nd) return -1;
+    b->data = nd;
+    b->cap = ncap;
+    return 0;
+}
+
+static void wasm_buf_push(WasmBuf *b, uint8_t v) {
+    if (wasm_buf_reserve(b, 1) == 0) {
+        b->data[b->len++] = v;
+    }
+}
+
+static void wasm_buf_append(WasmBuf *b, const void *src, size_t n) {
+    if (n == 0) return;
+    if (wasm_buf_reserve(b, n) == 0) {
+        memcpy(b->data + b->len, src, n);
+        b->len += n;
+    }
+}
+
+static void wasm_buf_uleb32(WasmBuf *b, uint32_t v) {
+    do {
+        uint8_t byte = (uint8_t)(v & 0x7fu);
+        v >>= 7;
+        if (v != 0) byte |= 0x80u;
+        wasm_buf_push(b, byte);
+    } while (v != 0);
+}
+
+static void wasm_buf_sleb32(WasmBuf *b, int32_t v) {
+    for (;;) {
+        uint8_t byte = (uint8_t)(v & 0x7f);
+        int neg = v < 0;
+        uint32_t uv = (uint32_t)v;
+        uv = (uv >> 7) | (neg ? (~0u << 25) : 0u);
+        v = (int32_t)uv;
+        int sign_bit = (byte & 0x40) != 0;
+        if ((v == 0 && !sign_bit) || (v == -1 && sign_bit)) {
+            wasm_buf_push(b, byte);
+            break;
+        }
+        wasm_buf_push(b, (uint8_t)(byte | 0x80u));
+    }
+}
+
+static void wasm_buf_sleb64(WasmBuf *b, int64_t v) {
+    for (;;) {
+        uint8_t byte = (uint8_t)(v & 0x7f);
+        int neg = v < 0;
+        uint64_t uv = (uint64_t)v;
+        uv = (uv >> 7) | (neg ? (~0ULL << 57) : 0ULL);
+        v = (int64_t)uv;
+        int sign_bit = (byte & 0x40) != 0;
+        if ((v == 0 && !sign_bit) || (v == -1 && sign_bit)) {
+            wasm_buf_push(b, byte);
+            break;
+        }
+        wasm_buf_push(b, (uint8_t)(byte | 0x80u));
+    }
+}
+
+static void wasm_buf_str(WasmBuf *b, const char *s) {
+    size_t n = strlen(s);
+    wasm_buf_uleb32(b, (uint32_t)n);
+    wasm_buf_append(b, s, n);
+}
+
+static void wasm_emit_section(WasmBuf *out, uint8_t sec_id, const WasmBuf *payload) {
+    wasm_buf_push(out, sec_id);
+    wasm_buf_uleb32(out, (uint32_t)payload->len);
+    wasm_buf_append(out, payload->data, payload->len);
+}
+
+/* --------------------------------------------------------------------------
+ * Personal Forge (FIRF1) key derivation
+ * -------------------------------------------------------------------------- */
+
+static uint64_t wasm_fnv1a64(const uint8_t *data, size_t len) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)data[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+static uint64_t wasm_splitmix64(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static void wasm_derive_forge_keys(uint64_t *out_key, uint64_t *out_forge_id) {
+    const char *env_key = getenv("JUDECCA_FIR_FORGE_KEY");
+    const char *seed_str = (env_key && env_key[0] != '\0')
+        ? env_key
+        : "JUDECCA-FIR-PERSONAL-FORGE-DEFAULT-V1";
+    uint64_t h = wasm_fnv1a64((const uint8_t *)seed_str, strlen(seed_str));
+    uint64_t k = wasm_splitmix64(h ^ 0x4649524631574153ULL); /* "FIRF1WAS" */
+    uint64_t id = wasm_splitmix64(k ^ 0x4a55444543434131ULL); /* "JUDECCA1" */
+    *out_key = k;
+    *out_forge_id = id;
+}
+
+/* --------------------------------------------------------------------------
+ * Lexer for .jjs and .jds
+ * -------------------------------------------------------------------------- */
+
+typedef enum {
+    WTOK_EOF = 0,
+    WTOK_IDENT,
+    WTOK_INT,
+    WTOK_KW_FUNCTION,
+    WTOK_KW_FN,
+    WTOK_KW_PUB,
+    WTOK_KW_LET,
+    WTOK_KW_CONST,
+    WTOK_KW_MUT,
+    WTOK_KW_IF,
+    WTOK_KW_ELSE,
+    WTOK_KW_WHILE,
+    WTOK_KW_FOR,
+    WTOK_KW_RETURN,
+    WTOK_KW_BREAK,
+    WTOK_KW_CONTINUE,
+    WTOK_KW_TRUE,
+    WTOK_KW_FALSE,
+    WTOK_KW_EXPORT,
+    WTOK_LPAREN,
+    WTOK_RPAREN,
+    WTOK_LBRACE,
+    WTOK_RBRACE,
+    WTOK_COMMA,
+    WTOK_SEMI,
+    WTOK_COLON,
+    WTOK_ARROW,      /* -> */
+    WTOK_ASSIGN,     /* = */
+    WTOK_PLUS_EQ,    /* += */
+    WTOK_MINUS_EQ,   /* -= */
+    WTOK_STAR_EQ,    /* *= */
+    WTOK_SLASH_EQ,   /* /= */
+    WTOK_PLUS_PLUS,  /* ++ */
+    WTOK_MINUS_MINUS,/* -- */
+    WTOK_PLUS,
+    WTOK_MINUS,
+    WTOK_STAR,
+    WTOK_SLASH,
+    WTOK_PERCENT,
+    WTOK_AMP,
+    WTOK_PIPE,
+    WTOK_CARET,
+    WTOK_TILDE,
+    WTOK_BANG,
+    WTOK_AND_AND,
+    WTOK_OR_OR,
+    WTOK_SHL,
+    WTOK_SHR,
+    WTOK_EQ,
+    WTOK_NE,
+    WTOK_LT,
+    WTOK_LE,
+    WTOK_GT,
+    WTOK_GE
+} WTokKind;
+
+typedef struct {
+    WTokKind kind;
+    char text[128];
+    uint64_t ival;
+    int line;
+} WTok;
+
+typedef struct {
+    const char *src;
+    size_t len;
+    size_t pos;
+    int line;
+    WTok cur;
+    WTok peek;
+    int has_peek;
+    int err;
+    char err_msg[256];
+} WLexer;
+
+static void wlex_error(WLexer *lx, const char *msg) {
+    if (!lx->err) {
+        lx->err = 1;
+        snprintf(lx->err_msg, sizeof(lx->err_msg), "line %d: %s", lx->line, msg);
+    }
+}
+
+static void wlex_skip_ws(WLexer *lx) {
+    while (lx->pos < lx->len) {
+        char c = lx->src[lx->pos];
+        if (c == ' ' || c == '\t' || c == '\r') {
+            lx->pos++;
+        } else if (c == '\n') {
+            lx->pos++;
+            lx->line++;
+        } else if (c == '/' && lx->pos + 1 < lx->len && lx->src[lx->pos + 1] == '/') {
+            lx->pos += 2;
+            while (lx->pos < lx->len && lx->src[lx->pos] != '\n') lx->pos++;
+        } else if (c == '/' && lx->pos + 1 < lx->len && lx->src[lx->pos + 1] == '*') {
+            lx->pos += 2;
+            while (lx->pos + 1 < lx->len &&
+                   !(lx->src[lx->pos] == '*' && lx->src[lx->pos + 1] == '/')) {
+                if (lx->src[lx->pos] == '\n') lx->line++;
+                lx->pos++;
+            }
+            if (lx->pos + 1 < lx->len) lx->pos += 2;
+        } else {
+            break;
+        }
+    }
+}
+
+static WTok wlex_read_tok(WLexer *lx) {
+    WTok t;
+    memset(&t, 0, sizeof(t));
+    wlex_skip_ws(lx);
+    t.line = lx->line;
+    if (lx->pos >= lx->len) {
+        t.kind = WTOK_EOF;
+        return t;
+    }
+
+    char c = lx->src[lx->pos];
+    char n = (lx->pos + 1 < lx->len) ? lx->src[lx->pos + 1] : '\0';
+
+    /* Identifier or keyword */
+    if (isalpha((unsigned char)c) || c == '_') {
+        size_t start = lx->pos;
+        while (lx->pos < lx->len &&
+               (isalnum((unsigned char)lx->src[lx->pos]) || lx->src[lx->pos] == '_')) {
+            lx->pos++;
+        }
+        size_t nlen = lx->pos - start;
+        if (nlen >= sizeof(t.text)) nlen = sizeof(t.text) - 1;
+        memcpy(t.text, lx->src + start, nlen);
+        t.text[nlen] = '\0';
+
+        if (strcmp(t.text, "function") == 0) t.kind = WTOK_KW_FUNCTION;
+        else if (strcmp(t.text, "fn") == 0) t.kind = WTOK_KW_FN;
+        else if (strcmp(t.text, "pub") == 0) t.kind = WTOK_KW_PUB;
+        else if (strcmp(t.text, "let") == 0) t.kind = WTOK_KW_LET;
+        else if (strcmp(t.text, "const") == 0) t.kind = WTOK_KW_CONST;
+        else if (strcmp(t.text, "mut") == 0) t.kind = WTOK_KW_MUT;
+        else if (strcmp(t.text, "if") == 0) t.kind = WTOK_KW_IF;
+        else if (strcmp(t.text, "else") == 0) t.kind = WTOK_KW_ELSE;
+        else if (strcmp(t.text, "while") == 0) t.kind = WTOK_KW_WHILE;
+        else if (strcmp(t.text, "for") == 0) t.kind = WTOK_KW_FOR;
+        else if (strcmp(t.text, "return") == 0) t.kind = WTOK_KW_RETURN;
+        else if (strcmp(t.text, "break") == 0) t.kind = WTOK_KW_BREAK;
+        else if (strcmp(t.text, "continue") == 0) t.kind = WTOK_KW_CONTINUE;
+        else if (strcmp(t.text, "true") == 0) { t.kind = WTOK_KW_TRUE; t.ival = 1; }
+        else if (strcmp(t.text, "false") == 0) { t.kind = WTOK_KW_FALSE; t.ival = 0; }
+        else if (strcmp(t.text, "export") == 0) t.kind = WTOK_KW_EXPORT;
+        else t.kind = WTOK_IDENT;
+        return t;
+    }
+
+    /* Integer literal (decimal, 0x hex, 0b binary, optional _ separators and type suffix) */
+    if (isdigit((unsigned char)c)) {
+        uint64_t val = 0;
+        if (c == '0' && (n == 'x' || n == 'X')) {
+            lx->pos += 2;
+            while (lx->pos < lx->len) {
+                char ch = lx->src[lx->pos];
+                if (ch == '_') { lx->pos++; continue; }
+                if (ch >= '0' && ch <= '9') { val = (val << 4) | (uint64_t)(ch - '0'); lx->pos++; }
+                else if (ch >= 'a' && ch <= 'f') { val = (val << 4) | (uint64_t)(ch - 'a' + 10); lx->pos++; }
+                else if (ch >= 'A' && ch <= 'F') { val = (val << 4) | (uint64_t)(ch - 'A' + 10); lx->pos++; }
+                else break;
+            }
+        } else if (c == '0' && (n == 'b' || n == 'B')) {
+            lx->pos += 2;
+            while (lx->pos < lx->len) {
+                char ch = lx->src[lx->pos];
+                if (ch == '_') { lx->pos++; continue; }
+                if (ch == '0' || ch == '1') { val = (val << 1) | (uint64_t)(ch - '0'); lx->pos++; }
+                else break;
+            }
+        } else {
+            while (lx->pos < lx->len) {
+                char ch = lx->src[lx->pos];
+                if (ch == '_') { lx->pos++; continue; }
+                if (ch >= '0' && ch <= '9') { val = val * 10ULL + (uint64_t)(ch - '0'); lx->pos++; }
+                else break;
+            }
+        }
+        /* Skip optional Rust/JS BigInt numeric suffix (u64, i64, u32, i32, n) */
+        if (lx->pos < lx->len && (lx->src[lx->pos] == 'u' || lx->src[lx->pos] == 'i' || lx->src[lx->pos] == 'n')) {
+            while (lx->pos < lx->len && isalnum((unsigned char)lx->src[lx->pos])) lx->pos++;
+        }
+        t.kind = WTOK_INT;
+        t.ival = val;
+        return t;
+    }
+
+    /* Two-character operators */
+    if (c == '-' && n == '>') { lx->pos += 2; t.kind = WTOK_ARROW; return t; }
+    if (c == '=' && n == '=') { lx->pos += 2; t.kind = WTOK_EQ; return t; }
+    if (c == '!' && n == '=') { lx->pos += 2; t.kind = WTOK_NE; return t; }
+    if (c == '<' && n == '=') { lx->pos += 2; t.kind = WTOK_LE; return t; }
+    if (c == '>' && n == '=') { lx->pos += 2; t.kind = WTOK_GE; return t; }
+    if (c == '<' && n == '<') { lx->pos += 2; t.kind = WTOK_SHL; return t; }
+    if (c == '>' && n == '>') { lx->pos += 2; t.kind = WTOK_SHR; return t; }
+    if (c == '&' && n == '&') { lx->pos += 2; t.kind = WTOK_AND_AND; return t; }
+    if (c == '|' && n == '|') { lx->pos += 2; t.kind = WTOK_OR_OR; return t; }
+    if (c == '+' && n == '=') { lx->pos += 2; t.kind = WTOK_PLUS_EQ; return t; }
+    if (c == '-' && n == '=') { lx->pos += 2; t.kind = WTOK_MINUS_EQ; return t; }
+    if (c == '*' && n == '=') { lx->pos += 2; t.kind = WTOK_STAR_EQ; return t; }
+    if (c == '/' && n == '=') { lx->pos += 2; t.kind = WTOK_SLASH_EQ; return t; }
+    if (c == '+' && n == '+') { lx->pos += 2; t.kind = WTOK_PLUS_PLUS; return t; }
+    if (c == '-' && n == '-') { lx->pos += 2; t.kind = WTOK_MINUS_MINUS; return t; }
+
+    /* Single-character tokens */
+    lx->pos++;
+    switch (c) {
+        case '(': t.kind = WTOK_LPAREN; break;
+        case ')': t.kind = WTOK_RPAREN; break;
+        case '{': t.kind = WTOK_LBRACE; break;
+        case '}': t.kind = WTOK_RBRACE; break;
+        case ',': t.kind = WTOK_COMMA; break;
+        case ';': t.kind = WTOK_SEMI; break;
+        case ':': t.kind = WTOK_COLON; break;
+        case '=': t.kind = WTOK_ASSIGN; break;
+        case '+': t.kind = WTOK_PLUS; break;
+        case '-': t.kind = WTOK_MINUS; break;
+        case '*': t.kind = WTOK_STAR; break;
+        case '/': t.kind = WTOK_SLASH; break;
+        case '%': t.kind = WTOK_PERCENT; break;
+        case '&': t.kind = WTOK_AMP; break;
+        case '|': t.kind = WTOK_PIPE; break;
+        case '^': t.kind = WTOK_CARET; break;
+        case '~': t.kind = WTOK_TILDE; break;
+        case '!': t.kind = WTOK_BANG; break;
+        case '<': t.kind = WTOK_LT; break;
+        case '>': t.kind = WTOK_GT; break;
+        default: {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "unexpected character '%c' (0x%02x)", c, (unsigned char)c);
+            wlex_error(lx, msg);
+            t.kind = WTOK_EOF;
+            break;
+        }
+    }
+    return t;
+}
+
+static void wlex_init(WLexer *lx, const char *src, size_t len) {
+    memset(lx, 0, sizeof(*lx));
+    lx->src = src;
+    lx->len = len;
+    lx->line = 1;
+    lx->cur = wlex_read_tok(lx);
+}
+
+static void wlex_next(WLexer *lx) {
+    if (lx->has_peek) {
+        lx->cur = lx->peek;
+        lx->has_peek = 0;
+    } else {
+        lx->cur = wlex_read_tok(lx);
+    }
+}
+
+static WTok wlex_peek(WLexer *lx) {
+    if (!lx->has_peek) {
+        lx->peek = wlex_read_tok(lx);
+        lx->has_peek = 1;
+    }
+    return lx->peek;
+}
+
+static int wlex_expect(WLexer *lx, WTokKind k, const char *what) {
+    if (lx->cur.kind != k) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "expected %s", what);
+        wlex_error(lx, msg);
+        return -1;
+    }
+    wlex_next(lx);
+    return 0;
+}
+
+/* --------------------------------------------------------------------------
+ * Compiler state & symbol tables
+ * -------------------------------------------------------------------------- */
+
+#define WASM_MAX_FUNCS   128
+#define WASM_MAX_LOCALS  128
+#define WASM_MAX_PARAMS  16
+#define WASM_MAX_CONSTS  128
+#define WASM_MAX_LOOPS   32
+
+/* Fixed function indices:
+ *   0: env.web_clear(i32)
+ *   1: env.web_rect(i32, i32, i32, i32, i32)
+ *   2: env.web_log(i64)
+ *   3: env.web_domain_hash() -> i64
+ *   4: internal $fir_get_domain_hash() -> i64
+ *   5: export fir_forge_id() -> i64
+ *   6 .. 6+n-1: user functions
+ *   6+n: export fir_entry(i64) -> i64
+ */
+#define WASM_FN_WEB_CLEAR       0u
+#define WASM_FN_WEB_RECT        1u
+#define WASM_FN_WEB_LOG         2u
+#define WASM_FN_ENV_DOMAIN_HASH 3u
+#define WASM_FN_GET_DOMAIN_HASH 4u
+#define WASM_FN_FORGE_ID        5u
+#define WASM_FN_USER_BASE       6u
+
+typedef struct {
+    char name[128];
+    uint32_t arity;
+    uint32_t func_idx;
+    size_t body_pos; /* lexer byte offset of '{' */
+    int body_line;
+    char params[WASM_MAX_PARAMS][128];
+    WasmBuf code;
+    uint32_t extra_locals;
+} WFunc;
+
+typedef struct {
+    char name[128];
+    uint32_t local_idx;
+    int is_const;
+    uint64_t const_val;
+} WLocal;
+
+typedef struct {
+    char name[128];
+    uint64_t val;
+} WGlobalConst;
+
+typedef struct {
+    WFunc funcs[WASM_MAX_FUNCS];
+    uint32_t num_funcs;
+    int main_idx; /* index into funcs[] */
+
+    WGlobalConst gconsts[WASM_MAX_CONSTS];
+    uint32_t num_gconsts;
+
+    WLocal locals[WASM_MAX_LOCALS];
+    uint32_t num_locals;
+    uint32_t cur_num_params;
+
+    /* Control nesting depth for break/continue */
+    int ctrl_depth;
+    int loop_block_depth[WASM_MAX_LOOPS];
+    int loop_header_depth[WASM_MAX_LOOPS];
+    int loop_sp;
+
+    uint64_t forge_key;
+    uint64_t forge_id;
+} WCompiler;
+
+static void wcomp_emit_i64_const(WCompiler *c, WasmBuf *code, uint64_t val, int force_obfuscate) {
+    /* Obfuscate sensitive/large constants or forced constants using Personal Forge key */
+    if (force_obfuscate || val >= 0x10000ULL) {
+        uint64_t enc = val ^ c->forge_key;
+        wasm_buf_push(code, 0x42); /* i64.const */
+        wasm_buf_sleb64(code, (int64_t)enc);
+        wasm_buf_push(code, 0x42); /* i64.const */
+        wasm_buf_sleb64(code, (int64_t)c->forge_key);
+        wasm_buf_push(code, 0x85); /* i64.xor */
+    } else {
+        wasm_buf_push(code, 0x42); /* i64.const */
+        wasm_buf_sleb64(code, (int64_t)val);
+    }
+}
+
+static int wcomp_find_local(const WCompiler *c, const char *name) {
+    for (int i = (int)c->num_locals - 1; i >= 0; i--) {
+        if (strcmp(c->locals[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
+static int wcomp_find_gconst(const WCompiler *c, const char *name) {
+    for (uint32_t i = 0; i < c->num_gconsts; i++) {
+        if (strcmp(c->gconsts[i].name, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static int wcomp_find_func(const WCompiler *c, const char *name) {
+    for (uint32_t i = 0; i < c->num_funcs; i++) {
+        if (strcmp(c->funcs[i].name, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static uint32_t wcomp_add_local(WCompiler *c, WLexer *lx, const char *name, int is_const, uint64_t cval) {
+    if (c->num_locals >= WASM_MAX_LOCALS) {
+        wlex_error(lx, "too many local variables");
+        return 0;
+    }
+    uint32_t idx = c->num_locals++;
+    snprintf(c->locals[idx].name, sizeof(c->locals[idx].name), "%s", name);
+    c->locals[idx].local_idx = idx;
+    c->locals[idx].is_const = is_const;
+    c->locals[idx].const_val = cval;
+    return idx;
+}
+
+/* Skip optional Rust/JDS type annotation: `: ident` */
+static void wparse_skip_type(WLexer *lx) {
+    if (lx->cur.kind == WTOK_COLON) {
+        wlex_next(lx);
+        if (lx->cur.kind == WTOK_IDENT) {
+            wlex_next(lx);
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------
+ * Expression parser & bytecode emitter (always leaves 1 i64 on WASM stack)
+ * -------------------------------------------------------------------------- */
+
+static void wparse_expr(WCompiler *c, WLexer *lx, WasmBuf *code);
+
+/* Try to fold a simple constant argument (for fir_decoy_guard obfuscation) */
+static int wtry_const_ident(const WCompiler *c, const char *name, uint64_t *out) {
+    int li = wcomp_find_local(c, name);
+    if (li >= 0 && c->locals[li].is_const) {
+        *out = c->locals[li].const_val;
+        return 1;
+    }
+    int gi = wcomp_find_gconst(c, name);
+    if (gi >= 0) {
+        *out = c->gconsts[gi].val;
+        return 1;
+    }
+    return 0;
+}
+
+static void wparse_primary(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    if (lx->err) return;
+
+    if (lx->cur.kind == WTOK_INT || lx->cur.kind == WTOK_KW_TRUE || lx->cur.kind == WTOK_KW_FALSE) {
+        uint64_t v = lx->cur.ival;
+        wlex_next(lx);
+        wcomp_emit_i64_const(c, code, v, 0);
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_LPAREN) {
+        wlex_next(lx);
+        wparse_expr(c, lx, code);
+        wlex_expect(lx, WTOK_RPAREN, "')'");
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_IDENT) {
+        char name[128];
+        snprintf(name, sizeof(name), "%s", lx->cur.text);
+        wlex_next(lx);
+
+        /* Function call */
+        if (lx->cur.kind == WTOK_LPAREN) {
+            wlex_next(lx);
+
+            /* Built-in: web_clear(rgb) */
+            if (strcmp(name, "web_clear") == 0) {
+                wparse_expr(c, lx, code);
+                wasm_buf_push(code, 0xa7); /* i32.wrap_i64 */
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_WEB_CLEAR);
+                wasm_buf_push(code, 0x42); /* i64.const 0 */
+                wasm_buf_sleb64(code, 0);
+                return;
+            }
+
+            /* Built-in: web_rect(x, y, w, h, rgb) */
+            if (strcmp(name, "web_rect") == 0) {
+                for (int a = 0; a < 5; a++) {
+                    if (a > 0) wlex_expect(lx, WTOK_COMMA, "','");
+                    wparse_expr(c, lx, code);
+                    wasm_buf_push(code, 0xa7); /* i32.wrap_i64 */
+                }
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_WEB_RECT);
+                wasm_buf_push(code, 0x42); /* i64.const 0 */
+                wasm_buf_sleb64(code, 0);
+                return;
+            }
+
+            /* Built-in: web_log(val) */
+            if (strcmp(name, "web_log") == 0) {
+                wparse_expr(c, lx, code);
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_WEB_LOG);
+                wasm_buf_push(code, 0x42); /* i64.const 0 */
+                wasm_buf_sleb64(code, 0);
+                return;
+            }
+
+            /* Built-in: web_domain_hash() -> i64 */
+            if (strcmp(name, "web_domain_hash") == 0) {
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_GET_DOMAIN_HASH);
+                return;
+            }
+
+            /* Built-in: fir_forge_id() -> i64 */
+            if (strcmp(name, "fir_forge_id") == 0) {
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_FORGE_ID);
+                return;
+            }
+
+            /* Built-in: fir_decoy_guard(expected_hash) -> i64 (1 if match, 0 if decoy) */
+            if (strcmp(name, "fir_decoy_guard") == 0) {
+                /* Emit actual domain hash */
+                wasm_buf_push(code, 0x10); /* call $fir_get_domain_hash */
+                wasm_buf_uleb32(code, WASM_FN_GET_DOMAIN_HASH);
+
+                /* If expected_hash is a literal or known const, force Forge XOR obfuscation */
+                uint64_t expected_const = 0;
+                if (lx->cur.kind == WTOK_INT && wlex_peek(lx).kind == WTOK_RPAREN) {
+                    expected_const = lx->cur.ival;
+                    wlex_next(lx);
+                    wcomp_emit_i64_const(c, code, expected_const, 1);
+                } else if (lx->cur.kind == WTOK_IDENT && wlex_peek(lx).kind == WTOK_RPAREN &&
+                           wtry_const_ident(c, lx->cur.text, &expected_const)) {
+                    wlex_next(lx);
+                    wcomp_emit_i64_const(c, code, expected_const, 1);
+                } else {
+                    wparse_expr(c, lx, code);
+                }
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+
+                wasm_buf_push(code, 0x51); /* i64.eq -> i32 */
+                wasm_buf_push(code, 0xad); /* i64.extend_i32_u -> i64 */
+                return;
+            }
+
+            /* User-defined function call */
+            int fi = wcomp_find_func(c, name);
+            if (fi < 0) {
+                char msg[192];
+                snprintf(msg, sizeof(msg), "undefined function '%s'", name);
+                wlex_error(lx, msg);
+                return;
+            }
+            uint32_t nargs = 0;
+            if (lx->cur.kind != WTOK_RPAREN) {
+                for (;;) {
+                    wparse_expr(c, lx, code);
+                    nargs++;
+                    if (lx->cur.kind == WTOK_COMMA) {
+                        wlex_next(lx);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            wlex_expect(lx, WTOK_RPAREN, "')'");
+            if (nargs != c->funcs[fi].arity) {
+                char msg[192];
+                snprintf(msg, sizeof(msg), "function '%s' expects %u args, got %u",
+                         name, c->funcs[fi].arity, nargs);
+                wlex_error(lx, msg);
+                return;
+            }
+            wasm_buf_push(code, 0x10); /* call */
+            wasm_buf_uleb32(code, c->funcs[fi].func_idx);
+            return;
+        }
+
+        /* Local variable or global constant */
+        int li = wcomp_find_local(c, name);
+        if (li >= 0) {
+            wasm_buf_push(code, 0x20); /* local.get */
+            wasm_buf_uleb32(code, c->locals[li].local_idx);
+            return;
+        }
+        int gi = wcomp_find_gconst(c, name);
+        if (gi >= 0) {
+            wcomp_emit_i64_const(c, code, c->gconsts[gi].val, 0);
+            return;
+        }
+
+        char msg[192];
+        snprintf(msg, sizeof(msg), "undefined variable '%s'", name);
+        wlex_error(lx, msg);
+        return;
+    }
+
+    wlex_error(lx, "expected expression");
+}
+
+static void wparse_unary(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    if (lx->cur.kind == WTOK_MINUS) {
+        wlex_next(lx);
+        wasm_buf_push(code, 0x42); /* i64.const 0 */
+        wasm_buf_sleb64(code, 0);
+        wparse_unary(c, lx, code);
+        wasm_buf_push(code, 0x7d); /* i64.sub */
+        return;
+    }
+    if (lx->cur.kind == WTOK_PLUS) {
+        wlex_next(lx);
+        wparse_unary(c, lx, code);
+        return;
+    }
+    if (lx->cur.kind == WTOK_BANG) {
+        wlex_next(lx);
+        wparse_unary(c, lx, code);
+        wasm_buf_push(code, 0x50); /* i64.eqz -> i32 */
+        wasm_buf_push(code, 0xad); /* i64.extend_i32_u */
+        return;
+    }
+    if (lx->cur.kind == WTOK_TILDE) {
+        wlex_next(lx);
+        wparse_unary(c, lx, code);
+        wasm_buf_push(code, 0x42); /* i64.const -1 */
+        wasm_buf_sleb64(code, -1);
+        wasm_buf_push(code, 0x85); /* i64.xor */
+        return;
+    }
+    wparse_primary(c, lx, code);
+}
+
+static void wparse_mul(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_unary(c, lx, code);
+    while (!lx->err && (lx->cur.kind == WTOK_STAR || lx->cur.kind == WTOK_SLASH || lx->cur.kind == WTOK_PERCENT)) {
+        WTokKind op = lx->cur.kind;
+        wlex_next(lx);
+        wparse_unary(c, lx, code);
+        if (op == WTOK_STAR) wasm_buf_push(code, 0x7e);         /* i64.mul */
+        else if (op == WTOK_SLASH) wasm_buf_push(code, 0x7f);   /* i64.div_s */
+        else wasm_buf_push(code, 0x81);                         /* i64.rem_s */
+    }
+}
+
+static void wparse_add(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_mul(c, lx, code);
+    while (!lx->err && (lx->cur.kind == WTOK_PLUS || lx->cur.kind == WTOK_MINUS)) {
+        WTokKind op = lx->cur.kind;
+        wlex_next(lx);
+        wparse_mul(c, lx, code);
+        wasm_buf_push(code, (op == WTOK_PLUS) ? 0x7c : 0x7d); /* i64.add / i64.sub */
+    }
+}
+
+static void wparse_shift(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_add(c, lx, code);
+    while (!lx->err && (lx->cur.kind == WTOK_SHL || lx->cur.kind == WTOK_SHR)) {
+        WTokKind op = lx->cur.kind;
+        wlex_next(lx);
+        wparse_add(c, lx, code);
+        wasm_buf_push(code, (op == WTOK_SHL) ? 0x86 : 0x88); /* i64.shl / i64.shr_u */
+    }
+}
+
+static void wparse_rel(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_shift(c, lx, code);
+    while (!lx->err && (lx->cur.kind == WTOK_LT || lx->cur.kind == WTOK_LE ||
+                        lx->cur.kind == WTOK_GT || lx->cur.kind == WTOK_GE)) {
+        WTokKind op = lx->cur.kind;
+        wlex_next(lx);
+        wparse_shift(c, lx, code);
+        if (op == WTOK_LT) wasm_buf_push(code, 0x53);       /* i64.lt_s */
+        else if (op == WTOK_LE) wasm_buf_push(code, 0x57);  /* i64.le_s */
+        else if (op == WTOK_GT) wasm_buf_push(code, 0x55);  /* i64.gt_s */
+        else wasm_buf_push(code, 0x59);                     /* i64.ge_s */
+        wasm_buf_push(code, 0xad);                          /* i64.extend_i32_u */
+    }
+}
+
+static void wparse_eq(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_rel(c, lx, code);
+    while (!lx->err && (lx->cur.kind == WTOK_EQ || lx->cur.kind == WTOK_NE)) {
+        WTokKind op = lx->cur.kind;
+        wlex_next(lx);
+        wparse_rel(c, lx, code);
+        wasm_buf_push(code, (op == WTOK_EQ) ? 0x51 : 0x52); /* i64.eq / i64.ne */
+        wasm_buf_push(code, 0xad);                          /* i64.extend_i32_u */
+    }
+}
+
+static void wparse_bitand(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_eq(c, lx, code);
+    while (!lx->err && lx->cur.kind == WTOK_AMP) {
+        wlex_next(lx);
+        wparse_eq(c, lx, code);
+        wasm_buf_push(code, 0x83); /* i64.and */
+    }
+}
+
+static void wparse_bitxor(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_bitand(c, lx, code);
+    while (!lx->err && lx->cur.kind == WTOK_CARET) {
+        wlex_next(lx);
+        wparse_bitand(c, lx, code);
+        wasm_buf_push(code, 0x85); /* i64.xor */
+    }
+}
+
+static void wparse_bitor(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_bitxor(c, lx, code);
+    while (!lx->err && lx->cur.kind == WTOK_PIPE) {
+        wlex_next(lx);
+        wparse_bitxor(c, lx, code);
+        wasm_buf_push(code, 0x84); /* i64.or */
+    }
+}
+
+static void wparse_logand(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_bitor(c, lx, code);
+    while (!lx->err && lx->cur.kind == WTOK_AND_AND) {
+        wlex_next(lx);
+        wasm_buf_push(code, 0x50); /* i64.eqz */
+        wasm_buf_push(code, 0x45); /* i32.eqz -> lhs != 0 */
+        wasm_buf_push(code, 0x04); /* if (i64) */
+        wasm_buf_push(code, 0x7e);
+        c->ctrl_depth++;
+        wparse_bitor(c, lx, code);
+        wasm_buf_push(code, 0x50); /* i64.eqz */
+        wasm_buf_push(code, 0x45); /* i32.eqz */
+        wasm_buf_push(code, 0xad); /* i64.extend_i32_u */
+        wasm_buf_push(code, 0x05); /* else */
+        wasm_buf_push(code, 0x42); /* i64.const 0 */
+        wasm_buf_sleb64(code, 0);
+        wasm_buf_push(code, 0x0b); /* end */
+        c->ctrl_depth--;
+    }
+}
+
+static void wparse_logor(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_logand(c, lx, code);
+    while (!lx->err && lx->cur.kind == WTOK_OR_OR) {
+        wlex_next(lx);
+        wasm_buf_push(code, 0x50); /* i64.eqz */
+        wasm_buf_push(code, 0x45); /* i32.eqz -> lhs != 0 */
+        wasm_buf_push(code, 0x04); /* if (i64) */
+        wasm_buf_push(code, 0x7e);
+        c->ctrl_depth++;
+        wasm_buf_push(code, 0x42); /* i64.const 1 */
+        wasm_buf_sleb64(code, 1);
+        wasm_buf_push(code, 0x05); /* else */
+        wparse_logand(c, lx, code);
+        wasm_buf_push(code, 0x50); /* i64.eqz */
+        wasm_buf_push(code, 0x45); /* i32.eqz */
+        wasm_buf_push(code, 0xad); /* i64.extend_i32_u */
+        wasm_buf_push(code, 0x0b); /* end */
+        c->ctrl_depth--;
+    }
+}
+
+static void wparse_expr(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    wparse_logor(c, lx, code);
+}
+
+/* --------------------------------------------------------------------------
+ * Statement parser
+ * -------------------------------------------------------------------------- */
+
+static void wparse_block(WCompiler *c, WLexer *lx, WasmBuf *code);
+
+/* Parse assignment or var decl without trailing semicolon (used by normal stmts and for-init/step) */
+static void wparse_simple_stmt(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    if (lx->cur.kind == WTOK_KW_LET || lx->cur.kind == WTOK_KW_CONST) {
+        int is_const = (lx->cur.kind == WTOK_KW_CONST);
+        wlex_next(lx);
+        if (lx->cur.kind == WTOK_KW_MUT) wlex_next(lx);
+        if (lx->cur.kind != WTOK_IDENT) {
+            wlex_error(lx, "expected variable name");
+            return;
+        }
+        char vname[128];
+        snprintf(vname, sizeof(vname), "%s", lx->cur.text);
+        wlex_next(lx);
+        wparse_skip_type(lx);
+        wlex_expect(lx, WTOK_ASSIGN, "'='");
+
+        /* Track integer const value for fir_decoy_guard folding */
+        int tracked_const = 0;
+        uint64_t cval = 0;
+        if (is_const && lx->cur.kind == WTOK_INT &&
+            (wlex_peek(lx).kind == WTOK_SEMI || wlex_peek(lx).kind == WTOK_RPAREN)) {
+            tracked_const = 1;
+            cval = lx->cur.ival;
+        }
+
+        wparse_expr(c, lx, code);
+        uint32_t lidx = wcomp_add_local(c, lx, vname, tracked_const, cval);
+        wasm_buf_push(code, 0x21); /* local.set */
+        wasm_buf_uleb32(code, lidx);
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_IDENT) {
+        WTok pk = wlex_peek(lx);
+        if (pk.kind == WTOK_ASSIGN || pk.kind == WTOK_PLUS_EQ || pk.kind == WTOK_MINUS_EQ ||
+            pk.kind == WTOK_STAR_EQ || pk.kind == WTOK_SLASH_EQ ||
+            pk.kind == WTOK_PLUS_PLUS || pk.kind == WTOK_MINUS_MINUS) {
+            char vname[128];
+            snprintf(vname, sizeof(vname), "%s", lx->cur.text);
+            int li = wcomp_find_local(c, vname);
+            if (li < 0) {
+                char msg[192];
+                snprintf(msg, sizeof(msg), "cannot assign to undefined variable '%s'", vname);
+                wlex_error(lx, msg);
+                return;
+            }
+            wlex_next(lx); /* consume ident */
+            WTokKind op = lx->cur.kind;
+            wlex_next(lx); /* consume op */
+
+            if (op == WTOK_ASSIGN) {
+                wparse_expr(c, lx, code);
+            } else if (op == WTOK_PLUS_PLUS || op == WTOK_MINUS_MINUS) {
+                wasm_buf_push(code, 0x20); /* local.get */
+                wasm_buf_uleb32(code, c->locals[li].local_idx);
+                wasm_buf_push(code, 0x42); /* i64.const 1 */
+                wasm_buf_sleb64(code, 1);
+                wasm_buf_push(code, (op == WTOK_PLUS_PLUS) ? 0x7c : 0x7d);
+            } else {
+                wasm_buf_push(code, 0x20); /* local.get */
+                wasm_buf_uleb32(code, c->locals[li].local_idx);
+                wparse_expr(c, lx, code);
+                if (op == WTOK_PLUS_EQ) wasm_buf_push(code, 0x7c);
+                else if (op == WTOK_MINUS_EQ) wasm_buf_push(code, 0x7d);
+                else if (op == WTOK_STAR_EQ) wasm_buf_push(code, 0x7e);
+                else wasm_buf_push(code, 0x7f);
+            }
+            wasm_buf_push(code, 0x21); /* local.set */
+            wasm_buf_uleb32(code, c->locals[li].local_idx);
+            return;
+        }
+    }
+
+    /* Expression statement */
+    wparse_expr(c, lx, code);
+    wasm_buf_push(code, 0x1a); /* drop */
+}
+
+static void wparse_stmt(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    if (lx->err) return;
+
+    if (lx->cur.kind == WTOK_SEMI) {
+        wlex_next(lx);
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_LBRACE) {
+        wparse_block(c, lx, code);
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_KW_RETURN) {
+        wlex_next(lx);
+        if (lx->cur.kind == WTOK_SEMI || lx->cur.kind == WTOK_RBRACE) {
+            wasm_buf_push(code, 0x42); /* i64.const 0 */
+            wasm_buf_sleb64(code, 0);
+        } else {
+            wparse_expr(c, lx, code);
+        }
+        if (lx->cur.kind == WTOK_SEMI) wlex_next(lx);
+        wasm_buf_push(code, 0x0f); /* return */
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_KW_BREAK) {
+        wlex_next(lx);
+        if (lx->cur.kind == WTOK_SEMI) wlex_next(lx);
+        if (c->loop_sp <= 0) {
+            wlex_error(lx, "'break' outside of loop");
+            return;
+        }
+        uint32_t rel = (uint32_t)(c->ctrl_depth - c->loop_block_depth[c->loop_sp - 1]);
+        wasm_buf_push(code, 0x0c); /* br */
+        wasm_buf_uleb32(code, rel);
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_KW_CONTINUE) {
+        wlex_next(lx);
+        if (lx->cur.kind == WTOK_SEMI) wlex_next(lx);
+        if (c->loop_sp <= 0) {
+            wlex_error(lx, "'continue' outside of loop");
+            return;
+        }
+        uint32_t rel = (uint32_t)(c->ctrl_depth - c->loop_header_depth[c->loop_sp - 1]);
+        wasm_buf_push(code, 0x0c); /* br */
+        wasm_buf_uleb32(code, rel);
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_KW_IF) {
+        wlex_next(lx);
+        if (lx->cur.kind == WTOK_LPAREN) {
+            wlex_next(lx);
+            wparse_expr(c, lx, code);
+            wlex_expect(lx, WTOK_RPAREN, "')'");
+        } else {
+            wparse_expr(c, lx, code);
+        }
+        wasm_buf_push(code, 0x50); /* i64.eqz */
+        wasm_buf_push(code, 0x45); /* i32.eqz -> i32 truthy */
+        wasm_buf_push(code, 0x04); /* if (void) */
+        wasm_buf_push(code, 0x40);
+        c->ctrl_depth++;
+        wparse_block(c, lx, code);
+        if (lx->cur.kind == WTOK_KW_ELSE) {
+            wlex_next(lx);
+            wasm_buf_push(code, 0x05); /* else */
+            if (lx->cur.kind == WTOK_KW_IF) {
+                wparse_stmt(c, lx, code);
+            } else {
+                wparse_block(c, lx, code);
+            }
+        }
+        wasm_buf_push(code, 0x0b); /* end */
+        c->ctrl_depth--;
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_KW_WHILE) {
+        wlex_next(lx);
+        wasm_buf_push(code, 0x02); /* block (void) */
+        wasm_buf_push(code, 0x40);
+        c->ctrl_depth++;
+        int blk_d = c->ctrl_depth;
+
+        wasm_buf_push(code, 0x03); /* loop (void) */
+        wasm_buf_push(code, 0x40);
+        c->ctrl_depth++;
+        int lp_d = c->ctrl_depth;
+
+        if (c->loop_sp < WASM_MAX_LOOPS) {
+            c->loop_block_depth[c->loop_sp] = blk_d;
+            c->loop_header_depth[c->loop_sp] = lp_d;
+            c->loop_sp++;
+        }
+
+        if (lx->cur.kind == WTOK_LPAREN) {
+            wlex_next(lx);
+            wparse_expr(c, lx, code);
+            wlex_expect(lx, WTOK_RPAREN, "')'");
+        } else {
+            wparse_expr(c, lx, code);
+        }
+        wasm_buf_push(code, 0x50); /* i64.eqz */
+        wasm_buf_push(code, 0x0d); /* br_if 1 (break block) */
+        wasm_buf_uleb32(code, 1);
+
+        wparse_block(c, lx, code);
+
+        wasm_buf_push(code, 0x0c); /* br 0 (loop) */
+        wasm_buf_uleb32(code, 0);
+        wasm_buf_push(code, 0x0b); /* end loop */
+        c->ctrl_depth--;
+        wasm_buf_push(code, 0x0b); /* end block */
+        c->ctrl_depth--;
+        if (c->loop_sp > 0) c->loop_sp--;
+        return;
+    }
+
+    if (lx->cur.kind == WTOK_KW_FOR) {
+        wlex_next(lx);
+        wlex_expect(lx, WTOK_LPAREN, "'('");
+
+        /* Init */
+        if (lx->cur.kind != WTOK_SEMI) {
+            wparse_simple_stmt(c, lx, code);
+        }
+        wlex_expect(lx, WTOK_SEMI, "';'");
+
+        wasm_buf_push(code, 0x02); /* block (void) */
+        wasm_buf_push(code, 0x40);
+        c->ctrl_depth++;
+        int blk_d = c->ctrl_depth;
+
+        wasm_buf_push(code, 0x03); /* loop (void) */
+        wasm_buf_push(code, 0x40);
+        c->ctrl_depth++;
+        int lp_d = c->ctrl_depth;
+
+        if (c->loop_sp < WASM_MAX_LOOPS) {
+            c->loop_block_depth[c->loop_sp] = blk_d;
+            c->loop_header_depth[c->loop_sp] = lp_d;
+            c->loop_sp++;
+        }
+
+        /* Condition */
+        if (lx->cur.kind != WTOK_SEMI) {
+            wparse_expr(c, lx, code);
+            wasm_buf_push(code, 0x50); /* i64.eqz */
+            wasm_buf_push(code, 0x0d); /* br_if 1 */
+            wasm_buf_uleb32(code, 1);
+        }
+        wlex_expect(lx, WTOK_SEMI, "';'");
+
+        /* Compile step into a temporary buffer, then append after body */
+        WasmBuf step_buf;
+        wasm_buf_init(&step_buf);
+        if (lx->cur.kind != WTOK_RPAREN) {
+            wparse_simple_stmt(c, lx, &step_buf);
+        }
+        wlex_expect(lx, WTOK_RPAREN, "')'");
+
+        /* Body */
+        wparse_block(c, lx, code);
+
+        /* Append step */
+        wasm_buf_append(code, step_buf.data, step_buf.len);
+        wasm_buf_free(&step_buf);
+
+        wasm_buf_push(code, 0x0c); /* br 0 */
+        wasm_buf_uleb32(code, 0);
+        wasm_buf_push(code, 0x0b); /* end loop */
+        c->ctrl_depth--;
+        wasm_buf_push(code, 0x0b); /* end block */
+        c->ctrl_depth--;
+        if (c->loop_sp > 0) c->loop_sp--;
+        return;
+    }
+
+    wparse_simple_stmt(c, lx, code);
+    if (lx->cur.kind == WTOK_SEMI) wlex_next(lx);
+}
+
+static void wparse_block(WCompiler *c, WLexer *lx, WasmBuf *code) {
+    if (wlex_expect(lx, WTOK_LBRACE, "'{'") != 0) return;
+    while (!lx->err && lx->cur.kind != WTOK_RBRACE && lx->cur.kind != WTOK_EOF) {
+        wparse_stmt(c, lx, code);
+    }
+    wlex_expect(lx, WTOK_RBRACE, "'}'");
+}
+
+/* --------------------------------------------------------------------------
+ * Pass 1: Scan top-level functions and global consts
+ * -------------------------------------------------------------------------- */
+
+static int wpass1_scan(WCompiler *c, const char *src, size_t len, char *err_out, size_t err_cap) {
+    WLexer lx;
+    wlex_init(&lx, src, len);
+
+    while (!lx.err && lx.cur.kind != WTOK_EOF) {
+        if (lx.cur.kind == WTOK_KW_PUB || lx.cur.kind == WTOK_KW_EXPORT) {
+            wlex_next(&lx);
+            continue;
+        }
+
+        /* Top-level const NAME [: type] = literal; */
+        if (lx.cur.kind == WTOK_KW_CONST) {
+            wlex_next(&lx);
+            if (lx.cur.kind != WTOK_IDENT) {
+                wlex_error(&lx, "expected const name");
+                break;
+            }
+            char cname[128];
+            snprintf(cname, sizeof(cname), "%s", lx.cur.text);
+            wlex_next(&lx);
+            wparse_skip_type(&lx);
+            wlex_expect(&lx, WTOK_ASSIGN, "'='");
+            int neg = 0;
+            if (lx.cur.kind == WTOK_MINUS) { neg = 1; wlex_next(&lx); }
+            if (lx.cur.kind != WTOK_INT && lx.cur.kind != WTOK_KW_TRUE && lx.cur.kind != WTOK_KW_FALSE) {
+                wlex_error(&lx, "top-level const must be an integer literal");
+                break;
+            }
+            uint64_t val = neg ? (uint64_t)(-(int64_t)lx.cur.ival) : lx.cur.ival;
+            wlex_next(&lx);
+            if (lx.cur.kind == WTOK_SEMI) wlex_next(&lx);
+            if (c->num_gconsts < WASM_MAX_CONSTS) {
+                snprintf(c->gconsts[c->num_gconsts].name, sizeof(c->gconsts[0].name), "%s", cname);
+                c->gconsts[c->num_gconsts].val = val;
+                c->num_gconsts++;
+            }
+            continue;
+        }
+
+        if (lx.cur.kind == WTOK_KW_FUNCTION || lx.cur.kind == WTOK_KW_FN) {
+            wlex_next(&lx);
+            if (lx.cur.kind != WTOK_IDENT) {
+                wlex_error(&lx, "expected function name");
+                break;
+            }
+            if (c->num_funcs >= WASM_MAX_FUNCS) {
+                wlex_error(&lx, "too many functions");
+                break;
+            }
+            WFunc *fn = &c->funcs[c->num_funcs];
+            memset(fn, 0, sizeof(*fn));
+            wasm_buf_init(&fn->code);
+            snprintf(fn->name, sizeof(fn->name), "%s", lx.cur.text);
+            fn->func_idx = WASM_FN_USER_BASE + c->num_funcs;
+            if (strcmp(fn->name, "main") == 0) c->main_idx = (int)c->num_funcs;
+            wlex_next(&lx);
+
+            wlex_expect(&lx, WTOK_LPAREN, "'('");
+            while (!lx.err && lx.cur.kind != WTOK_RPAREN && lx.cur.kind != WTOK_EOF) {
+                if (lx.cur.kind == WTOK_KW_MUT) wlex_next(&lx);
+                if (lx.cur.kind != WTOK_IDENT) {
+                    wlex_error(&lx, "expected parameter name");
+                    break;
+                }
+                if (fn->arity >= WASM_MAX_PARAMS) {
+                    wlex_error(&lx, "too many function parameters");
+                    break;
+                }
+                snprintf(fn->params[fn->arity], sizeof(fn->params[0]), "%s", lx.cur.text);
+                fn->arity++;
+                wlex_next(&lx);
+                wparse_skip_type(&lx);
+                if (lx.cur.kind == WTOK_COMMA) wlex_next(&lx);
+                else break;
+            }
+            wlex_expect(&lx, WTOK_RPAREN, "')'");
+
+            /* Optional return type: -> u64 / : i64 */
+            if (lx.cur.kind == WTOK_ARROW || lx.cur.kind == WTOK_COLON) {
+                wlex_next(&lx);
+                if (lx.cur.kind == WTOK_IDENT) wlex_next(&lx);
+            }
+
+            if (lx.cur.kind != WTOK_LBRACE) {
+                wlex_error(&lx, "expected '{' for function body");
+                break;
+            }
+
+            /* Record exact byte position of '{' (lexer has already consumed '{' into cur) */
+            fn->body_pos = lx.pos - 1;
+            fn->body_line = lx.cur.line;
+            c->num_funcs++;
+
+            /* Skip balanced braces */
+            int depth = 1;
+            wlex_next(&lx);
+            while (!lx.err && depth > 0 && lx.cur.kind != WTOK_EOF) {
+                if (lx.cur.kind == WTOK_LBRACE) depth++;
+                else if (lx.cur.kind == WTOK_RBRACE) depth--;
+                wlex_next(&lx);
+            }
+            continue;
+        }
+
+        wlex_error(&lx, "expected top-level 'function', 'fn', or 'const'");
+        break;
+    }
+
+    if (lx.err) {
+        snprintf(err_out, err_cap, "%s", lx.err_msg);
+        return -1;
+    }
+    if (c->main_idx < 0) {
+        snprintf(err_out, err_cap, "no 'main' function found");
+        return -1;
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------------------
+ * Pass 2: Compile each function body to WASM 1.0 bytecode
+ * -------------------------------------------------------------------------- */
+
+static int wpass2_compile(WCompiler *c, const char *src, size_t len, char *err_out, size_t err_cap) {
+    for (uint32_t i = 0; i < c->num_funcs; i++) {
+        WFunc *fn = &c->funcs[i];
+        c->num_locals = 0;
+        c->cur_num_params = fn->arity;
+        c->ctrl_depth = 0;
+        c->loop_sp = 0;
+
+        WLexer lx;
+        memset(&lx, 0, sizeof(lx));
+        lx.src = src;
+        lx.len = len;
+        lx.pos = fn->body_pos;
+        lx.line = fn->body_line;
+        lx.cur = wlex_read_tok(&lx);
+
+        for (uint32_t p = 0; p < fn->arity; p++) {
+            wcomp_add_local(c, &lx, fn->params[p], 0, 0);
+        }
+
+        wparse_block(c, &lx, &fn->code);
+        if (lx.err) {
+            snprintf(err_out, err_cap, "in function '%.64s': %.160s", fn->name, lx.err_msg);
+            return -1;
+        }
+
+        /* Default fallback return value 0 + end */
+        wasm_buf_push(&fn->code, 0x42); /* i64.const 0 */
+        wasm_buf_sleb64(&fn->code, 0);
+        wasm_buf_push(&fn->code, 0x0b); /* end */
+
+        fn->extra_locals = (c->num_locals > fn->arity) ? (c->num_locals - fn->arity) : 0;
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------------------
+ * Emit complete W3C WebAssembly 1.0 binary
+ * -------------------------------------------------------------------------- */
+
+static void wasm_emit_func_body(WasmBuf *code_sec, uint32_t extra_i64_locals, const WasmBuf *insns) {
+    WasmBuf body;
+    wasm_buf_init(&body);
+    if (extra_i64_locals == 0) {
+        wasm_buf_uleb32(&body, 0);
+    } else {
+        wasm_buf_uleb32(&body, 1);
+        wasm_buf_uleb32(&body, extra_i64_locals);
+        wasm_buf_push(&body, 0x7e); /* i64 */
+    }
+    wasm_buf_append(&body, insns->data, insns->len);
+
+    wasm_buf_uleb32(code_sec, (uint32_t)body.len);
+    wasm_buf_append(code_sec, body.data, body.len);
+    wasm_buf_free(&body);
+}
+
+static int fir_compile_to_wasm(const char *src, size_t src_len, WasmBuf *out_wasm,
+                               uint64_t *out_forge_id, char *err_out, size_t err_cap) {
+    WCompiler *c = (WCompiler *)calloc(1, sizeof(WCompiler));
+    if (!c) {
+        snprintf(err_out, err_cap, "out of memory");
+        return -1;
+    }
+    c->main_idx = -1;
+    wasm_derive_forge_keys(&c->forge_key, &c->forge_id);
+    if (out_forge_id) *out_forge_id = c->forge_id;
+
+    if (wpass1_scan(c, src, src_len, err_out, err_cap) != 0 ||
+        wpass2_compile(c, src, src_len, err_out, err_cap) != 0) {
+        for (uint32_t i = 0; i < c->num_funcs; i++) wasm_buf_free(&c->funcs[i].code);
+        free(c);
+        return -1;
+    }
+
+    uint32_t max_arity = 1; /* at least 1 for fir_entry(i64) -> i64 */
+    for (uint32_t i = 0; i < c->num_funcs; i++) {
+        if (c->funcs[i].arity > max_arity) max_arity = c->funcs[i].arity;
+    }
+
+    /* WASM binary header: \0asm + version 1 */
+    static const uint8_t WASM_HDR[8] = { 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 };
+    wasm_buf_append(out_wasm, WASM_HDR, 8);
+
+    /* Section 1: Type */
+    {
+        WasmBuf sec;
+        wasm_buf_init(&sec);
+        uint32_t num_types = 3 + (max_arity + 1);
+        wasm_buf_uleb32(&sec, num_types);
+
+        /* Type 0: (i32) -> () */
+        wasm_buf_push(&sec, 0x60);
+        wasm_buf_uleb32(&sec, 1); wasm_buf_push(&sec, 0x7f);
+        wasm_buf_uleb32(&sec, 0);
+
+        /* Type 1: (i32, i32, i32, i32, i32) -> () */
+        wasm_buf_push(&sec, 0x60);
+        wasm_buf_uleb32(&sec, 5);
+        for (int k = 0; k < 5; k++) wasm_buf_push(&sec, 0x7f);
+        wasm_buf_uleb32(&sec, 0);
+
+        /* Type 2: (i64) -> () */
+        wasm_buf_push(&sec, 0x60);
+        wasm_buf_uleb32(&sec, 1); wasm_buf_push(&sec, 0x7e);
+        wasm_buf_uleb32(&sec, 0);
+
+        /* Types 3..3+max_arity: (i64 x arity) -> (i64) */
+        for (uint32_t ar = 0; ar <= max_arity; ar++) {
+            wasm_buf_push(&sec, 0x60);
+            wasm_buf_uleb32(&sec, ar);
+            for (uint32_t p = 0; p < ar; p++) wasm_buf_push(&sec, 0x7e);
+            wasm_buf_uleb32(&sec, 1); wasm_buf_push(&sec, 0x7e);
+        }
+
+        wasm_emit_section(out_wasm, 1, &sec);
+        wasm_buf_free(&sec);
+    }
+
+    /* Section 2: Import (4 functions from "env") */
+    {
+        WasmBuf sec;
+        wasm_buf_init(&sec);
+        wasm_buf_uleb32(&sec, 4);
+
+        wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_clear");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 0);
+
+        wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_rect");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 1);
+
+        wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_log");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 2);
+
+        wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_domain_hash");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 3);
+
+        wasm_emit_section(out_wasm, 2, &sec);
+        wasm_buf_free(&sec);
+    }
+
+    uint32_t fir_entry_idx = WASM_FN_USER_BASE + c->num_funcs;
+    uint32_t main_func_idx = c->funcs[c->main_idx].func_idx;
+
+    /* Section 3: Function */
+    {
+        WasmBuf sec;
+        wasm_buf_init(&sec);
+        uint32_t num_defined = 2 + c->num_funcs + 1; /* get_domain_hash, forge_id, users..., fir_entry */
+        wasm_buf_uleb32(&sec, num_defined);
+
+        wasm_buf_uleb32(&sec, 3); /* $fir_get_domain_hash: () -> i64 */
+        wasm_buf_uleb32(&sec, 3); /* fir_forge_id: () -> i64 */
+        for (uint32_t i = 0; i < c->num_funcs; i++) {
+            wasm_buf_uleb32(&sec, 3 + c->funcs[i].arity);
+        }
+        wasm_buf_uleb32(&sec, 4); /* fir_entry: (i64) -> i64 */
+
+        wasm_emit_section(out_wasm, 3, &sec);
+        wasm_buf_free(&sec);
+    }
+
+    /* Section 5: Memory (1 page = 64 KiB) */
+    {
+        WasmBuf sec;
+        wasm_buf_init(&sec);
+        wasm_buf_uleb32(&sec, 1);
+        wasm_buf_push(&sec, 0x00); /* limits: min only */
+        wasm_buf_uleb32(&sec, 1);  /* 1 page */
+        wasm_emit_section(out_wasm, 5, &sec);
+        wasm_buf_free(&sec);
+    }
+
+    /* Section 7: Export */
+    {
+        WasmBuf sec;
+        wasm_buf_init(&sec);
+        wasm_buf_uleb32(&sec, 4);
+
+        wasm_buf_str(&sec, "memory");
+        wasm_buf_push(&sec, 0x02); wasm_buf_uleb32(&sec, 0);
+
+        wasm_buf_str(&sec, "main");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, main_func_idx);
+
+        wasm_buf_str(&sec, "fir_entry");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, fir_entry_idx);
+
+        wasm_buf_str(&sec, "fir_forge_id");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, WASM_FN_FORGE_ID);
+
+        wasm_emit_section(out_wasm, 7, &sec);
+        wasm_buf_free(&sec);
+    }
+
+    /* Section 10: Code */
+    {
+        WasmBuf sec;
+        wasm_buf_init(&sec);
+        uint32_t num_defined = 2 + c->num_funcs + 1;
+        wasm_buf_uleb32(&sec, num_defined);
+
+        /* Body 0: $fir_get_domain_hash() -> i64
+         * If mem[8] != 0 (set by fir_entry), return i64.load(0); else call env.web_domain_hash().
+         */
+        {
+            WasmBuf b;
+            wasm_buf_init(&b);
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 8);          /* i32.const 8 */
+            wasm_buf_push(&b, 0x28); wasm_buf_uleb32(&b, 2); wasm_buf_uleb32(&b, 0); /* i32.load */
+            wasm_buf_push(&b, 0x04); wasm_buf_push(&b, 0x7e);         /* if (i64) */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 0);          /*   i32.const 0 */
+            wasm_buf_push(&b, 0x29); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.load */
+            wasm_buf_push(&b, 0x05);                                  /* else */
+            wasm_buf_push(&b, 0x10); wasm_buf_uleb32(&b, WASM_FN_ENV_DOMAIN_HASH); /* call env.web_domain_hash */
+            wasm_buf_push(&b, 0x0b);                                  /* end if */
+            wasm_buf_push(&b, 0x0b);                                  /* end func */
+            wasm_emit_func_body(&sec, 0, &b);
+            wasm_buf_free(&b);
+        }
+
+        /* Body 1: fir_forge_id() -> i64 (obfuscated with Personal Forge key) */
+        {
+            WasmBuf b;
+            wasm_buf_init(&b);
+            wcomp_emit_i64_const(c, &b, c->forge_id, 1);
+            wasm_buf_push(&b, 0x0b); /* end */
+            wasm_emit_func_body(&sec, 0, &b);
+            wasm_buf_free(&b);
+        }
+
+        /* Bodies 2..: User functions */
+        for (uint32_t i = 0; i < c->num_funcs; i++) {
+            wasm_emit_func_body(&sec, c->funcs[i].extra_locals, &c->funcs[i].code);
+        }
+
+        /* Last body: fir_entry(i64 domain_hash) -> i64
+         * Stores domain_hash into linear memory slot 0, sets flag at slot 8, invokes main().
+         */
+        {
+            WasmBuf b;
+            wasm_buf_init(&b);
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 0);          /* i32.const 0 */
+            wasm_buf_push(&b, 0x20); wasm_buf_uleb32(&b, 0);          /* local.get 0 */
+            wasm_buf_push(&b, 0x37); wasm_buf_uleb32(&b, 3); wasm_buf_uleb32(&b, 0); /* i64.store */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 8);          /* i32.const 8 */
+            wasm_buf_push(&b, 0x41); wasm_buf_sleb32(&b, 1);          /* i32.const 1 */
+            wasm_buf_push(&b, 0x36); wasm_buf_uleb32(&b, 2); wasm_buf_uleb32(&b, 0); /* i32.store */
+            wasm_buf_push(&b, 0x10); wasm_buf_uleb32(&b, main_func_idx); /* call main */
+            wasm_buf_push(&b, 0x0b);                                  /* end */
+            wasm_emit_func_body(&sec, 0, &b);
+            wasm_buf_free(&b);
+        }
+
+        wasm_emit_section(out_wasm, 10, &sec);
+        wasm_buf_free(&sec);
+    }
+
+    /* Section 11: Data (FIRF1 Personal Forge header at linear memory offset 16) */
+    {
+        WasmBuf sec;
+        wasm_buf_init(&sec);
+        wasm_buf_uleb32(&sec, 1);          /* 1 data segment */
+        wasm_buf_uleb32(&sec, 0);          /* memory index 0 (active) */
+        wasm_buf_push(&sec, 0x41);         /* i32.const 16 */
+        wasm_buf_sleb32(&sec, 16);
+        wasm_buf_push(&sec, 0x0b);         /* end init expr */
+
+        uint8_t meta[32];
+        memset(meta, 0, sizeof(meta));
+        memcpy(meta, "FIRF1WSM", 8);
+        uint64_t fid = c->forge_id;
+        uint64_t fchk = c->forge_key ^ 0x5741534d46495231ULL;
+        for (int k = 0; k < 8; k++) {
+            meta[8 + k] = (uint8_t)((fid >> (k * 8)) & 0xffu);
+            meta[16 + k] = (uint8_t)((fchk >> (k * 8)) & 0xffu);
+        }
+        memcpy(meta + 24, "JUDECCA1", 8);
+
+        wasm_buf_uleb32(&sec, (uint32_t)sizeof(meta));
+        wasm_buf_append(&sec, meta, sizeof(meta));
+
+        wasm_emit_section(out_wasm, 11, &sec);
+        wasm_buf_free(&sec);
+    }
+
+    for (uint32_t i = 0; i < c->num_funcs; i++) wasm_buf_free(&c->funcs[i].code);
+    free(c);
+    return 0;
+}
+
+/* --------------------------------------------------------------------------
+ * File & --web-out <dir> bundle helpers
+ * -------------------------------------------------------------------------- */
+
+static int wasm_mkdir_p(const char *path) {
+    char tmp[4096];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(tmp)) return -1;
+    memcpy(tmp, path, len + 1);
+    while (len > 1 && tmp[len - 1] == '/') tmp[--len] = '\0';
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
+static int wasm_write_bytes(const char *path, const void *data, size_t len) {
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "wasm: failed to open '%s' for writing: %s\n", path, strerror(errno));
+        return -1;
+    }
+    if (len > 0 && fwrite(data, 1, len, f) != len) {
+        fprintf(stderr, "wasm: failed to write '%s'\n", path);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    return 0;
+}
+
+static int wasm_emit_web_bundle(const char *dir, const WasmBuf *wasm) {
+    if (wasm_mkdir_p(dir) != 0) {
+        fprintf(stderr, "wasm: failed to create web-out directory '%s'\n", dir);
+        return -1;
+    }
+
+    char path[4096];
+
+    /* 1. app.wasm */
+    snprintf(path, sizeof(path), "%s/app.wasm", dir);
+    if (wasm_write_bytes(path, wasm->data, wasm->len) != 0) return -1;
+
+    /* 2. loader.js (~40 lines, zero application logic) */
+    static const char LOADER_JS[] =
+        "/* JUDECCA FIR WebAssembly 1.0 Minimal Loader */\n"
+        "(async function () {\n"
+        "  const canvas = document.getElementById('judecca-canvas');\n"
+        "  const ctx = canvas ? canvas.getContext('2d') : null;\n"
+        "  function fnv1a64(str) {\n"
+        "    let h = 0xcbf29ce484222325n;\n"
+        "    const prime = 0x100000001b3n;\n"
+        "    const mask = 0xffffffffffffffffn;\n"
+        "    for (let i = 0; i < str.length; i++) {\n"
+        "      h ^= BigInt(str.charCodeAt(i) & 0xff);\n"
+        "      h = (h * prime) & mask;\n"
+        "    }\n"
+        "    return BigInt.asIntN(64, h);\n"
+        "  }\n"
+        "  function rgbHex(rgb) {\n"
+        "    return '#' + ((rgb >>> 0) & 0xffffff).toString(16).padStart(6, '0');\n"
+        "  }\n"
+        "  const host = (typeof window !== 'undefined' && window.FIR_DOMAIN_OVERRIDE)\n"
+        "    ? String(window.FIR_DOMAIN_OVERRIDE)\n"
+        "    : ((typeof window !== 'undefined' && window.location && window.location.hostname) || 'localhost');\n"
+        "  const domainHash = fnv1a64(host);\n"
+        "  const imports = {\n"
+        "    env: {\n"
+        "      web_clear(rgb) {\n"
+        "        if (!ctx) return;\n"
+        "        ctx.fillStyle = rgbHex(rgb);\n"
+        "        ctx.fillRect(0, 0, canvas.width, canvas.height);\n"
+        "      },\n"
+        "      web_rect(x, y, w, h, rgb) {\n"
+        "        if (!ctx) return;\n"
+        "        ctx.fillStyle = rgbHex(rgb);\n"
+        "        ctx.fillRect(x, y, w, h);\n"
+        "      },\n"
+        "      web_log(val) {\n"
+        "        console.log('[JUDECCA FIR]', val.toString());\n"
+        "      },\n"
+        "      web_domain_hash() {\n"
+        "        return domainHash;\n"
+        "      }\n"
+        "    }\n"
+        "  };\n"
+        "  const resp = await fetch('app.wasm');\n"
+        "  const bytes = await resp.arrayBuffer();\n"
+        "  const { instance } = await WebAssembly.instantiate(bytes, imports);\n"
+        "  const rc = instance.exports.fir_entry(domainHash);\n"
+        "  console.log('[JUDECCA FIR] exit=' + rc.toString() + ' forge=' + instance.exports.fir_forge_id().toString(16));\n"
+        "})();\n";
+
+    snprintf(path, sizeof(path), "%s/loader.js", dir);
+    if (wasm_write_bytes(path, LOADER_JS, sizeof(LOADER_JS) - 1) != 0) return -1;
+
+    /* 3. index.html (minimal canvas + loader.js only) */
+    static const char INDEX_HTML[] =
+        "<!DOCTYPE html>\n"
+        "<html lang=\"en\">\n"
+        "<head>\n"
+        "  <meta charset=\"utf-8\">\n"
+        "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "  <title>JUDECCA FIR WebAssembly</title>\n"
+        "  <style>\n"
+        "    html, body { margin: 0; height: 100%; background: #090c14; display: grid; place-items: center; }\n"
+        "    canvas { border: 1px solid #1e293b; border-radius: 6px; box-shadow: 0 20px 50px rgba(0,0,0,0.6); }\n"
+        "  </style>\n"
+        "</head>\n"
+        "<body>\n"
+        "  <canvas id=\"judecca-canvas\" width=\"800\" height=\"500\"></canvas>\n"
+        "  <script src=\"loader.js\"></script>\n"
+        "</body>\n"
+        "</html>\n";
+
+    snprintf(path, sizeof(path), "%s/index.html", dir);
+    if (wasm_write_bytes(path, INDEX_HTML, sizeof(INDEX_HTML) - 1) != 0) return -1;
+    return 0;
+}
+
+static int fir_build_wasm(const char *in_path, const char *out_path, const char *web_out_dir) {
+    FILE *f = fopen(in_path, "rb");
+    if (!f) {
+        fprintf(stderr, "wasm: failed to open '%s': %s\n", in_path, strerror(errno));
+        return 1;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 1; }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return 1; }
+    rewind(f);
+
+    char *src = (char *)malloc((size_t)sz + 1);
+    if (!src) { fclose(f); return 1; }
+    size_t nread = fread(src, 1, (size_t)sz, f);
+    fclose(f);
+    src[nread] = '\0';
+
+    WasmBuf wasm;
+    wasm_buf_init(&wasm);
+    uint64_t forge_id = 0;
+    char err_msg[256];
+    err_msg[0] = '\0';
+
+    if (fir_compile_to_wasm(src, nread, &wasm, &forge_id, err_msg, sizeof(err_msg)) != 0) {
+        fprintf(stderr, "wasm compile error (%s): %s\n", in_path, err_msg);
+        free(src);
+        wasm_buf_free(&wasm);
+        return 1;
+    }
+    free(src);
+
+    if (out_path && out_path[0] != '\0') {
+        if (wasm_write_bytes(out_path, wasm.data, wasm.len) != 0) {
+            wasm_buf_free(&wasm);
+            return 1;
+        }
+    }
+
+    if (web_out_dir && web_out_dir[0] != '\0') {
+        if (wasm_emit_web_bundle(web_out_dir, &wasm) != 0) {
+            wasm_buf_free(&wasm);
+            return 1;
+        }
+    }
+
+    if (web_out_dir && web_out_dir[0] != '\0') {
+        printf("built wasm32 web bundle: %s (app.wasm=%zuB, forge_id=0x%016llx)\n",
+               web_out_dir, wasm.len, (unsigned long long)forge_id);
+    } else if (out_path && out_path[0] != '\0') {
+        printf("built wasm32 binary: %s (%zuB, forge_id=0x%016llx)\n",
+               out_path, wasm.len, (unsigned long long)forge_id);
+    }
+
+    wasm_buf_free(&wasm);
+    return 0;
+}
+
+#endif /* JUDECCA_FIR_WASM_EMIT_C */

@@ -1,0 +1,150 @@
+word u64;
+
+// JUDECCA FIR Native Dynamic Vulkan 1.x 3D Voxel Island Demo
+// 100% Pure JUDECCA .jds (Zero static libvulkan/libSDL2 link, 0% Rust)
+// Controls: WASD move, Space/Shift up/down, Arrow keys look, ESC quit.
+
+fn sin_approx(t: word) -> word {
+    // Returns signed-style wave in [0, 1000] centered at 500 (period 64)
+    let q = t % 64;
+    let x = if q < 32 { q } else { q - 32 };
+    let v = (x * (32 - x) * 500) / 256;
+    if q < 32 { 500 + v } else { 500 - v }
+}
+
+fn draw_tree(tx: word, ty: word, tz: word) -> word {
+    // Trunk (3 blocks tall)
+    vk3d_cube(tx, ty + 1000, tz, 7162945);
+    vk3d_cube(tx, ty + 2000, tz, 7162945);
+    vk3d_cube(tx, ty + 3000, tz, 7162945);
+
+    // Lower foliage layer (3x3)
+    let mut dx = 0;
+    while dx < 3 {
+        let mut dz = 0;
+        while dz < 3 {
+            let bx = tx + dx * 1000 - 1000;
+            let bz = tz + dz * 1000 - 1000;
+            let col = if (dx + dz) % 2 == 0 { 3046706 } else { 3706428 };
+            vk3d_cube(bx, ty + 4000, bz, col);
+            dz = dz + 1;
+        }
+        dx = dx + 1;
+    }
+
+    // Upper foliage crown (cross + cap)
+    vk3d_cube(tx, ty + 5000, tz, 4439882);
+    vk3d_cube(tx - 1000, ty + 5000, tz, 3706428);
+    vk3d_cube(tx + 1000, ty + 5000, tz, 3706428);
+    vk3d_cube(tx, ty + 5000, tz - 1000, 3706428);
+    vk3d_cube(tx, ty + 5000, tz + 1000, 3706428);
+    vk3d_cube(tx, ty + 6000, tz, 5025616);
+    1
+}
+
+fn draw_island(frame: word) -> word {
+    // Ocean water surround (15x15 thin slab at y = -1200)
+    vk3d_box(0, 0 - 1200, 0, 17000, 400, 17000, 2201331);
+
+    // 11x11 Voxel Island terrain (ix, iz in 0..10 -> world -5000..+5000)
+    let mut ix = 0;
+    while ix < 11 {
+        let mut iz = 0;
+        while iz < 11 {
+            let wx = ix * 1000 - 5000;
+            let wz = iz * 1000 - 5000;
+            let ax = if ix >= 5 { ix - 5 } else { 5 - ix };
+            let az = if iz >= 5 { iz - 5 } else { 5 - iz };
+            let dist = ax + az;
+
+            if dist <= 8 {
+                // Dirt under-layer
+                vk3d_cube(wx, 0 - 1000, wz, 6111287);
+
+                // Beach rim vs lush grass surface
+                if dist >= 7 {
+                    vk3d_cube(wx, 0, wz, 15916439);
+                } else {
+                    let gcol = if (ix + iz) % 2 == 0 { 5025616 } else { 6732650 };
+                    vk3d_cube(wx, 0, wz, gcol);
+
+                    // Raised central terrace (dist <= 3)
+                    if dist <= 3 {
+                        let tcol = if dist <= 1 { 9479342 } else { 7901340 };
+                        vk3d_cube(wx, 1000, wz, tcol);
+                    }
+                }
+            }
+            iz = iz + 1;
+        }
+        ix = ix + 1;
+    }
+
+    // Four temple corner pillars around the central terrace
+    vk3d_box(0 - 2000, 2600, 0 - 2000, 750, 2400, 750, 11583173);
+    vk3d_box(2000, 2600, 0 - 2000, 750, 2400, 750, 11583173);
+    vk3d_box(0 - 2000, 2600, 2000, 750, 2400, 750, 11583173);
+    vk3d_box(2000, 2600, 2000, 750, 2400, 750, 11583173);
+
+    // Golden pillar caps
+    vk3d_box(0 - 2000, 3950, 0 - 2000, 900, 300, 900, 16766287);
+    vk3d_box(2000, 3950, 0 - 2000, 900, 300, 900, 16766287);
+    vk3d_box(0 - 2000, 3950, 2000, 900, 300, 900, 16766287);
+    vk3d_box(2000, 3950, 2000, 900, 300, 900, 16766287);
+
+    // Four voxel trees on the island corners
+    draw_tree(0 - 4000, 0, 0 - 3000);
+    draw_tree(4000, 0, 0 - 4000);
+    draw_tree(0 - 4000, 0, 3000);
+    draw_tree(4000, 0, 1000);
+
+    // Floating animated crystal spire above center
+    let bob = sin_approx(frame) - 500;
+    let cy = 5200 + bob;
+    vk3d_box(0, cy, 0, 1100, 1700, 1100, 58879);
+    vk3d_box(0, cy + 1150, 0, 650, 650, 650, 4244735);
+    vk3d_box(0, cy - 1150, 0, 650, 650, 650, 4244735);
+
+    // Orbiting golden crystal satellites
+    let ox1 = (sin_approx(frame + 16) - 500) * 4;
+    let oz1 = (sin_approx(frame) - 500) * 4;
+    vk3d_box(ox1, cy + 300, oz1, 450, 450, 450, 16766287);
+    vk3d_box(0 - ox1, cy - 300, 0 - oz1, 450, 450, 450, 16744272);
+    1
+}
+
+fn main() -> word {
+    let ok = vk3d_open(960, 600);
+    if ok == 0 {
+        return 0;
+    }
+
+    let mut cam_x = 8500;
+    let mut cam_y = 7200;
+    let mut cam_z = 12500;
+    let mut yaw = 0 - 32000;
+    let mut pitch = 0 - 22000;
+    let mut frame = 0;
+
+    while vk3d_begin(8308963) == 1 {
+        // Camera controls (WASD, Space/Shift, Arrow keys)
+        if vk3d_key(1) == 1 { cam_z = cam_z - 180; }
+        if vk3d_key(2) == 1 { cam_z = cam_z + 180; }
+        if vk3d_key(3) == 1 { cam_x = cam_x - 180; }
+        if vk3d_key(4) == 1 { cam_x = cam_x + 180; }
+        if vk3d_key(5) == 1 { cam_y = cam_y + 160; }
+        if vk3d_key(6) == 1 { cam_y = cam_y - 160; }
+        if vk3d_key(7) == 1 { yaw = yaw - 1800; }
+        if vk3d_key(8) == 1 { yaw = yaw + 1800; }
+        if vk3d_key(9) == 1 { pitch = pitch + 1400; }
+        if vk3d_key(10) == 1 { pitch = pitch - 1400; }
+
+        vk3d_camera(cam_x, cam_y, cam_z, yaw, pitch);
+        draw_island(frame);
+        vk3d_present();
+        frame = frame + 1;
+    }
+
+    vk3d_close();
+    1
+}
