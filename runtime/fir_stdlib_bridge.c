@@ -1116,6 +1116,9 @@ static int fir_adapt_jud_for_core(
     return (*out_buf != NULL) ? 0 : 1;
 }
 
+static int g_fir_enc_strings_on = 0;
+static int g_fir_shield_guard_on = 0;
+
 static int cmd_build_or_run(
     int do_run,
     const char *in_path,
@@ -1195,6 +1198,22 @@ static int cmd_build_or_run(
         return 1;
     }
     free(csrc.data);
+    if (g_fir_enc_strings_on) {
+        if (fir_enc_strings_c_file(tmp_c, isa_seed) != 0) {
+            fprintf(stderr, "judecca-selfhost: --enc-strings failed\n");
+            unlink(tmp_c);
+            rmdir(tmp_dir);
+            return 1;
+        }
+    }
+    if (g_fir_shield_guard_on) {
+        if (fir_shield_emit_guard_c(tmp_c, isa_seed) != 0) {
+            fprintf(stderr, "judecca-selfhost: --shield guard failed\n");
+            unlink(tmp_c);
+            rmdir(tmp_dir);
+            return 1;
+        }
+    }
 
     char *cc_argv[16];
     int ci = 0;

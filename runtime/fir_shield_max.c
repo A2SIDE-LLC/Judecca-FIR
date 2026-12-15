@@ -1,0 +1,705 @@
+/*
+ * fir_shield_max.c — JUDECCA v1.3.0 Lane 3:
+ *   1. Runtime Anti-Tamper / INT3 (0xCC) & Debugger Silent-Decoy Guard
+ *   2. Polymorphic VM Seed-Derived 46-Opcode Permutation Table (SplitMix64 + Fisher-Yates)
+ *   3. C Header Auto-FFI Binding Generator (`judeccaFIR bindgen`)
+ *
+ * Self-contained C99, zero external dependencies, header-guarded for direct #include.
+ */
+#ifndef FIR_SHIELD_MAX_C_INCLUDED
+#define FIR_SHIELD_MAX_C_INCLUDED
+
+#include <ctype.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FIR_SHIELD_MAX_FILE_BYTES (8u * 1024u * 1024u)
+#define FIR_POLY_VM_OP_COUNT      46
+#define FIR_BINDGEN_MAX_FUNCS     512
+#define FIR_BINDGEN_NAME_LEN      96
+#define FIR_BINDGEN_TYPE_LEN      128
+
+/* =========================================================================
+ * 1. Runtime Anti-Tamper / Breakpoint (0xCC) & Debugger Silent-Decoy Guard
+ * ========================================================================= */
+
+static int fir_sm_is_ident_char(unsigned char c) {
+    return isalnum(c) || c == '_';
+}
+
+/*
+ * Locate `int main(...) {` outside comments and string/char literals.
+ * Sets *out_main_start to the index of `int` (line/decl start) and
+ * *out_brace_pos to the index of the opening `{` of `main`.
+ * Returns 1 if found, 0 otherwise.
+ */
+static int fir_sm_find_main_def(const char *src, size_t len,
+                                size_t *out_main_start, size_t *out_brace_pos) {
+    size_t i = 0;
+    while (i < len) {
+        /* Skip line comments */
+        if (src[i] == '/' && i + 1 < len && src[i + 1] == '/') {
+            i += 2;
+            while (i < len && src[i] != '\n') i++;
+            continue;
+        }
+        /* Skip block comments */
+        if (src[i] == '/' && i + 1 < len && src[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < len && !(src[i] == '*' && src[i + 1] == '/')) i++;
+            if (i + 1 < len) i += 2;
+            continue;
+        }
+        /* Skip string literals */
+        if (src[i] == '"') {
+            i++;
+            while (i < len && src[i] != '"') {
+                if (src[i] == '\\' && i + 1 < len) i++;
+                i++;
+            }
+            if (i < len) i++;
+            continue;
+        }
+        /* Skip char literals */
+        if (src[i] == '\'') {
+            i++;
+            while (i < len && src[i] != '\'') {
+                if (src[i] == '\\' && i + 1 < len) i++;
+                i++;
+            }
+            if (i < len) i++;
+            continue;
+        }
+
+        /* Match keyword `int` followed by whitespace + `main` + `(` ... `)` + `{` */
+        if (i + 3 <= len && memcmp(src + i, "int", 3) == 0 &&
+            (i == 0 || !fir_sm_is_ident_char((unsigned char)src[i - 1])) &&
+            (i + 3 < len && !fir_sm_is_ident_char((unsigned char)src[i + 3]))) {
+            size_t j = i + 3;
+            while (j < len && isspace((unsigned char)src[j])) j++;
+            if (j + 4 <= len && memcmp(src + j, "main", 4) == 0 &&
+                (j + 4 == len || !fir_sm_is_ident_char((unsigned char)src[j + 4]))) {
+                size_t k = j + 4;
+                while (k < len && isspace((unsigned char)src[k])) k++;
+                if (k < len && src[k] == '(') {
+                    int depth = 1;
+                    k++;
+                    while (k < len && depth > 0) {
+                        if (src[k] == '(') depth++;
+                        else if (src[k] == ')') depth--;
+                        k++;
+                    }
+                    if (depth == 0) {
+                        while (k < len && isspace((unsigned char)src[k])) k++;
+                        if (k < len && src[k] == '{') {
+                            *out_main_start = i;
+                            *out_brace_pos = k;
+                            return 1;
+                        }
+                    }
+                }
+            }
+        }
+        i++;
+    }
+    return 0;
+}
+
+/*
+ * Injects a lightweight, self-contained C99 runtime integrity guard
+ * `fir_runtime_integrity_ok()` into generated C executables and inserts a
+ * silent-decoy check at the start of `main()`.
+ *
+ * Returns 0 on success, -1 on error.
+ */
+int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
+    if (!c_path || !c_path[0]) return -1;
+
+    FILE *fp = fopen(c_path, "rb");
+    if (!fp) return -1;
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    long fsz = ftell(fp);
+    if (fsz < 0 || (unsigned long)fsz > FIR_SHIELD_MAX_FILE_BYTES) {
+        fclose(fp);
+        return -1;
+    }
+    rewind(fp);
+
+    size_t len = (size_t)fsz;
+    char *src = (char *)malloc(len + 1u);
+    if (!src) {
+        fclose(fp);
+        return -1;
+    }
+    size_t nread = fread(src, 1u, len, fp);
+    fclose(fp);
+    src[nread] = '\0';
+    len = nread;
+
+    /* Idempotent: already injected */
+    if (strstr(src, "fir_runtime_integrity_ok") != NULL) {
+        free(src);
+        return 0;
+    }
+
+    size_t main_start = 0;
+    size_t brace_pos = 0;
+    if (!fir_sm_find_main_def(src, len, &main_start, &brace_pos)) {
+        free(src);
+        return -1;
+    }
+
+    uint64_t decoy_val = (seed ^ 0x4040ULL) & 0x7FFFULL;
+
+    char guard_block[2048];
+    int gn = snprintf(
+        guard_block, sizeof(guard_block),
+        "\n/* === JUDECCA FIR Runtime Anti-Tamper Silent-Decoy Guard === */\n"
+        "#include <stddef.h>\n"
+        "#include <stdint.h>\n"
+        "#include <stdio.h>\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((noinline))\n"
+        "#endif\n"
+        "static int fir_runtime_decoy_result(void) {\n"
+        "    volatile uint64_t _d = 0x%016llxULL;\n"
+        "    return (int)(_d & 0x7FFFULL);\n"
+        "}\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((noinline))\n"
+        "#endif\n"
+        "static int fir_runtime_integrity_ok(uintptr_t entry_addr) {\n"
+        "    FILE *_fp = fopen(\"/proc/self/status\", \"r\");\n"
+        "    if (_fp) {\n"
+        "        char _ln[256];\n"
+        "        while (fgets(_ln, (int)sizeof(_ln), _fp)) {\n"
+        "            if (_ln[0] == 'T' && _ln[1] == 'r' && _ln[2] == 'a' &&\n"
+        "                _ln[3] == 'c' && _ln[4] == 'e' && _ln[5] == 'r' &&\n"
+        "                _ln[6] == 'P' && _ln[7] == 'i' && _ln[8] == 'd' &&\n"
+        "                _ln[9] == ':') {\n"
+        "                const char *_p = _ln + 10;\n"
+        "                while (*_p == ' ' || *_p == '\\t') _p++;\n"
+        "                if (*_p != '0' || (_p[1] >= '0' && _p[1] <= '9')) {\n"
+        "                    fclose(_fp);\n"
+        "                    return 0;\n"
+        "                }\n"
+        "                break;\n"
+        "            }\n"
+        "        }\n"
+        "        fclose(_fp);\n"
+        "    }\n"
+        "#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)\n"
+        "    if (entry_addr != (uintptr_t)0) {\n"
+        "        const volatile unsigned char *_code = (const volatile unsigned char *)entry_addr;\n"
+        "        unsigned char _bp = (unsigned char)(0x66u << 1);\n"
+        "        size_t _i;\n"
+        "        for (_i = 0; _i < 64u; _i++) {\n"
+        "            if (_code[_i] == _bp) return 0;\n"
+        "        }\n"
+        "    }\n"
+        "#else\n"
+        "    (void)entry_addr;\n"
+        "#endif\n"
+        "    return 1;\n"
+        "}\n\n",
+        (unsigned long long)decoy_val);
+
+    if (gn < 0 || (size_t)gn >= sizeof(guard_block)) {
+        free(src);
+        return -1;
+    }
+
+    const char *entry_check =
+        "\n    if (!fir_runtime_integrity_ok((uintptr_t)&main)) { return fir_runtime_decoy_result(); }\n";
+
+    FILE *out = fopen(c_path, "wb");
+    if (!out) {
+        free(src);
+        return -1;
+    }
+
+    int ok = 1;
+    if (main_start > 0 && fwrite(src, 1u, main_start, out) != main_start) ok = 0;
+    if (ok && fwrite(guard_block, 1u, (size_t)gn, out) != (size_t)gn) ok = 0;
+    size_t sig_len = (brace_pos + 1u) - main_start;
+    if (ok && fwrite(src + main_start, 1u, sig_len, out) != sig_len) ok = 0;
+    size_t chk_len = strlen(entry_check);
+    if (ok && fwrite(entry_check, 1u, chk_len, out) != chk_len) ok = 0;
+    size_t tail_len = len - (brace_pos + 1u);
+    if (ok && tail_len > 0 && fwrite(src + brace_pos + 1u, 1u, tail_len, out) != tail_len) ok = 0;
+
+    if (fclose(out) != 0) ok = 0;
+    free(src);
+    return ok ? 0 : -1;
+}
+
+/* =========================================================================
+ * 2. Polymorphic VM Seed-Derived Opcode Permutation Table (46 opcodes)
+ * ========================================================================= */
+
+static uint64_t fir_poly_splitmix64(uint64_t *state) {
+    uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+void fir_poly_vm_build_map(uint64_t seed, uint8_t enc_op[46], uint8_t dec_op[46]) {
+    if (!enc_op) return;
+    int i;
+    for (i = 0; i < FIR_POLY_VM_OP_COUNT; i++) {
+        enc_op[i] = (uint8_t)i;
+    }
+    uint64_t st = seed ^ 0xF1A5C0DE1337BEEFULL;
+    for (i = FIR_POLY_VM_OP_COUNT - 1; i > 0; i--) {
+        uint64_t r = fir_poly_splitmix64(&st);
+        int j = (int)(r % (uint64_t)(i + 1));
+        uint8_t tmp = enc_op[i];
+        enc_op[i] = enc_op[j];
+        enc_op[j] = tmp;
+    }
+    if (dec_op) {
+        for (i = 0; i < FIR_POLY_VM_OP_COUNT; i++) {
+            dec_op[enc_op[i]] = (uint8_t)i;
+        }
+    }
+}
+
+int fir_poly_vm_print_fingerprint(uint64_t seed) {
+    uint8_t enc_op[FIR_POLY_VM_OP_COUNT];
+    uint8_t dec_op[FIR_POLY_VM_OP_COUNT];
+    fir_poly_vm_build_map(seed, enc_op, dec_op);
+    printf("poly-vm: 46-op Fisher-Yates permutation, first8=[%u,%u,%u,%u,%u,%u,%u,%u]\n",
+           (unsigned)enc_op[0], (unsigned)enc_op[1], (unsigned)enc_op[2], (unsigned)enc_op[3],
+           (unsigned)enc_op[4], (unsigned)enc_op[5], (unsigned)enc_op[6], (unsigned)enc_op[7]);
+    return 0;
+}
+
+/* =========================================================================
+ * 3. C Header Auto-FFI Binding Generator (`judeccaFIR bindgen`)
+ * ========================================================================= */
+
+typedef struct {
+    char name[FIR_BINDGEN_NAME_LEN];
+    char sig_comment[256];
+    int ret_is_double;
+    int arity;
+    char param_names[4][FIR_BINDGEN_NAME_LEN];
+    int param_is_double[4];
+} fir_bg_func_t;
+
+static void fir_bg_trim(const char *s, size_t len, const char **out_p, size_t *out_len) {
+    while (len > 0 && isspace((unsigned char)*s)) {
+        s++;
+        len--;
+    }
+    while (len > 0 && isspace((unsigned char)s[len - 1u])) {
+        len--;
+    }
+    *out_p = s;
+    *out_len = len;
+}
+
+static int fir_bg_contains_word(const char *s, size_t len, const char *word) {
+    size_t wlen = strlen(word);
+    if (wlen == 0 || wlen > len) return 0;
+    size_t i;
+    for (i = 0; i + wlen <= len; i++) {
+        if (memcmp(s + i, word, wlen) == 0) {
+            int left_ok = (i == 0) || !fir_sm_is_ident_char((unsigned char)s[i - 1u]);
+            int right_ok = (i + wlen == len) || !fir_sm_is_ident_char((unsigned char)s[i + wlen]);
+            if (left_ok && right_ok) return 1;
+        }
+    }
+    return 0;
+}
+
+static int fir_bg_has_char(const char *s, size_t len, char ch) {
+    size_t i;
+    for (i = 0; i < len; i++) {
+        if (s[i] == ch) return 1;
+    }
+    return 0;
+}
+
+static int fir_bg_is_c_type_kw(const char *w) {
+    static const char *const kws[] = {
+        "void", "char", "short", "int", "long", "float", "double",
+        "signed", "unsigned", "const", "volatile", "restrict", "struct",
+        "enum", "union", "size_t", "ssize_t", "int8_t", "uint8_t",
+        "int16_t", "uint16_t", "int32_t", "uint32_t", "int64_t", "uint64_t",
+        "intptr_t", "uintptr_t", "bool", "_Bool", NULL
+    };
+    int i;
+    for (i = 0; kws[i]; i++) {
+        if (strcmp(w, kws[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int fir_bg_is_jds_kw(const char *w) {
+    static const char *const kws[] = {
+        "fn", "let", "mut", "word", "if", "else", "while", "max",
+        "return", "true", "false", "lib", "sym", NULL
+    };
+    int i;
+    for (i = 0; kws[i]; i++) {
+        if (strcmp(w, kws[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Preprocess header text: strip comments and `#...` directives into a flat buffer. */
+static char *fir_bg_strip_header(const char *src, size_t len, size_t *out_len) {
+    char *buf = (char *)malloc(len + 1u);
+    if (!buf) return NULL;
+    size_t i = 0, o = 0;
+    int at_line_start = 1;
+    while (i < len) {
+        if (at_line_start) {
+            size_t j = i;
+            while (j < len && (src[j] == ' ' || src[j] == '\t')) j++;
+            if (j < len && src[j] == '#') {
+                /* Skip preprocessor line (including backslash continuations) */
+                i = j;
+                while (i < len) {
+                    if (src[i] == '\\' && i + 1 < len && src[i + 1] == '\n') {
+                        i += 2;
+                        continue;
+                    }
+                    if (src[i] == '\n') {
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                buf[o++] = '\n';
+                at_line_start = 1;
+                continue;
+            }
+        }
+        /* Line comment */
+        if (src[i] == '/' && i + 1 < len && src[i + 1] == '/') {
+            i += 2;
+            while (i < len && src[i] != '\n') i++;
+            buf[o++] = ' ';
+            continue;
+        }
+        /* Block comment */
+        if (src[i] == '/' && i + 1 < len && src[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < len && !(src[i] == '*' && src[i + 1] == '/')) i++;
+            if (i + 1 < len) i += 2;
+            buf[o++] = ' ';
+            continue;
+        }
+        char c = src[i++];
+        buf[o++] = c;
+        if (c == '\n') at_line_start = 1;
+        else if (c != ' ' && c != '\t' && c != '\r') at_line_start = 0;
+    }
+    buf[o] = '\0';
+    *out_len = o;
+    return buf;
+}
+
+static int fir_bg_parse_decl(const char *decl, size_t dlen, fir_bg_func_t *fn) {
+    const char *p = NULL;
+    size_t plen = 0;
+    fir_bg_trim(decl, dlen, &p, &plen);
+    if (plen < 4) return 0;
+
+    /* Skip typedef / struct / union / enum / extern "C" */
+    if (fir_bg_contains_word(p, plen, "typedef") ||
+        fir_bg_has_char(p, plen, '{') ||
+        fir_bg_has_char(p, plen, '}') ||
+        fir_bg_has_char(p, plen, '"')) {
+        return 0;
+    }
+
+    /* Find parameter list `(` ... `)` */
+    const char *lp = (const char *)memchr(p, '(', plen);
+    if (!lp) return 0;
+    const char *rp = NULL;
+    int depth = 0;
+    const char *q;
+    for (q = lp; q < p + plen; q++) {
+        if (*q == '(') depth++;
+        else if (*q == ')') {
+            depth--;
+            if (depth == 0) {
+                rp = q;
+                break;
+            }
+        }
+    }
+    if (!rp) return 0;
+
+    /* Left side of `(`: return type + function name */
+    const char *left = NULL;
+    size_t left_len = 0;
+    fir_bg_trim(p, (size_t)(lp - p), &left, &left_len);
+    if (left_len == 0) return 0;
+
+    /* Extract last identifier as function name */
+    size_t name_end = left_len;
+    while (name_end > 0 && isspace((unsigned char)left[name_end - 1u])) name_end--;
+    size_t name_start = name_end;
+    while (name_start > 0 && fir_sm_is_ident_char((unsigned char)left[name_start - 1u])) {
+        name_start--;
+    }
+    size_t name_len = name_end - name_start;
+    if (name_len == 0 || name_len >= FIR_BINDGEN_NAME_LEN) return 0;
+    if (!isalpha((unsigned char)left[name_start]) && left[name_start] != '_') return 0;
+
+    /* Return type is everything before name_start */
+    const char *ret_s = NULL;
+    size_t ret_len = 0;
+    fir_bg_trim(left, name_start, &ret_s, &ret_len);
+    if (ret_len == 0) return 0;
+
+    memset(fn, 0, sizeof(*fn));
+    memcpy(fn->name, left + name_start, name_len);
+    fn->name[name_len] = '\0';
+    if (fir_bg_is_c_type_kw(fn->name)) return 0;
+
+    /* `double` return (and not `double *`) */
+    fn->ret_is_double = (fir_bg_contains_word(ret_s, ret_len, "double") &&
+                         !fir_bg_has_char(ret_s, ret_len, '*')) ? 1 : 0;
+
+    /* Parse parameters inside `(` ... `)` */
+    const char *params_s = NULL;
+    size_t params_len = 0;
+    fir_bg_trim(lp + 1, (size_t)(rp - (lp + 1)), &params_s, &params_len);
+
+    if (params_len == 0 || (params_len == 4 && memcmp(params_s, "void", 4) == 0)) {
+        fn->arity = 0;
+    } else {
+        int arity = 0;
+        const char *cur = params_s;
+        const char *end = params_s + params_len;
+        while (cur < end) {
+            const char *comma = cur;
+            int pdepth = 0;
+            while (comma < end) {
+                if (*comma == '(') pdepth++;
+                else if (*comma == ')') pdepth--;
+                else if (*comma == ',' && pdepth == 0) break;
+                comma++;
+            }
+            const char *arg = NULL;
+            size_t arg_len = 0;
+            fir_bg_trim(cur, (size_t)(comma - cur), &arg, &arg_len);
+            if (arg_len == 0) return 0;
+            /* Reject variadic `...` or > 4 parameters */
+            if (arg_len >= 3 && memcmp(arg, "...", 3) == 0) return 0;
+            if (arity >= 4) return 0;
+
+            int is_dbl = (fir_bg_contains_word(arg, arg_len, "double") &&
+                          !fir_bg_has_char(arg, arg_len, '*')) ? 1 : 0;
+            fn->param_is_double[arity] = is_dbl;
+
+            /* Extract optional trailing parameter identifier */
+            size_t ae = arg_len;
+            while (ae > 0 && (isspace((unsigned char)arg[ae - 1u]) ||
+                              arg[ae - 1u] == '[' || arg[ae - 1u] == ']')) {
+                ae--;
+            }
+            size_t as = ae;
+            while (as > 0 && fir_sm_is_ident_char((unsigned char)arg[as - 1u])) as--;
+            size_t al = ae - as;
+
+            char pname[FIR_BINDGEN_NAME_LEN];
+            int have_name = 0;
+            if (al > 0 && al < FIR_BINDGEN_NAME_LEN - 4 &&
+                (isalpha((unsigned char)arg[as]) || arg[as] == '_')) {
+                memcpy(pname, arg + as, al);
+                pname[al] = '\0';
+                /* Only accept as parameter name if preceded by a type and not a type keyword */
+                if (!fir_bg_is_c_type_kw(pname) && as > 0) {
+                    if (fir_bg_is_jds_kw(pname)) {
+                        snprintf(fn->param_names[arity], FIR_BINDGEN_NAME_LEN, "p_%.90s", pname);
+                    } else {
+                        snprintf(fn->param_names[arity], FIR_BINDGEN_NAME_LEN, "%s", pname);
+                    }
+                    have_name = 1;
+                }
+            }
+            if (!have_name) {
+                snprintf(fn->param_names[arity], FIR_BINDGEN_NAME_LEN, "a%d", arity);
+            }
+            arity++;
+            cur = (comma < end) ? (comma + 1) : end;
+        }
+        fn->arity = arity;
+    }
+
+    /* Save clean single-line signature comment */
+    size_t cpos = 0;
+    size_t slen = (size_t)(rp + 1 - p);
+    size_t k;
+    int prev_ws = 0;
+    for (k = 0; k < slen && cpos + 1 < sizeof(fn->sig_comment); k++) {
+        char ch = p[k];
+        if (isspace((unsigned char)ch)) {
+            if (!prev_ws) fn->sig_comment[cpos++] = ' ';
+            prev_ws = 1;
+        } else {
+            fn->sig_comment[cpos++] = ch;
+            prev_ws = 0;
+        }
+    }
+    fn->sig_comment[cpos] = '\0';
+    return 1;
+}
+
+/*
+ * Parse C function declarations from `header_path` and emit idiomatic JUDECCA
+ * `.jds` FFI wrappers to `out_jds_path` (or stdout if NULL/empty/"-").
+ *
+ * Returns 0 on success, -1 on error.
+ */
+int fir_cmd_bindgen(const char *header_path, const char *lib_name, const char *out_jds_path) {
+    if (!header_path || !header_path[0]) return -1;
+
+    FILE *fp = fopen(header_path, "rb");
+    if (!fp) return -1;
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    long fsz = ftell(fp);
+    if (fsz < 0 || (unsigned long)fsz > FIR_SHIELD_MAX_FILE_BYTES) {
+        fclose(fp);
+        return -1;
+    }
+    rewind(fp);
+
+    size_t raw_len = (size_t)fsz;
+    char *raw = (char *)malloc(raw_len + 1u);
+    if (!raw) {
+        fclose(fp);
+        return -1;
+    }
+    size_t nread = fread(raw, 1u, raw_len, fp);
+    fclose(fp);
+    raw[nread] = '\0';
+
+    size_t clean_len = 0;
+    char *clean = fir_bg_strip_header(raw, nread, &clean_len);
+    free(raw);
+    if (!clean) return -1;
+
+    fir_bg_func_t *funcs = (fir_bg_func_t *)calloc(FIR_BINDGEN_MAX_FUNCS, sizeof(fir_bg_func_t));
+    if (!funcs) {
+        free(clean);
+        return -1;
+    }
+
+    int count = 0;
+    int brace_depth = 0;
+    size_t stmt_start = 0;
+    size_t i;
+    for (i = 0; i < clean_len; i++) {
+        char c = clean[i];
+        if (c == '{') {
+            brace_depth++;
+        } else if (c == '}') {
+            if (brace_depth > 0) brace_depth--;
+            if (brace_depth == 0) stmt_start = i + 1u;
+        } else if (c == ';' && brace_depth == 0) {
+            if (count < FIR_BINDGEN_MAX_FUNCS) {
+                fir_bg_func_t cand;
+                if (fir_bg_parse_decl(clean + stmt_start, i - stmt_start, &cand)) {
+                    int dup = 0;
+                    int d;
+                    for (d = 0; d < count; d++) {
+                        if (strcmp(funcs[d].name, cand.name) == 0) {
+                            dup = 1;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        funcs[count++] = cand;
+                    }
+                }
+            }
+            stmt_start = i + 1u;
+        }
+    }
+    free(clean);
+
+    const char *eff_lib = (lib_name && lib_name[0]) ? lib_name : "libc.so.6";
+    int to_stdout = (!out_jds_path || !out_jds_path[0] || strcmp(out_jds_path, "-") == 0);
+    FILE *out = to_stdout ? stdout : fopen(out_jds_path, "wb");
+    if (!out) {
+        free(funcs);
+        return -1;
+    }
+
+    fprintf(out, "word u64;\n\n");
+    fprintf(out, "// Auto-generated by JUDECCA FIR bindgen\n");
+    fprintf(out, "// Header: %s\n", header_path);
+    fprintf(out, "// Library: %s\n", eff_lib);
+    fprintf(out, "// Note: `double` wrappers use fixed-point milli scaling (1000 == 1.0)\n\n");
+
+    int f;
+    for (f = 0; f < count; f++) {
+        const fir_bg_func_t *fn = &funcs[f];
+        int is_f64_1 = (fn->ret_is_double && fn->arity == 1 && fn->param_is_double[0]);
+        int is_f64_2 = (fn->ret_is_double && fn->arity == 2 &&
+                        fn->param_is_double[0] && fn->param_is_double[1]);
+
+        fprintf(out, "// C: %s\n", fn->sig_comment);
+        fprintf(out, "fn %s(", fn->name);
+        int a;
+        for (a = 0; a < fn->arity; a++) {
+            if (a > 0) fprintf(out, ", ");
+            fprintf(out, "%s: word", fn->param_names[a]);
+        }
+        fprintf(out, ") -> word {\n");
+        fprintf(out, "    let lib = ffi_open(\"%s\");\n", eff_lib);
+        fprintf(out, "    let sym = ffi_sym(lib, \"%s\");\n", fn->name);
+
+        if (is_f64_1) {
+            fprintf(out, "    let a0_f64 = ffi_f64_from_milli(%s);\n", fn->param_names[0]);
+            fprintf(out, "    let r_f64 = ffi_call_f64_1(sym, a0_f64);\n");
+            fprintf(out, "    ffi_f64_to_milli(r_f64)\n");
+        } else if (is_f64_2) {
+            fprintf(out, "    let a0_f64 = ffi_f64_from_milli(%s);\n", fn->param_names[0]);
+            fprintf(out, "    let a1_f64 = ffi_f64_from_milli(%s);\n", fn->param_names[1]);
+            fprintf(out, "    let r_f64 = ffi_call_f64_2(sym, a0_f64, a1_f64);\n");
+            fprintf(out, "    ffi_f64_to_milli(r_f64)\n");
+        } else if (fn->arity == 0) {
+            fprintf(out, "    ffi_call0(sym)\n");
+        } else {
+            fprintf(out, "    ffi_call%d(sym", fn->arity);
+            for (a = 0; a < fn->arity; a++) {
+                fprintf(out, ", %s", fn->param_names[a]);
+            }
+            fprintf(out, ")\n");
+        }
+        fprintf(out, "}\n\n");
+    }
+
+    if (!to_stdout) {
+        if (fclose(out) != 0) {
+            free(funcs);
+            return -1;
+        }
+    }
+
+    printf("bindgen: generated %d JUDECCA FFI binding(s) from %s -> %s (lib=%s)\n",
+           count, header_path, to_stdout ? "<stdout>" : out_jds_path, eff_lib);
+
+    free(funcs);
+    return 0;
+}
+
+#endif /* FIR_SHIELD_MAX_C_INCLUDED */

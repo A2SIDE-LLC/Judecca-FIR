@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.9.1"><img alt="Release v1.2.9.1" src="https://img.shields.io/badge/release-v1.2.9.1-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.3.0"><img alt="Release v1.3.0" src="https://img.shields.io/badge/release-v1.3.0-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 860 fn" src="https://img.shields.io/badge/self--host-860%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.9.1">v1.2.9.1 スタンドアロン・バイナリ</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.3.0">v1.3.0 スタンドアロン・バイナリ</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -73,7 +73,7 @@
 
 ## Judecca FIR とは
 
-**Judecca FIR** は、通常のコンパイラの前提を根底から逆転させて設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.2.9.1`、**`main` ブランチ上 Rust 0%**、**LLVM 不使用**）です。
+**Judecca FIR** は、通常のコンパイラの前提を根底から逆転させて設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.3.0`、**`main` ブランチ上 Rust 0%**、**LLVM 不使用**）です。
 
 > **作者にとっては快適かつ C 並みの高速さ — コピペ利用者には静かにデコイを実行させ、汎用リバースエンジニアリングツールには構造的に耐性を持つ。**
 
@@ -83,7 +83,7 @@
 |---|---|---|---|---|
 | **通常のコンパイラ**（C / Rust / Go） | 快適 | 高速 | 小さい | ソースのコピーも直接の逆アセンブルも容易 |
 | **外部パッカー・難読化ツール** | 煩雑 | 低速 | 肥大化 | 1つの汎用アンパッカーで全ユーザーのバイナリが破られる |
-| **Judecca FIR (`v1.2.9.1`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **ビルダー固有 256-bit Forge ISA + サイレントデコイ `.j9` + Speck128 `FIR2`** |
+| **Judecca FIR (`v1.3.0`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **ビルダー固有 256-bit Forge ISA + サイレントデコイ `.j9` + Speck128 `FIR2`** |
 
 ---
 
@@ -142,7 +142,7 @@ Judecca FIR は、3つの技術的な問いから生まれました。
 </p>
 
 ```bash
-make download-seed   # v1.2.9.1 judeccaFIR (2.0 MB, Rust 0%) を取得
+make download-seed   # v1.3.0 judeccaFIR (2.0 MB, Rust 0%) を取得
 make galaga
 ./galaga
 ```
@@ -180,12 +180,12 @@ flowchart LR
 
 ## 再現可能な検証手順（Rust 不要）
 
-### 1. `v1.2.9.1` スタンドアロン・コンパイラをダウンロード（2.0 MB、依存は `libc.so.6` のみ）
+### 1. `v1.3.0` スタンドアロン・コンパイラをダウンロード（2.0 MB、依存は `libc.so.6` のみ）
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
 make download-seed
-./judeccaFIR --version   # -> judeccaFIR 1.2.9.1
+./judeccaFIR --version   # -> judeccaFIR 1.3.0
 ```
 
 ### 2. Personal Forge の分離を実証（同一ファイル・別ビルダー）
@@ -236,7 +236,7 @@ make test       # rustc/cargo 呼び出し 0 回で全8本の E2E テストを�
 ## よくある質問（FAQ）
 
 ### Q. `judeccaFIR` は本当に Rust 0% ですか？
-**はい。** `v1.2.9.1` の `judeccaFIR` バイナリ（`2.0 MB`）に対するフォレンジック検証結果は以下の通りです。
+**はい。** `v1.3.0` の `judeccaFIR` バイナリ（`2.0 MB`）に対するフォレンジック検証結果は以下の通りです。
 
 | 検証項目 | 結果 |
 |---|---|

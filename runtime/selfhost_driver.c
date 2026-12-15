@@ -1342,11 +1342,15 @@ static int cmd_compile_self(
     return 0;
 }
 
+#include "fir_forge_bind.c"
+#include "fir_2fa.c"
+#include "fir_shield_max.c"
 #include "fir_stdlib_bridge.c"
 #include "fir_wasm_emit.c"
 #include "selfhost_firl_web.c"
 #include "fir_embed_note.c"
 #include "fir_sym_dict.c"
+
 #include "selfhost_firl.c"
 #include "selfhost_cli_tools.c"
 #include "selfhost_pkg.c"
@@ -1414,8 +1418,18 @@ int main(int argc, char **argv) {
     const char *sym_dict_file = NULL;
     const char *embed_web_out = NULL;
     const char *embed_out_path = NULL;
+    const char *tfa_vault = NULL;
+    const char *tfa_pin = NULL;
+    const char *tfa_totp_str = NULL;
+    const char *tfa_discord = NULL;
+    const char *seed_str_opt = NULL;
+    int tfa_timeout = 60;
     char sym_dict_tmp[512];
+    char fbind_tmp[512];
+    char tfa_seed_hex[128];
     sym_dict_tmp[0] = '\0';
+    fbind_tmp[0] = '\0';
+    tfa_seed_hex[0] = '\0';
     char *filtered_argv[128];
     if (strcmp(argv[1], "build") == 0 && argc < 128) {
         int fa = 0;
@@ -1429,7 +1443,26 @@ int main(int argc, char **argv) {
                 embed_note_file = argv[++i];
             } else if (strcmp(argv[i], "--sym-dict") == 0 && i + 1 < argc) {
                 sym_dict_file = argv[++i];
+            } else if (strcmp(argv[i], "--enc-strings") == 0) {
+                g_fir_enc_strings_on = 1;
+            } else if (strcmp(argv[i], "--shield=max") == 0 || strcmp(argv[i], "--shield=stealth") == 0) {
+                g_fir_enc_strings_on = 1;
+                g_fir_shield_guard_on = 1;
+            } else if (strcmp(argv[i], "--2fa-local") == 0 && i + 1 < argc) {
+                tfa_vault = argv[++i];
+            } else if (strcmp(argv[i], "--pin") == 0 && i + 1 < argc) {
+                tfa_pin = argv[++i];
+            } else if (strcmp(argv[i], "--totp") == 0 && i + 1 < argc) {
+                tfa_totp_str = argv[++i];
+            } else if (strcmp(argv[i], "--2fa-discord") == 0 && i + 1 < argc) {
+                tfa_discord = argv[++i];
+            } else if (strcmp(argv[i], "--2fa-timeout") == 0 && i + 1 < argc) {
+                tfa_timeout = atoi(argv[++i]);
+                if (tfa_timeout < 5) tfa_timeout = 5;
             } else {
+                if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+                    seed_str_opt = argv[i + 1];
+                }
                 if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
                     embed_out_path = argv[i + 1];
                     filtered_argv[fa++] = argv[i++];
@@ -1449,6 +1482,38 @@ int main(int argc, char **argv) {
                 }
                 if (argv[i][0] != '-' && input_arg_idx < 0) input_arg_idx = fa;
                 filtered_argv[fa++] = argv[i];
+            }
+        }
+        if (tfa_vault) {
+            if (!tfa_pin || !tfa_totp_str) {
+                fprintf(stderr, "error: --2fa-local requires --pin <pin> --totp <6-digit>\n");
+                return 1;
+            }
+            uint32_t code = (uint32_t)strtoul(tfa_totp_str, NULL, 10);
+            if (fir_2fa_unlock_local(tfa_vault, tfa_pin, code, (uint64_t)time(NULL),
+                                     tfa_seed_hex, sizeof(tfa_seed_hex)) != 0) {
+                fprintf(stderr, "error: local 2FA verification failed (invalid PIN or TOTP)\n");
+                return 1;
+            }
+            seed_str_opt = tfa_seed_hex;
+        }
+        if (tfa_discord) {
+            const char *lbl = (input_arg_idx >= 2) ? filtered_argv[input_arg_idx] : "judecca";
+            if (fir_2fa_request_discord(tfa_discord, lbl, tfa_seed_hex, sizeof(tfa_seed_hex), tfa_timeout) != 0) {
+                fprintf(stderr, "error: Discord 2FA approval denied or timed out\n");
+                return 1;
+            }
+            seed_str_opt = tfa_seed_hex;
+        }
+        if (seed_str_opt && input_arg_idx >= 2) {
+            uint64_t fp = fir_forge_derive_fp(seed_str_opt);
+            int ub = fir_forge_unbind_to_temp(filtered_argv[input_arg_idx], fp, fbind_tmp, sizeof(fbind_tmp));
+            if (ub < 0) {
+                fprintf(stderr, "error: forge-unbind failed\n");
+                return 1;
+            }
+            if (ub == 1) {
+                filtered_argv[input_arg_idx] = fbind_tmp;
             }
         }
         if (sym_dict_file && input_arg_idx >= 2) {
@@ -1515,6 +1580,45 @@ int main(int argc, char **argv) {
             }
         }
         return cmd_compile_self(argv[2], argv[3], driver_obj, out_exe);
+    }
+    if ((strcmp(argv[1], "forge-bind") == 0 || strcmp(argv[1], "forge-unbind") == 0) && argc >= 4) {
+        int do_unbind = (strcmp(argv[1], "forge-unbind") == 0);
+        const char *in_p = argv[2], *out_p = argv[3], *seed_hex = NULL;
+        for (int i = 4; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "--seed") == 0) seed_hex = argv[++i];
+        }
+        if (!seed_hex) { fprintf(stderr, "usage: %s %s <in> <out> --seed <hex>\n", argv[0], argv[1]); return 2; }
+        uint64_t fp = fir_forge_derive_fp(seed_hex);
+        int rc = do_unbind ? fir_forge_unbind_file(in_p, out_p, fp) : fir_forge_bind_file(in_p, out_p, fp);
+        if (rc != 0) { fprintf(stderr, "%s failed\n", argv[1]); return 1; }
+        printf("%s OK: %s -> %s (fp=0x%016llx)\n", argv[1], in_p, out_p, (unsigned long long)fp);
+        return 0;
+    }
+    if (strcmp(argv[1], "forge-2fa-init") == 0 && argc >= 3) {
+        const char *vpath = argv[2], *pin = NULL, *label = "judecca";
+        for (int i = 3; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "--pin") == 0) pin = argv[++i];
+            else if (strcmp(argv[i], "--label") == 0) label = argv[++i];
+        }
+        if (!pin || !pin[0]) { fprintf(stderr, "usage: %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n", argv[0]); return 2; }
+        char uri[512], seed_hex[128];
+        if (fir_2fa_init_vault(vpath, label, pin, uri, sizeof(uri), seed_hex, sizeof(seed_hex)) != 0) {
+            fprintf(stderr, "forge-2fa-init failed\n");
+            return 1;
+        }
+        printf("vault=%s\nuri=%s\nseed=%s\n", vpath, uri, seed_hex);
+        return 0;
+    }
+    if (strcmp(argv[1], "bindgen") == 0 && argc >= 4) {
+        const char *hdr = argv[2], *lib = argv[3], *out_p = NULL;
+        for (int i = 4; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) out_p = argv[++i];
+        }
+        return fir_cmd_bindgen(hdr, lib, out_p) == 0 ? 0 : 1;
+    }
+    if (strcmp(argv[1], "poly-vm") == 0 && argc == 3) {
+        uint64_t fp = fir_forge_derive_fp(argv[2]);
+        return fir_poly_vm_print_fingerprint(fp) == 0 ? 0 : 1;
     }
     if (strcmp(argv[1], "stdlib-table") == 0 && argc == 3) {
         return cmd_stdlib_table(argv[2]);
