@@ -579,6 +579,26 @@ int fir_2fa_verify_totp(const uint8_t *secret, size_t secret_len, uint32_t user_
  * Public API: Local Offline 2FA Encrypted Vault
  * ========================================================================= */
 
+static int fir_2fa_url_encode(const char *src, char *dst, size_t dst_cap) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            if (j + 1 >= dst_cap) return -1;
+            dst[j++] = (char)c;
+        } else {
+            if (j + 3 >= dst_cap) return -1;
+            dst[j++] = '%';
+            dst[j++] = hex[(c >> 4) & 0x0Fu];
+            dst[j++] = hex[c & 0x0Fu];
+        }
+    }
+    dst[j] = '\0';
+    return 0;
+}
+
 int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pin,
                        char *out_uri, size_t uri_cap,
                        char *out_seed_hex, size_t seed_cap) {
@@ -610,9 +630,13 @@ int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pi
         goto cleanup;
     }
 
-    int n = snprintf(out_uri, uri_cap, "otpauth://totp/Judecca:%s?secret=%s&issuer=Judecca", label, b32);
+    char enc_label[256];
+    if (fir_2fa_url_encode(label, enc_label, sizeof(enc_label)) != 0) {
+        goto cleanup;
+    }
+    int n = snprintf(out_uri, uri_cap, "otpauth://totp/Judecca:%s?secret=%s&issuer=Judecca", enc_label, b32);
     if (n < 0 || (size_t)n >= uri_cap) {
-        out_uri[0] = '\0';
+        fir_2fa_memzero(out_uri, uri_cap);
         goto cleanup;
     }
 
@@ -635,8 +659,13 @@ int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pi
                         vault, FIR_2FA_VAULT_MAGIC_LEN + FIR_2FA_SALT_LEN + FIR_2FA_PLAIN_LEN,
                         tag);
 
+#ifdef O_NOFOLLOW
+    fd = open(vault_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+#else
     fd = open(vault_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+#endif
     if (fd < 0) goto cleanup;
+    if (fchmod(fd, 0600) != 0) goto cleanup;
 
     size_t written = 0;
     while (written < sizeof(vault)) {
@@ -652,10 +681,6 @@ int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pi
         goto cleanup;
     }
     fd = -1;
-
-    if (chmod(vault_path, 0600) != 0) {
-        goto cleanup;
-    }
 
     if (fir_2fa_hex_encode(forge_seed, sizeof(forge_seed), out_seed_hex, seed_cap) != 0) {
         goto cleanup;
@@ -675,8 +700,8 @@ cleanup:
     fir_2fa_memzero(vault, sizeof(vault));
     fir_2fa_memzero(b32, sizeof(b32));
     if (rc != 0) {
-        out_uri[0] = '\0';
-        out_seed_hex[0] = '\0';
+        fir_2fa_memzero(out_uri, uri_cap);
+        fir_2fa_memzero(out_seed_hex, seed_cap);
     }
     return rc;
 }
@@ -790,6 +815,13 @@ static int fir_2fa_parse_host_port(const char *hp, char *host, size_t host_cap, 
         if (hlen == 0 || hlen >= host_cap) return -1;
         memcpy(host, hp, hlen);
         host[hlen] = '\0';
+    }
+
+    for (size_t hi = 0; host[hi] != '\0'; hi++) {
+        unsigned char hc = (unsigned char)host[hi];
+        if (hc <= 0x20u || hc == '\r' || hc == '\n' || isspace(hc) || hc == '/') {
+            return -1;
+        }
     }
 
     const char *p = colon + 1;

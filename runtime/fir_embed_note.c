@@ -5,11 +5,14 @@
  *                          safely after the binary image without breaking execution.
  */
 
+#include <fcntl.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define FIR_EMBED_NOTE_MAX_LEN 65536U
 
@@ -58,8 +61,22 @@ int fir_embed_note_into_file(const char *bin_path, const char *note_text, size_t
         return -1;
     }
 
-    FILE *fp = fopen(bin_path, "r+b");
+#ifdef O_NOFOLLOW
+    int bfd = open(bin_path, O_RDWR | O_NOFOLLOW);
+#else
+    int bfd = open(bin_path, O_RDWR);
+#endif
+    if (bfd < 0) {
+        return -1;
+    }
+    struct stat bst;
+    if (fstat(bfd, &bst) != 0 || !S_ISREG(bst.st_mode)) {
+        close(bfd);
+        return -1;
+    }
+    FILE *fp = fdopen(bfd, "r+b");
     if (!fp) {
+        close(bfd);
         return -1;
     }
 
@@ -124,22 +141,36 @@ int fir_embed_note_from_file(const char *bin_path, const char *note_file_path) {
         return -1;
     }
 
-    FILE *fp = fopen(note_file_path, "rb");
+#ifdef O_NOFOLLOW
+    int nfd = open(note_file_path, O_RDONLY | O_NOFOLLOW);
+#else
+    int nfd = open(note_file_path, O_RDONLY);
+#endif
+    if (nfd < 0) {
+        return -1;
+    }
+    struct stat nst;
+    if (fstat(nfd, &nst) != 0 || !S_ISREG(nst.st_mode)) {
+        close(nfd);
+        return -1;
+    }
+    FILE *fp = fdopen(nfd, "rb");
     if (!fp) {
+        close(nfd);
         return -1;
     }
 
-    char *buf = (char *)malloc((size_t)FIR_EMBED_NOTE_MAX_LEN);
+    char *buf = (char *)malloc((size_t)FIR_EMBED_NOTE_MAX_LEN + 1U);
     if (!buf) {
         fclose(fp);
         return -1;
     }
 
-    size_t n = fread(buf, 1U, (size_t)FIR_EMBED_NOTE_MAX_LEN, fp);
+    size_t n = fread(buf, 1U, (size_t)FIR_EMBED_NOTE_MAX_LEN + 1U, fp);
     int had_err = ferror(fp);
     fclose(fp);
 
-    if (had_err || n == 0U) {
+    if (had_err || n == 0U || n > (size_t)FIR_EMBED_NOTE_MAX_LEN) {
         free(buf);
         return -1;
     }

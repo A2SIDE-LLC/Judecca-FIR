@@ -1356,6 +1356,25 @@ static int cmd_compile_self(
 #include "selfhost_pkg.c"
 #include "selfhost_lsp.c"
 
+static void fir_cleanup_tmp_file_and_dir(char *path) {
+    if (!path || !path[0]) return;
+    unlink(path);
+    char *slash = strrchr(path, '/');
+    if (slash && slash > path) {
+        *slash = '\0';
+        rmdir(path);
+    }
+    path[0] = '\0';
+}
+
+static int fir_valid_totp_6digits(const char *s) {
+    if (!s || strlen(s) != 6) return 0;
+    for (int i = 0; i < 6; i++) {
+        if (s[i] < '0' || s[i] > '9') return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr,
@@ -1431,6 +1450,10 @@ int main(int argc, char **argv) {
     fbind_tmp[0] = '\0';
     tfa_seed_hex[0] = '\0';
     char *filtered_argv[128];
+    if (strcmp(argv[1], "build") == 0 && argc >= 128) {
+        fprintf(stderr, "error: too many arguments\n");
+        return 2;
+    }
     if (strcmp(argv[1], "build") == 0 && argc < 128) {
         int fa = 0;
         int input_arg_idx = -1;
@@ -1485,13 +1508,21 @@ int main(int argc, char **argv) {
             }
         }
         if (tfa_vault) {
-            if (!tfa_pin || !tfa_totp_str) {
-                fprintf(stderr, "error: --2fa-local requires --pin <pin> --totp <6-digit>\n");
+            if (!tfa_pin || !tfa_pin[0]) {
+                tfa_pin = getenv("JUDECCA_2FA_PIN");
+            }
+            if (!tfa_pin || !tfa_pin[0] || !tfa_totp_str) {
+                fprintf(stderr, "error: --2fa-local requires --pin <pin> (or JUDECCA_2FA_PIN) --totp <6-digit>\n");
+                return 1;
+            }
+            if (!fir_valid_totp_6digits(tfa_totp_str)) {
+                fprintf(stderr, "error: --totp must be exactly 6 ASCII digits\n");
                 return 1;
             }
             uint32_t code = (uint32_t)strtoul(tfa_totp_str, NULL, 10);
             if (fir_2fa_unlock_local(tfa_vault, tfa_pin, code, (uint64_t)time(NULL),
                                      tfa_seed_hex, sizeof(tfa_seed_hex)) != 0) {
+                fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
                 fprintf(stderr, "error: local 2FA verification failed (invalid PIN or TOTP)\n");
                 return 1;
             }
@@ -1500,6 +1531,7 @@ int main(int argc, char **argv) {
         if (tfa_discord) {
             const char *lbl = (input_arg_idx >= 2) ? filtered_argv[input_arg_idx] : "judecca";
             if (fir_2fa_request_discord(tfa_discord, lbl, tfa_seed_hex, sizeof(tfa_seed_hex), tfa_timeout) != 0) {
+                fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
                 fprintf(stderr, "error: Discord 2FA approval denied or timed out\n");
                 return 1;
             }
@@ -1507,18 +1539,24 @@ int main(int argc, char **argv) {
         }
         if (seed_str_opt && input_arg_idx >= 2) {
             uint64_t fp = fir_forge_derive_fp(seed_str_opt);
+            fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
             int ub = fir_forge_unbind_to_temp(filtered_argv[input_arg_idx], fp, fbind_tmp, sizeof(fbind_tmp));
             if (ub < 0) {
+                fir_cleanup_tmp_file_and_dir(fbind_tmp);
                 fprintf(stderr, "error: forge-unbind failed\n");
                 return 1;
             }
             if (ub == 1) {
                 filtered_argv[input_arg_idx] = fbind_tmp;
             }
+        } else {
+            fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
         }
         if (sym_dict_file && input_arg_idx >= 2) {
             if (fir_sym_dict_rewrite_file(filtered_argv[input_arg_idx], sym_dict_file,
                                           sym_dict_tmp, sizeof(sym_dict_tmp)) != 0) {
+                fir_cleanup_tmp_file_and_dir(fbind_tmp);
+                fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
                 fprintf(stderr, "error: failed to apply --sym-dict %s\n", sym_dict_file);
                 return 1;
             }
@@ -1552,10 +1590,14 @@ int main(int argc, char **argv) {
                         : fir_embed_note_into_file(target_bin, embed_note_text, strlen(embed_note_text));
                     if (erc != 0) {
                         fprintf(stderr, "error: failed to embed note into %s\n", target_bin);
+                        fir_cleanup_tmp_file_and_dir(fbind_tmp);
+                        fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
                         return 1;
                     }
                 }
             }
+            fir_cleanup_tmp_file_and_dir(fbind_tmp);
+            fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
             return frc;
         }
     }
@@ -1600,13 +1642,18 @@ int main(int argc, char **argv) {
             if (strcmp(argv[i], "--pin") == 0) pin = argv[++i];
             else if (strcmp(argv[i], "--label") == 0) label = argv[++i];
         }
-        if (!pin || !pin[0]) { fprintf(stderr, "usage: %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n", argv[0]); return 2; }
+        if (!pin || !pin[0]) pin = getenv("JUDECCA_2FA_PIN");
+        if (!pin || !pin[0]) { fprintf(stderr, "usage: %s forge-2fa-init <vault_path> --pin <pin> [--label <name>] (or JUDECCA_2FA_PIN)\n", argv[0]); return 2; }
         char uri[512], seed_hex[128];
         if (fir_2fa_init_vault(vpath, label, pin, uri, sizeof(uri), seed_hex, sizeof(seed_hex)) != 0) {
+            fir_2fa_memzero(uri, sizeof(uri));
+            fir_2fa_memzero(seed_hex, sizeof(seed_hex));
             fprintf(stderr, "forge-2fa-init failed\n");
             return 1;
         }
         printf("vault=%s\nuri=%s\nseed=%s\n", vpath, uri, seed_hex);
+        fir_2fa_memzero(uri, sizeof(uri));
+        fir_2fa_memzero(seed_hex, sizeof(seed_hex));
         return 0;
     }
     if (strcmp(argv[1], "bindgen") == 0 && argc >= 4) {
@@ -1646,16 +1693,22 @@ int main(int argc, char **argv) {
                 has_explicit_seed = 1;
             } else if (argv[i][0] == '-') {
                 fprintf(stderr, "unknown option: %s\n", argv[i]);
+                fir_cleanup_tmp_file_and_dir(fbind_tmp);
+                fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
                 return 2;
             } else if (!in_path) {
                 in_path = argv[i];
             } else {
                 fprintf(stderr, "unexpected argument: %s\n", argv[i]);
+                fir_cleanup_tmp_file_and_dir(fbind_tmp);
+                fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
                 return 2;
             }
         }
         if (!in_path || (!do_run && !out_path)) {
             fprintf(stderr, "build/run requires input path (and -o <out> for build)\n");
+            fir_cleanup_tmp_file_and_dir(fbind_tmp);
+            fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
             return 2;
         }
         int brc = cmd_build_or_run(do_run, in_path, out_path, with_stdlib, entry_fn, print_result, explicit_seed, has_explicit_seed);
@@ -1665,9 +1718,13 @@ int main(int argc, char **argv) {
                 : fir_embed_note_into_file(out_path, embed_note_text, strlen(embed_note_text));
             if (erc != 0) {
                 fprintf(stderr, "error: failed to embed note into %s\n", out_path);
+                fir_cleanup_tmp_file_and_dir(fbind_tmp);
+                fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
                 return 1;
             }
         }
+        fir_cleanup_tmp_file_and_dir(fbind_tmp);
+        fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
         return brc;
     }
     fprintf(stderr, "invalid arguments\n");

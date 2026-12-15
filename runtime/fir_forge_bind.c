@@ -653,20 +653,25 @@ static void fir_fb_emit_dec_helper(FirFbBuf *helpers, uint64_t seed, size_t idx,
         if (cn > 0) fir_fb_buf_append(helpers, cell, (size_t)cn);
     }
 
-    char body[512];
+    char body[1024];
     int bn = snprintf(body, sizeof(body),
         "\n    };\n"
         "    static char buf[%zu];\n"
-        "    static volatile uint8_t done = 0;\n"
-        "    if (!done) {\n"
-        "        volatile uint64_t st = 0x%016llxULL;\n"
-        "        for (size_t i = 0; i < %zuU; ++i) {\n"
-        "            uint64_t s = st;\n"
-        "            s = s * 6364136223846793005ULL + 1442695040888963407ULL;\n"
-        "            st = s;\n"
-        "            buf[i] = (char)(enc[i] ^ (uint8_t)(s >> 56));\n"
+        "    static int done = 0;\n"
+        "    if (__atomic_load_n(&done, __ATOMIC_ACQUIRE) != 2) {\n"
+        "        int expected = 0;\n"
+        "        if (__atomic_compare_exchange_n(&done, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {\n"
+        "            volatile uint64_t st = 0x%016llxULL;\n"
+        "            for (size_t i = 0; i < %zuU; ++i) {\n"
+        "                uint64_t s = st;\n"
+        "                s = s * 6364136223846793005ULL + 1442695040888963407ULL;\n"
+        "                st = s;\n"
+        "                buf[i] = (char)(enc[i] ^ (uint8_t)(s >> 56));\n"
+        "            }\n"
+        "            __atomic_store_n(&done, 2, __ATOMIC_RELEASE);\n"
+        "        } else {\n"
+        "            while (__atomic_load_n(&done, __ATOMIC_ACQUIRE) != 2) {}\n"
         "        }\n"
-        "        done = 1;\n"
         "    }\n"
         "    return buf;\n"
         "}\n\n",

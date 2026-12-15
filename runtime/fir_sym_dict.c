@@ -177,7 +177,7 @@ static int fir_sym_dict_rewrite_file(const char *in_path, const char *dict_path,
                                 uint32_t h = fir_sd_fnv32(nm, nl) & 0xFFFFu;
                                 memcpy(orig_names[nmap], nm, nl + 1);
                                 snprintf(mapped_names[nmap], sizeof(mapped_names[nmap]),
-                                         "%s_%04x", words[nmap % nwords], (unsigned)h);
+                                         "%s_%04x_%d", words[nmap % nwords], (unsigned)h, nmap);
                                 nmap++;
                             }
                         }
@@ -190,7 +190,9 @@ static int fir_sym_dict_rewrite_file(const char *in_path, const char *dict_path,
     }
 
     /* Preserve original extension (.jds / .jud / .jjs) on temp output file */
-    const char *ext = strrchr(in_path, '.');
+    const char *base = strrchr(in_path, '/');
+    base = base ? (base + 1) : in_path;
+    const char *ext = strrchr(base, '.');
     if (!ext || strlen(ext) > 8) ext = ".jds";
     char dir_tmpl[] = "/tmp/judecca_symdict_XXXXXX";
     char *tdir = mkdtemp(dir_tmpl);
@@ -198,7 +200,7 @@ static int fir_sym_dict_rewrite_file(const char *in_path, const char *dict_path,
     snprintf(out_tmp_path, out_tmp_cap, "%s/src%s", tdir, ext);
 
     FILE *out = fopen(out_tmp_path, "wb");
-    if (!out) { free(src); return -1; }
+    if (!out) { rmdir(tdir); free(src); return -1; }
 
     /* Pass 2: rewrite whole-identifier occurrences outside comments & strings */
     i = 0;
@@ -233,12 +235,15 @@ static int fir_sym_dict_rewrite_file(const char *in_path, const char *dict_path,
             size_t ts = i;
             while (i < slen && fir_sd_is_ident_cont((unsigned char)src[i])) i++;
             size_t tl = i - ts;
+            int preceded_by_dot = (ts > 0 && src[ts - 1] == '.');
             int replaced = 0;
-            for (int m = 0; m < nmap; m++) {
-                if (strlen(orig_names[m]) == tl && memcmp(orig_names[m], src + ts, tl) == 0) {
-                    fputs(mapped_names[m], out);
-                    replaced = 1;
-                    break;
+            if (!preceded_by_dot) {
+                for (int m = 0; m < nmap; m++) {
+                    if (strlen(orig_names[m]) == tl && memcmp(orig_names[m], src + ts, tl) == 0) {
+                        fputs(mapped_names[m], out);
+                        replaced = 1;
+                        break;
+                    }
                 }
             }
             if (!replaced) fwrite(src + ts, 1, tl, out);

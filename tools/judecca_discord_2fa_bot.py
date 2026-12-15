@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-judecca_discord_2fa_bot.py — JUDECCA v1.3.0 Self-Hosted Discord 2FA Approval Bridge.
+judecca_discord_2fa_bot.py — JUDECCA v1.3.1 Self-Hosted Discord 2FA Approval Bridge.
 
 Pure Python 3 standard library (zero third-party/pip dependencies).
 
 Protocol:
   POST /request                          {"project": "...", "host": "..."}
       -> 200 {"id": "<req_id>", "status": "pending"}
+      -> 429 {"error": "too many pending requests"}
   GET  /poll?id=<req_id>
       -> 202 {"status": "pending"}
       -> 200 {"status": "approved", "share": "<64-hex>"}   (single-use; deleted immediately)
@@ -18,8 +19,11 @@ Protocol:
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
+import re
 import secrets
 import sys
 import threading
@@ -27,6 +31,15 @@ import time
 from urllib.parse import parse_qs, urlparse
 import urllib.error
 import urllib.request
+
+MAX_PENDING = 64
+REQ_ID_RE = re.compile(r"^[0-9a-f]{24}$")
+
+
+def sanitize_field(val: object, max_len: int = 128) -> str:
+    s = str(val)
+    cleaned = "".join(ch for ch in s if ord(ch) >= 0x20 and ord(ch) != 0x7F and ch != "`")
+    return cleaned[:max_len] or "unknown"
 
 
 def parse_bind(bind_str: str) -> tuple[str, int]:
@@ -65,17 +78,27 @@ class BridgeState:
         self.ttl_sec = ttl_sec
         self._lock = threading.Lock()
         self._requests: dict[str, dict] = {}
+        self._webhook_pool = ThreadPoolExecutor(max_workers=4)
+
+    def shutdown(self) -> None:
+        self._webhook_pool.shutdown(wait=False, cancel_futures=True)
+
+    def submit_webhook(self, req_id: str, project: str, host: str) -> None:
+        if self.webhook_url:
+            self._webhook_pool.submit(send_discord_webhook, self.webhook_url, req_id, project, host)
 
     def _prune_locked(self, now: float) -> None:
         expired = [rid for rid, rec in self._requests.items() if now - rec["created"] > self.ttl_sec]
         for rid in expired:
             del self._requests[rid]
 
-    def create_request(self, project: str, host: str) -> str:
+    def create_request(self, project: str, host: str) -> str | None:
         req_id = secrets.token_hex(12)
         now = time.time()
         with self._lock:
             self._prune_locked(now)
+            if len(self._requests) >= MAX_PENDING:
+                return None
             self._requests[req_id] = {
                 "project": project,
                 "host": host,
@@ -123,7 +146,8 @@ def send_discord_webhook(webhook_url: str, req_id: str, project: str, host: str)
             f"- Host: `{host}`\n"
             f"Approve via `POST /approve?id={req_id}&token=<admin_token>` "
             f"or deny via `POST /deny?id={req_id}&token=<admin_token>`."
-        )
+        ),
+        "allowed_mentions": {"parse": []},
     }
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -131,7 +155,7 @@ def send_discord_webhook(webhook_url: str, req_id: str, project: str, host: str)
         data=data,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "Judecca-2FA-Bridge/1.3.0",
+            "User-Agent": "Judecca-2FA-Bridge/1.3.1",
         },
         method="POST",
     )
@@ -145,6 +169,10 @@ def send_discord_webhook(webhook_url: str, req_id: str, project: str, host: str)
 def make_handler(state: BridgeState):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self) -> None:
+            super().setup()
+            self.request.settimeout(5.0)
 
         def log_message(self, format: str, *args) -> None:
             # Keep stdout clean for structured [JUDECCA 2FA] lines; log errors only.
@@ -193,8 +221,8 @@ def make_handler(state: BridgeState):
             if parsed.path == "/poll":
                 qs = parse_qs(parsed.query)
                 req_id = qs.get("id", [""])[0]
-                if not req_id:
-                    self._send_json(400, {"error": "missing id"})
+                if not req_id or not REQ_ID_RE.match(req_id):
+                    self._send_json(400, {"error": "invalid id"})
                     return
                 code, payload = state.poll(req_id)
                 self._send_json(code, payload)
@@ -210,22 +238,19 @@ def make_handler(state: BridgeState):
                 if body is None:
                     self._send_json(400, {"error": "invalid json"})
                     return
-                project = str(body.get("project", "unknown"))[:128]
-                host = str(body.get("host", "unknown"))[:128]
+                project = sanitize_field(body.get("project", "unknown"))
+                host = sanitize_field(body.get("host", "unknown"))
                 req_id = state.create_request(project, host)
+                if req_id is None:
+                    self._send_json(429, {"error": "too many pending requests"})
+                    return
 
                 print(
                     f"[JUDECCA 2FA] Build request {req_id} from {host} for {project} "
-                    f"— approve via POST /approve?id={req_id}&token={state.admin_token}",
+                    f"— approve via POST /approve?id={req_id}&token=<admin_token>",
                     flush=True,
                 )
-                if state.webhook_url:
-                    t = threading.Thread(
-                        target=send_discord_webhook,
-                        args=(state.webhook_url, req_id, project, host),
-                        daemon=True,
-                    )
-                    t.start()
+                state.submit_webhook(req_id, project, host)
 
                 self._send_json(200, {"id": req_id, "status": "pending"})
                 return
@@ -238,8 +263,8 @@ def make_handler(state: BridgeState):
                 req_id = qs.get("id", [""])[0]
                 if not req_id and isinstance(body, dict) and isinstance(body.get("id"), str):
                     req_id = body["id"]
-                if not req_id:
-                    self._send_json(400, {"error": "missing id"})
+                if not req_id or not REQ_ID_RE.match(req_id):
+                    self._send_json(400, {"error": "invalid id"})
                     return
                 decision = "approved" if parsed.path == "/approve" else "denied"
                 if not state.set_decision(req_id, decision):
@@ -260,22 +285,36 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="JUDECCA v1.3.0 Discord 2FA Approval Bridge")
+    parser = argparse.ArgumentParser(description="JUDECCA v1.3.1 Discord 2FA Approval Bridge")
     parser.add_argument("--bind", default="127.0.0.1:19455", help="Bind address host:port (default: 127.0.0.1:19455)")
-    parser.add_argument("--share-hex", required=True, help="64-hex 2-of-2 share released upon approval")
+    parser.add_argument(
+        "--share-hex",
+        default=None,
+        help="64-hex 2-of-2 share released upon approval (or JUDECCA_2FA_SHARE_HEX env var)",
+    )
     parser.add_argument("--webhook-url", default=None, help="Optional Discord Webhook URL for build approval alerts")
-    parser.add_argument("--admin-token", default=None, help="Admin approval token (auto-generated if omitted)")
+    parser.add_argument(
+        "--admin-token",
+        default=None,
+        help="Admin approval token (or JUDECCA_2FA_ADMIN_TOKEN env var; auto-generated if omitted)",
+    )
     parser.add_argument("--ttl", type=int, default=300, help="Pending request TTL in seconds (default: 300)")
     args = parser.parse_args()
 
+    raw_share = args.share_hex if args.share_hex is not None else os.environ.get("JUDECCA_2FA_SHARE_HEX", "")
+    if not raw_share:
+        print("[JUDECCA 2FA] Error: --share-hex or JUDECCA_2FA_SHARE_HEX is required", file=sys.stderr)
+        return 2
+
     try:
         host, port = parse_bind(args.bind)
-        share_hex = validate_share_hex(args.share_hex)
+        share_hex = validate_share_hex(raw_share)
     except ValueError as exc:
         print(f"[JUDECCA 2FA] Error: {exc}", file=sys.stderr)
         return 2
 
-    admin_token = args.admin_token if args.admin_token else secrets.token_urlsafe(24)
+    env_admin = os.environ.get("JUDECCA_2FA_ADMIN_TOKEN")
+    admin_token = args.admin_token if args.admin_token else (env_admin if env_admin else secrets.token_urlsafe(24))
     state = BridgeState(share_hex=share_hex, admin_token=admin_token, webhook_url=args.webhook_url, ttl_sec=args.ttl)
     server = ReusableThreadingHTTPServer((host, port), make_handler(state))
 
@@ -290,6 +329,7 @@ def main() -> int:
         print("\n[JUDECCA 2FA] Shutting down.", flush=True)
     finally:
         server.server_close()
+        state.shutdown()
     return 0
 
 
