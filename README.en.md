@@ -135,14 +135,14 @@ Judecca FIR grew out of three stubborn engineering questions:
 
 ## Pure JUDECCA GUI Demo (0 Lines of C, ~40 KB Binary)
 
-`examples/galaga.jds` is a complete 60 FPS Galaga arcade game written **100% in JUDECCA `.jds`** and compiled by `judecca-selfhost` (0% Rust) into a standalone **~40 KB** native ELF64 executable with SplitMix64-shuffled GUI hostcalls:
+`examples/galaga.jds` is a complete 60 FPS Galaga arcade game written **100% in JUDECCA `.jds`** and compiled by `judeccaFIR` (0% Rust) into a standalone **~40 KB** native ELF64 executable with SplitMix64-shuffled GUI hostcalls:
 
 <p align="center">
   <img src="assets/galaga-demo.gif" alt="Pure JUDECCA Galaga Demo" width="300" />
 </p>
 
 ```bash
-make download-seed   # fetches v1.1.0 judecca-selfhost (2.0 MB, 0% Rust)
+make download-seed   # fetches v1.1.0 judeccaFIR (2.0 MB, 0% Rust)
 make galaga
 ./galaga
 ```
@@ -158,8 +158,8 @@ Every tier normalizes losslessly to the exact same canonical `.jud` IR, and file
 | **Tier 1 (`.jds`)** | *Heaven* | Everyday human development | `fn gcd(a: word, b: word) -> word { if b > 0 { return gcd(b, a % b); } else { return a; } }` |
 | **Tier 2 (`.jai`)** | *Purgatory* | Deterministic LLM / AI generation | `(judecca-ai 1 (word u8) (fn gcd ((a word) (b word)) word (if (> b 0) (call gcd b (% a b)) a)))` |
 | **Tier 3 (`.jud`)** | *Core* | Compiler internals & stack IR | `%u8; :gcd<a:word b:word> -> word { b 0 > ?{ b a b % :gcd }:{ a }; };` |
-| **Tier 4 (`.j9`)** | *Inferno* | 2D serpentine runic maze | `./judecca-selfhost transpile gcd.jds j9 gcd.j9` |
-| **Tier 5 (`Ghost`)** | *Limbo* | Invisible Unicode steganography | `./judecca-selfhost transpile gcd.jds ghost gcd_ghost.j9` *(or keyed dual-layer via `forge-seal`)* |
+| **Tier 4 (`.j9`)** | *Inferno* | 2D serpentine runic maze | `./judeccaFIR transpile gcd.jds j9 gcd.j9` |
+| **Tier 5 (`Ghost`)** | *Limbo* | Invisible Unicode steganography | `./judeccaFIR transpile gcd.jds ghost gcd_ghost.j9` *(or keyed dual-layer via `forge-seal`)* |
 
 ---
 
@@ -185,7 +185,7 @@ flowchart LR
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
 make download-seed
-./judecca-selfhost --version   # -> judecca-selfhost 1.1.0
+./judeccaFIR --version   # -> judeccaFIR 1.1.0
 ```
 
 ### 2. Prove Personal Forge Isolation (Same File, Different Builders)
@@ -196,27 +196,27 @@ printf '%%u8;\n:main<> -> word { 13; };\n' > /tmp/decoy.jud
 SEED_A="$(printf '%064d' 0 | tr '0' '1')"
 SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 
-./judecca-selfhost forge-seal   /tmp/real.jud /tmp/decoy.jud "$SEED_A" /tmp/secret.j9
-./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_A" /tmp/out_a.jud   # -> 77 (authentic owner)
-./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_B" /tmp/out_b.jud   # -> 13 (silent decoy)
+./judeccaFIR forge-seal   /tmp/real.jud /tmp/decoy.jud "$SEED_A" /tmp/secret.j9
+./judeccaFIR forge-unseal /tmp/secret.j9 "$SEED_A" /tmp/out_a.jud   # -> 77 (authentic owner)
+./judeccaFIR forge-unseal /tmp/secret.j9 "$SEED_B" /tmp/out_b.jud   # -> 13 (silent decoy)
 ```
 
 ### 3. Emit Protected Linux ELF64, Windows PE64 `.exe`, and 2-of-2 `FIRL:` Lease
 ```bash
 # Speck128-protected Linux ELF64 (~15 KB)
-./judecca-selfhost build app.jds --fir -o app_fir
+./judeccaFIR build app.jds --fir -o app_fir
 
 # Cross-compile Windows PE32+ (.exe) directly on Linux (~1.5 KB)
-./judecca-selfhost build app.jds --fir --target windows-x86_64 -o app.exe
+./judeccaFIR build app.jds --fir --target windows-x86_64 -o app.exe
 
 # 2-of-2 Server Lease: runs when server is up, exits with code 5 when offline
-./judecca-selfhost firl-serve --bind 127.0.0.1:9443 --key-hex "$SEED_A" &
-./judecca-selfhost build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
+./judeccaFIR firl-serve --bind 127.0.0.1:9443 --key-hex "$SEED_A" &
+./judeccaFIR build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
 ```
 
 ### 4. Rebuild the Compiler Itself & Run All 8 Zero-Rust Tests
 ```bash
-make selfhost   # rebuilds ./judecca-selfhost from compiler-self/*.jud (sha256(a) == sha256(b))
+make selfhost   # rebuilds ./judeccaFIR from compiler-self/*.jud (sha256(a) == sha256(b))
 make test       # runs all 8 end-to-end tests in ~12 seconds with 0 calls to rustc/cargo
 ```
 
@@ -235,12 +235,12 @@ make test       # runs all 8 end-to-end tests in ~12 seconds with 0 calls to rus
 
 ## FAQ — The Questions Everyone Asks
 
-### Q. Is `judecca-selfhost` really 0% Rust?
-**Yes.** Forensic inspection of the `v1.1.0` `judecca-selfhost` binary (`2.0 MB`):
+### Q. Is `judeccaFIR` really 0% Rust?
+**Yes.** Forensic inspection of the `v1.1.0` `judeccaFIR` binary (`2.0 MB`):
 
 | Check | Result |
 |---|---|
-| `ldd judecca-selfhost` | `libc.so.6` only |
+| `ldd judeccaFIR` | `libc.so.6` only |
 | `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`860` pure `judecca_fn_*` functions) |
 | `strings` Rust artifacts (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
 | Self-rebuild fixed point (`a -> b`) | `sha256(a) == sha256(b)` (byte-identical) |

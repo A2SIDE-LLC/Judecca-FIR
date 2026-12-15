@@ -135,14 +135,14 @@ Judecca FIR は、3つの技術的な問いから生まれました。
 
 ## 純粋 JUDECCA GUI デモ（C言語 0行、約 40 KB バイナリ）
 
-`examples/galaga.jds` は **100% JUDECCA `.jds`** で書かれた 60 FPS のギャラガ風アーケードゲームです。`judecca-selfhost`（Rust 0%）によって、SplitMix64 シャッフル済み GUI ホストコールを備えたスタンドアロン **約 40 KB** のネイティブ ELF64 実行ファイルへコンパイルされます。
+`examples/galaga.jds` は **100% JUDECCA `.jds`** で書かれた 60 FPS のギャラガ風アーケードゲームです。`judeccaFIR`（Rust 0%）によって、SplitMix64 シャッフル済み GUI ホストコールを備えたスタンドアロン **約 40 KB** のネイティブ ELF64 実行ファイルへコンパイルされます。
 
 <p align="center">
   <img src="assets/galaga-demo.gif" alt="Pure JUDECCA Galaga Demo" width="300" />
 </p>
 
 ```bash
-make download-seed   # v1.1.0 judecca-selfhost (2.0 MB, Rust 0%) を取得
+make download-seed   # v1.1.0 judeccaFIR (2.0 MB, Rust 0%) を取得
 make galaga
 ./galaga
 ```
@@ -158,8 +158,8 @@ make galaga
 | **Tier 1 (`.jds`)** | *Heaven* | 人間による日常的な開発 | `fn gcd(a: word, b: word) -> word { if b > 0 { return gcd(b, a % b); } else { return a; } }` |
 | **Tier 2 (`.jai`)** | *Purgatory* | 決定論的な LLM / AI コード生成 | `(judecca-ai 1 (word u8) (fn gcd ((a word) (b word)) word (if (> b 0) (call gcd b (% a b)) a)))` |
 | **Tier 3 (`.jud`)** | *Core* | コンパイラ内部表現・スタック IR | `%u8; :gcd<a:word b:word> -> word { b 0 > ?{ b a b % :gcd }:{ a }; };` |
-| **Tier 4 (`.j9`)** | *Inferno* | 2次元蛇行ルーン迷路形式 | `./judecca-selfhost transpile gcd.jds j9 gcd.j9` |
-| **Tier 5 (`Ghost`)** | *Limbo* | 不可視 Unicode ステガノグラフィ | `./judecca-selfhost transpile gcd.jds ghost gcd_ghost.j9` *(または `forge-seal` による鍵付き二層封印)* |
+| **Tier 4 (`.j9`)** | *Inferno* | 2次元蛇行ルーン迷路形式 | `./judeccaFIR transpile gcd.jds j9 gcd.j9` |
+| **Tier 5 (`Ghost`)** | *Limbo* | 不可視 Unicode ステガノグラフィ | `./judeccaFIR transpile gcd.jds ghost gcd_ghost.j9` *(または `forge-seal` による鍵付き二層封印)* |
 
 ---
 
@@ -185,7 +185,7 @@ flowchart LR
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
 make download-seed
-./judecca-selfhost --version   # -> judecca-selfhost 1.1.0
+./judeccaFIR --version   # -> judeccaFIR 1.1.0
 ```
 
 ### 2. Personal Forge の分離を実証（同一ファイル・別ビルダー）
@@ -196,27 +196,27 @@ printf '%%u8;\n:main<> -> word { 13; };\n' > /tmp/decoy.jud
 SEED_A="$(printf '%064d' 0 | tr '0' '1')"
 SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 
-./judecca-selfhost forge-seal   /tmp/real.jud /tmp/decoy.jud "$SEED_A" /tmp/secret.j9
-./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_A" /tmp/out_a.jud   # -> 77 (正規オーナー)
-./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_B" /tmp/out_b.jud   # -> 13 (サイレントデコイ)
+./judeccaFIR forge-seal   /tmp/real.jud /tmp/decoy.jud "$SEED_A" /tmp/secret.j9
+./judeccaFIR forge-unseal /tmp/secret.j9 "$SEED_A" /tmp/out_a.jud   # -> 77 (正規オーナー)
+./judeccaFIR forge-unseal /tmp/secret.j9 "$SEED_B" /tmp/out_b.jud   # -> 13 (サイレントデコイ)
 ```
 
 ### 3. 保護済み Linux ELF64・Windows PE64 `.exe`・2-of-2 `FIRL:` リースを生成
 ```bash
 # Speck128 保護済み Linux ELF64 (約 15 KB)
-./judecca-selfhost build app.jds --fir -o app_fir
+./judeccaFIR build app.jds --fir -o app_fir
 
 # Linux 上で Windows PE32+ (.exe) を直接クロスコンパイル (約 1.5 KB)
-./judecca-selfhost build app.jds --fir --target windows-x86_64 -o app.exe
+./judeccaFIR build app.jds --fir --target windows-x86_64 -o app.exe
 
 # 2-of-2 サーバーリース: サーバー稼働中のみ実行、オフライン時は終了コード 5
-./judecca-selfhost firl-serve --bind 127.0.0.1:9443 --key-hex "$SEED_A" &
-./judecca-selfhost build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
+./judeccaFIR firl-serve --bind 127.0.0.1:9443 --key-hex "$SEED_A" &
+./judeccaFIR build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
 ```
 
 ### 4. コンパイラ自身の再ビルド & Rust 0% テスト全8本の実行
 ```bash
-make selfhost   # compiler-self/*.jud から ./judecca-selfhost を再ビルド (sha256(a) == sha256(b))
+make selfhost   # compiler-self/*.jud から ./judeccaFIR を再ビルド (sha256(a) == sha256(b))
 make test       # rustc/cargo 呼び出し 0 回で全8本の E2E テストを約12秒で実行
 ```
 
@@ -235,12 +235,12 @@ make test       # rustc/cargo 呼び出し 0 回で全8本の E2E テストを�
 
 ## よくある質問（FAQ）
 
-### Q. `judecca-selfhost` は本当に Rust 0% ですか？
-**はい。** `v1.1.0` の `judecca-selfhost` バイナリ（`2.0 MB`）に対するフォレンジック検証結果は以下の通りです。
+### Q. `judeccaFIR` は本当に Rust 0% ですか？
+**はい。** `v1.1.0` の `judeccaFIR` バイナリ（`2.0 MB`）に対するフォレンジック検証結果は以下の通りです。
 
 | 検証項目 | 結果 |
 |---|---|
-| `ldd judecca-selfhost` | `libc.so.6` のみ |
+| `ldd judeccaFIR` | `libc.so.6` のみ |
 | `nm -C` による Rust シンボル検出（`std::`, `core::`, `alloc::`, `panicking`） | **0**（純粋な `judecca_fn_*` 関数 `860` 個） |
 | `strings` による Rust 痕跡検出（`rustc`, `library/std`, `cargo`, `.rs:`） | **0** |
 | 自己再ビルドの不動点（`a -> b`） | `sha256(a) == sha256(b)`（バイト単位で完全一致） |

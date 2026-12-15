@@ -135,14 +135,14 @@ Judecca FIR는 세 가지 집요한 엔지니어링 질문에서 출발했습니
 
 ## 순수 JUDECCA GUI 데모 (C 코드 0줄, 약 40 KB 바이너리)
 
-`examples/galaga.jds`는 **100% JUDECCA `.jds`**로 작성된 60 FPS 갤러그 아케이드 게임으로, `judecca-selfhost`(Rust 0%)를 통해 SplitMix64 셔플 GUI 호스트콜이 적용된 독립형 **약 40 KB** 네이티브 ELF64 실행 파일로 컴파일됩니다.
+`examples/galaga.jds`는 **100% JUDECCA `.jds`**로 작성된 60 FPS 갤러그 아케이드 게임으로, `judeccaFIR`(Rust 0%)를 통해 SplitMix64 셔플 GUI 호스트콜이 적용된 독립형 **약 40 KB** 네이티브 ELF64 실행 파일로 컴파일됩니다.
 
 <p align="center">
   <img src="assets/galaga-demo.gif" alt="Pure JUDECCA Galaga Demo" width="300" />
 </p>
 
 ```bash
-make download-seed   # v1.1.0 judecca-selfhost (2.0 MB, Rust 0%) 다운로드
+make download-seed   # v1.1.0 judeccaFIR (2.0 MB, Rust 0%) 다운로드
 make galaga
 ./galaga
 ```
@@ -158,8 +158,8 @@ make galaga
 | **Tier 1 (`.jds`)** | *Heaven* | 일상적인 개발 | `fn gcd(a: word, b: word) -> word { if b > 0 { return gcd(b, a % b); } else { return a; } }` |
 | **Tier 2 (`.jai`)** | *Purgatory* | 결정론적 LLM / AI 코드 생성 | `(judecca-ai 1 (word u8) (fn gcd ((a word) (b word)) word (if (> b 0) (call gcd b (% a b)) a)))` |
 | **Tier 3 (`.jud`)** | *Core* | 컴파일러 내부 및 스택 IR | `%u8; :gcd<a:word b:word> -> word { b 0 > ?{ b a b % :gcd }:{ a }; };` |
-| **Tier 4 (`.j9`)** | *Inferno* | 2D 사행(serpentine) 룬 미로 | `./judecca-selfhost transpile gcd.jds j9 gcd.j9` |
-| **Tier 5 (`Ghost`)** | *Limbo* | 비가시 Unicode 스테가노그래피 | `./judecca-selfhost transpile gcd.jds ghost gcd_ghost.j9` *(또는 `forge-seal` 기반 키 이중 봉인)* |
+| **Tier 4 (`.j9`)** | *Inferno* | 2D 사행(serpentine) 룬 미로 | `./judeccaFIR transpile gcd.jds j9 gcd.j9` |
+| **Tier 5 (`Ghost`)** | *Limbo* | 비가시 Unicode 스테가노그래피 | `./judeccaFIR transpile gcd.jds ghost gcd_ghost.j9` *(또는 `forge-seal` 기반 키 이중 봉인)* |
 
 ---
 
@@ -185,7 +185,7 @@ flowchart LR
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
 make download-seed
-./judecca-selfhost --version   # -> judecca-selfhost 1.1.0
+./judeccaFIR --version   # -> judeccaFIR 1.1.0
 ```
 
 ### 2. Personal Forge 격리 검증 (같은 파일, 다른 빌더)
@@ -196,27 +196,27 @@ printf '%%u8;\n:main<> -> word { 13; };\n' > /tmp/decoy.jud
 SEED_A="$(printf '%064d' 0 | tr '0' '1')"
 SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 
-./judecca-selfhost forge-seal   /tmp/real.jud /tmp/decoy.jud "$SEED_A" /tmp/secret.j9
-./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_A" /tmp/out_a.jud   # -> 77 (정품 소유자)
-./judecca-selfhost forge-unseal /tmp/secret.j9 "$SEED_B" /tmp/out_b.jud   # -> 13 (사일런트 디코이)
+./judeccaFIR forge-seal   /tmp/real.jud /tmp/decoy.jud "$SEED_A" /tmp/secret.j9
+./judeccaFIR forge-unseal /tmp/secret.j9 "$SEED_A" /tmp/out_a.jud   # -> 77 (정품 소유자)
+./judeccaFIR forge-unseal /tmp/secret.j9 "$SEED_B" /tmp/out_b.jud   # -> 13 (사일런트 디코이)
 ```
 
 ### 3. 보호된 Linux ELF64, Windows PE64 `.exe`, 2-of-2 `FIRL:` 리스 생성
 ```bash
 # Speck128 보호 Linux ELF64 (약 15 KB)
-./judecca-selfhost build app.jds --fir -o app_fir
+./judeccaFIR build app.jds --fir -o app_fir
 
 # Linux에서 Windows PE32+ (.exe) 직접 크로스 컴파일 (약 1.5 KB)
-./judecca-selfhost build app.jds --fir --target windows-x86_64 -o app.exe
+./judeccaFIR build app.jds --fir --target windows-x86_64 -o app.exe
 
 # 2-of-2 서버 리스: 서버 가동 시 정상 실행, 오프라인 시 종료 코드 5
-./judecca-selfhost firl-serve --bind 127.0.0.1:9443 --key-hex "$SEED_A" &
-./judecca-selfhost build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
+./judeccaFIR firl-serve --bind 127.0.0.1:9443 --key-hex "$SEED_A" &
+./judeccaFIR build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
 ```
 
 ### 4. 컴파일러 자가 재빌드 및 Rust 0% 테스트 8종 전체 실행
 ```bash
-make selfhost   # compiler-self/*.jud에서 ./judecca-selfhost 재빌드 (sha256(a) == sha256(b))
+make selfhost   # compiler-self/*.jud에서 ./judeccaFIR 재빌드 (sha256(a) == sha256(b))
 make test       # rustc/cargo 호출 0회로 8개 E2E 테스트를 약 12초 만에 실행
 ```
 
@@ -235,12 +235,12 @@ make test       # rustc/cargo 호출 0회로 8개 E2E 테스트를 약 12초 만
 
 ## 자주 묻는 질문 (FAQ)
 
-### Q. `judecca-selfhost`는 정말로 Rust 0%인가요?
-**네.** `v1.1.0` `judecca-selfhost` 바이너리(`2.0 MB`)에 대한 포렌식 검사 결과는 다음과 같습니다.
+### Q. `judeccaFIR`는 정말로 Rust 0%인가요?
+**네.** `v1.1.0` `judeccaFIR` 바이너리(`2.0 MB`)에 대한 포렌식 검사 결과는 다음과 같습니다.
 
 | 검증 항목 | 결과 |
 |---|---|
-| `ldd judecca-selfhost` | `libc.so.6`만 의존 |
+| `ldd judeccaFIR` | `libc.so.6`만 의존 |
 | `nm -C` Rust 심볼 (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`860`개의 순수 `judecca_fn_*` 함수) |
 | `strings` Rust 아티팩트 (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
 | 자가 재빌드 고정점 (`a -> b`) | `sha256(a) == sha256(b)` (바이트 단위 완전 일치) |

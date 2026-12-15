@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Zero-Rust end-to-end test suite for Judecca FIR (judecca-selfhost).
+# Zero-Rust end-to-end test suite for Judecca FIR (judeccaFIR).
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-JUDECCA="${JUDECCA_BIN:-$ROOT/judecca-selfhost}"
+JUDECCA="${JUDECCA_BIN:-$ROOT/judeccaFIR}"
 
 if [ ! -x "$JUDECCA" ]; then
-  echo "ERROR: judecca-selfhost binary not found at: $JUDECCA" >&2
-  echo "Download v1.0.0 seed with: make download-seed (or set JUDECCA_BIN=/path/to/judecca-selfhost)" >&2
+  echo "ERROR: judeccaFIR binary not found at: $JUDECCA" >&2
+  echo "Download v1.0.0 seed with: make download-seed (or set JUDECCA_BIN=/path/to/judeccaFIR)" >&2
   exit 1
 fi
 
@@ -18,7 +18,7 @@ echo "[1/12] --version"
 VER="$("$JUDECCA" --version)"
 echo "  $VER"
 case "$VER" in
-  judecca-selfhost\ *) ;;
+  judeccaFIR\ *) ;;
   *) echo "FAIL: unexpected version string: $VER" >&2; exit 1 ;;
 esac
 

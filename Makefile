@@ -1,18 +1,18 @@
-JUDECCA ?= ./judecca-selfhost
-RELEASE_URL := https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.1.0/judecca-selfhost-linux-x86_64
+JUDECCA ?= ./judeccaFIR
+RELEASE_URL := https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.1.0/judeccaFIR-linux-x86_64
 
 .PHONY: download-seed selfhost galaga test clean
 
 download-seed:
-	curl -fsSL "$(RELEASE_URL)" -o judecca-selfhost
-	chmod +x judecca-selfhost
-	./judecca-selfhost --version
+	curl -fsSL "$(RELEASE_URL)" -o judeccaFIR
+	chmod +x judeccaFIR
+	./judeccaFIR --version
 
 selfhost:
-	$(JUDECCA) selfc build-standalone ./judecca-selfhost.new \
+	$(JUDECCA) selfc build-standalone ./judeccaFIR.new \
 		--self-dir compiler-self --driver-c runtime/selfhost_driver.c
-	mv ./judecca-selfhost.new ./judecca-selfhost
-	./judecca-selfhost --version
+	mv ./judeccaFIR.new ./judeccaFIR
+	./judeccaFIR --version
 
 galaga:
 	$(JUDECCA) build examples/galaga.jds --with-stdlib --function main -o ./galaga
@@ -21,4 +21,4 @@ test:
 	JUDECCA_BIN="$(JUDECCA)" bash tests/run_tests.sh
 
 clean:
-	rm -f ./galaga ./judecca-selfhost.new
+	rm -f ./galaga ./judeccaFIR.new

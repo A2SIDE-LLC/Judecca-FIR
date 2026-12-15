@@ -229,7 +229,7 @@ static void cli_emit_err_diag(
 }
 
 static int cmd_version(void) {
-    printf("judecca-selfhost %s\n", JUDECCA_SELFHOST_VERSION);
+    printf("judeccaFIR %s\n", JUDECCA_SELFHOST_VERSION);
     return 0;
 }
 
