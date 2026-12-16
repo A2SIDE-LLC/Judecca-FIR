@@ -2707,7 +2707,8 @@ typedef struct {
     int win_w, win_h;
     int sb_w;
     int mx, mw;
-    int pad;
+    int pad, pad_y;
+    int hdr_h;
     int cx, cw;
     int gap;
     int col_w, rcol_w;
@@ -2722,6 +2723,8 @@ static void ngui_compute_layout(const NguiState *st, NguiLayout *lo) {
     lo->mx     = lo->sb_w;
     lo->mw     = st->win_w - lo->sb_w;
     lo->pad    = (lo->mw < 760) ? 14 : 20;
+    lo->pad_y  = (st->win_h < 620) ? 14 : lo->pad;
+    lo->hdr_h  = (st->win_h < 620) ? 48 : 76;
     lo->cx     = lo->mx + lo->pad;
     lo->cw     = lo->mw - lo->pad * 2;
     lo->gap    = (lo->mw < 760) ? 10 : 12;
@@ -2729,8 +2732,8 @@ static void ngui_compute_layout(const NguiState *st, NguiLayout *lo) {
     lo->rcol_w = lo->cw - lo->col_w - lo->gap;
     lo->lx     = lo->cx;
     lo->rx     = lo->cx + lo->col_w + lo->gap;
-    lo->top_y  = 92;
-    lo->bot_y  = st->win_h - lo->pad;
+    lo->top_y  = (st->win_h < 620) ? (lo->hdr_h + 8) : 92;
+    lo->bot_y  = st->win_h - lo->pad_y;
 }
 
 static void ngui_draw_console(NguiCtx *ctx, NguiState *st, int x, int y, int w, int h) {
@@ -2738,11 +2741,12 @@ static void ngui_draw_console(NguiCtx *ctx, NguiState *st, int x, int y, int w, 
     st->rect_console.x = x; st->rect_console.y = y;
     st->rect_console.w = w; st->rect_console.h = h;
 
+    int chdr = (h < 100) ? 24 : 30;
     ngui_card(ctx, x, y, w, h, NG_CODE_BG, NG_CODE_BORDER);
-    ngui_fill_rrect(ctx, x + 1, y + 1, w - 2, 30, 3.0, NG_CARD);
-    ngui_hline(ctx, x + 1, y + 31, w - 2, NG_BORDER);
+    ngui_fill_rrect(ctx, x + 1, y + 1, w - 2, chdr, 3.0, NG_CARD);
+    ngui_hline(ctx, x + 1, y + chdr + 1, w - 2, NG_BORDER);
 
-    ngui_pango_text_vcenter(ctx, x + 14, y + 1, 30,
+    ngui_pango_text_vcenter(ctx, x + 14, y + 1, chdr,
                             ngui_tr(L, "콘솔 출력", "Console Output", "コンソール出力"),
                             NG_FONT_CARD_H, NG_TEXT, 180);
 
@@ -2754,20 +2758,22 @@ static void ngui_draw_console(NguiCtx *ctx, NguiState *st, int x, int y, int w, 
                    : (st->console_status < 0 ? NG_CRIMSON : NG_BORDER);
     uint32_t st_fg = st->console_status > 0 ? NG_GREEN
                    : (st->console_status < 0 ? NG_CRIMSON : NG_MUTED);
-    ngui_fill_rrect(ctx, x + w - 72, y + 5, 58, 20, 3.0, st_bg);
-    ngui_stroke_rrect(ctx, x + w - 72, y + 5, 58, 20, 3.0, 1.0, st_bd);
-    ngui_pango_text_centered(ctx, x + w - 72, y + 5, 58, 20, st_lbl, NG_FONT_BADGE, st_fg);
+    int bdg_h = (chdr < 28) ? 18 : 20;
+    int bdg_y = y + 1 + (chdr - bdg_h) / 2;
+    ngui_fill_rrect(ctx, x + w - 72, bdg_y, 58, bdg_h, 3.0, st_bg);
+    ngui_stroke_rrect(ctx, x + w - 72, bdg_y, 58, bdg_h, 3.0, 1.0, st_bd);
+    ngui_pango_text_centered(ctx, x + w - 72, bdg_y, 58, bdg_h, st_lbl, NG_FONT_BADGE, st_fg);
 
-    int ly = y + 38;
+    int ly = y + chdr + 6;
     if (st->cmd_line[0]) {
         char cl[540];
         snprintf(cl, sizeof(cl), "$ %s", st->cmd_line);
         ngui_pango_text(ctx, x + 14, ly, cl, NG_FONT_MONO_SM, NG_MUTED, w - 28);
-        ly += 19;
+        ly += (h < 100) ? 16 : 19;
     }
 
-    int line_h = 17;
-    int max_y = y + h - 14;
+    int line_h = (h < 100) ? 15 : 17;
+    int max_y = y + h - 8;
     const char *p = st->console_out;
     int skip = st->con_scroll;
     while (*p && skip > 0) {
@@ -2792,9 +2798,15 @@ static void ngui_draw_console(NguiCtx *ctx, NguiState *st, int x, int y, int w, 
 
 static void ngui_render_page_header(NguiCtx *ctx, const NguiLayout *lo, int tab) {
     int L = ctx->lang;
-    ngui_pango_text(ctx, lo->cx, 18, ngui_page_titles[L][tab], NG_FONT_H1, NG_TEXT, lo->cw);
-    ngui_pango_text(ctx, lo->cx, 48, ngui_page_subs[L][tab], NG_FONT_SUB, NG_MUTED, lo->cw);
-    ngui_hline(ctx, lo->cx, 76, lo->cw, NG_DIVIDER);
+    if (lo->win_h < 620) {
+        ngui_pango_text(ctx, lo->cx, 6, ngui_page_titles[L][tab], NG_FONT_BRAND, NG_TEXT, lo->cw);
+        ngui_pango_text(ctx, lo->cx, 26, ngui_page_subs[L][tab], NG_FONT_SMALL, NG_MUTED, lo->cw);
+        ngui_hline(ctx, lo->cx, lo->hdr_h, lo->cw, NG_DIVIDER);
+    } else {
+        ngui_pango_text(ctx, lo->cx, 18, ngui_page_titles[L][tab], NG_FONT_H1, NG_TEXT, lo->cw);
+        ngui_pango_text(ctx, lo->cx, 48, ngui_page_subs[L][tab], NG_FONT_SUB, NG_MUTED, lo->cw);
+        ngui_hline(ctx, lo->cx, lo->hdr_h, lo->cw, NG_DIVIDER);
+    }
 }
 
 /* =========================================================================
@@ -2806,15 +2818,24 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_render_page_header(ctx, lo, 0);
 
     int avail_h = lo->bot_y - lo->top_y;
-    int con_h = (avail_h * 25) / 100;
-    if (con_h < 120) con_h = 120;
-    if (con_h > 220) con_h = 220;
-    int pane_h = avail_h - con_h - 12;
-    if (pane_h < 395) {
-        pane_h = 395;
-        con_h = avail_h - pane_h - 12;
-        if (con_h < 84) con_h = 84;
+    int vgap = (lo->win_h < 620) ? 10 : 12;
+    int con_h;
+    if (lo->win_h < 620) {
+        con_h = lo->win_h / 6;
+        if (con_h < 76) con_h = 76;
+    } else {
+        con_h = (avail_h * 25) / 100;
+        if (con_h < 120) con_h = 120;
+        if (con_h > 220) con_h = 220;
     }
+    int pane_h = avail_h - con_h - vgap;
+    if (pane_h < 220) {
+        pane_h = 220;
+        con_h = avail_h - pane_h - vgap;
+        if (con_h < 60) con_h = 60;
+    }
+    int compact_v = (pane_h < 420);
+    int phdr_h = compact_v ? 24 : 30;
 
     /* Responsive 3-pane widths */
     int tree_w = (lo->mw < 760) ? 168 : 200;
@@ -2833,18 +2854,18 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     st->rect_tree.w = tree_w; st->rect_tree.h = pane_h;
 
     ngui_card(ctx, tree_x, py, tree_w, pane_h, NG_CARD, NG_BORDER);
-    ngui_fill_rrect(ctx, tree_x + 1, py + 1, tree_w - 2, 30, 3.0, NG_SIDEBAR);
-    ngui_hline(ctx, tree_x + 1, py + 31, tree_w - 2, NG_BORDER);
+    ngui_fill_rrect(ctx, tree_x + 1, py + 1, tree_w - 2, phdr_h, 3.0, NG_SIDEBAR);
+    ngui_hline(ctx, tree_x + 1, py + phdr_h + 1, tree_w - 2, NG_BORDER);
 
     /* Display basename of cwd */
     const char *cwd_disp = strrchr(st->cwd, '/');
     cwd_disp = (cwd_disp && cwd_disp[1]) ? (cwd_disp + 1) : st->cwd;
     char dir_hdr[160];
     snprintf(dir_hdr, sizeof(dir_hdr), "/%.150s", cwd_disp);
-    ngui_pango_text_vcenter(ctx, tree_x + 10, py + 1, 30, dir_hdr, NG_FONT_MONO_SM, NG_TEXT, tree_w - 20);
+    ngui_pango_text_vcenter(ctx, tree_x + 10, py + 1, phdr_h, dir_hdr, NG_FONT_MONO_SM, NG_TEXT, tree_w - 20);
 
     /* + New & Refresh buttons */
-    int tb_y = py + 38;
+    int tb_y = py + phdr_h + 6;
     int tb_gap = 6;
     int new_w = (tree_w - 16 - tb_gap) * 58 / 100;
     int ref_w = (tree_w - 16 - tb_gap) - new_w;
@@ -2907,28 +2928,28 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
 
     int ed_foc = (st->focus_id == NG_FOCUS_EDITOR);
     ngui_card(ctx, ed_x, py, ed_w, pane_h, NG_CODE_BG, ed_foc ? NG_CRIMSON : NG_BORDER);
-    ngui_fill_rrect(ctx, ed_x + 1, py + 1, ed_w - 2, 30, 3.0, NG_CARD);
-    ngui_hline(ctx, ed_x + 1, py + 31, ed_w - 2, ed_foc ? NG_CRIMSON : NG_BORDER);
+    ngui_fill_rrect(ctx, ed_x + 1, py + 1, ed_w - 2, phdr_h, 3.0, NG_CARD);
+    ngui_hline(ctx, ed_x + 1, py + phdr_h + 1, ed_w - 2, ed_foc ? NG_CRIMSON : NG_BORDER);
 
     char fname_hdr[280];
     snprintf(fname_hdr, sizeof(fname_hdr), "%s%s",
              st->active_file[0] ? st->active_file : "untitled.jds",
              st->ed_dirty ? " *" : "");
-    ngui_pango_text_vcenter(ctx, ed_x + 12, py + 1, 30, fname_hdr, NG_FONT_MONO_SM,
+    ngui_pango_text_vcenter(ctx, ed_x + 12, py + 1, phdr_h, fname_hdr, NG_FONT_MONO_SM,
                             st->ed_dirty ? NG_AMBER : NG_TEXT, ed_w - 110);
 
     int cur_ln = 0, cur_col = 0;
     ngui_ed_get_line_col(st, &cur_ln, &cur_col);
     char pos_lbl[48];
     snprintf(pos_lbl, sizeof(pos_lbl), "Ln %d, Col %d", cur_ln + 1, cur_col + 1);
-    ngui_pango_text_vcenter(ctx, ed_x + ed_w - 98, py + 1, 30, pos_lbl, NG_FONT_MONO_SM, NG_MUTED, 90);
+    ngui_pango_text_vcenter(ctx, ed_x + ed_w - 98, py + 1, phdr_h, pos_lbl, NG_FONT_MONO_SM, NG_MUTED, 90);
 
     int gut_w = 36;
     int code_x = ed_x + gut_w + 6;
-    int code_y = py + 36;
+    int code_y = py + phdr_h + 6;
     int code_w = ed_w - gut_w - 12;
-    int code_h = pane_h - 42;
-    int line_h = 20;
+    int code_h = pane_h - (phdr_h + 12);
+    int line_h = compact_v ? 18 : 20;
     int vis_lines = code_h / line_h;
     if (vis_lines < 1) vis_lines = 1;
 
@@ -2940,7 +2961,7 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     st->ed_char_w = (m10 > 0) ? ((double)m10 / 10.0) : 8.0;
 
     /* Gutter separator */
-    ngui_fill_rect(ctx, ed_x + gut_w, py + 32, 1, pane_h - 33, NG_CODE_BORDER);
+    ngui_fill_rect(ctx, ed_x + gut_w, py + phdr_h + 2, 1, pane_h - phdr_h - 3, NG_CODE_BORDER);
 
     /* Render visible lines */
     int tot_lines = ngui_ed_total_lines(st);
@@ -2994,32 +3015,40 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
         p = nl + 1;
     }
 
-    ngui_add_hit(st, ed_x + 1, py + 32, ed_w - 2, pane_h - 33, NG_ACT_EDITOR_CLICK, 0);
+    ngui_add_hit(st, ed_x + 1, py + phdr_h + 2, ed_w - 2, pane_h - phdr_h - 3, NG_ACT_EDITOR_CLICK, 0);
 
     /* ---- RIGHT PANE: Build & Cross-Compile Configuration ---- */
     ngui_card(ctx, cfg_x, py, cfg_w, pane_h, NG_CARD, NG_BORDER);
-    ngui_fill_rrect(ctx, cfg_x + 1, py + 1, cfg_w - 2, 30, 3.0, NG_SIDEBAR);
-    ngui_hline(ctx, cfg_x + 1, py + 31, cfg_w - 2, NG_BORDER);
-    ngui_pango_text_vcenter(ctx, cfg_x + 12, py + 1, 30,
+    ngui_fill_rrect(ctx, cfg_x + 1, py + 1, cfg_w - 2, phdr_h, 3.0, NG_SIDEBAR);
+    ngui_hline(ctx, cfg_x + 1, py + phdr_h + 1, cfg_w - 2, NG_BORDER);
+    ngui_pango_text_vcenter(ctx, cfg_x + 12, py + 1, phdr_h,
                             ngui_tr(L, "빌드 & 타깃 설정", "Build & Target Config", "ビルド・対象設定"),
                             NG_FONT_CARD_H, NG_TEXT, cfg_w - 24);
 
-    int ip = 10;
+    int ultra_v = (pane_h < 350);
+    int ip = compact_v ? 8 : 10;
     int ix = cfg_x + ip;
     int iw = cfg_w - ip * 2;
-    int cy = py + 38;
+    int cy = py + phdr_h + (compact_v ? 5 : 8);
+
+    int lbl_h = compact_v ? 14 : 17;
+    int tgt_h = ultra_v ? 22 : (compact_v ? 24 : 26);
+    int pre_h = ultra_v ? 22 : (compact_v ? 24 : 25);
+    int chk_h = ultra_v ? 18 : (compact_v ? 19 : 22);
+    int out_h = ultra_v ? 24 : (compact_v ? 26 : 28);
+    int sec_gap = compact_v ? 4 : 6;
 
     /* 5 Real Targets (2 rows) */
     ngui_pango_text(ctx, ix, cy, ngui_tr(L, "타깃 아키텍처", "Target Platform", "ターゲット"),
                     NG_FONT_SMALL, NG_MUTED, iw);
-    cy += 17;
-    int tg = 5;
+    cy += lbl_h;
+    int tg = 4;
     int tw3 = (iw - tg * 2) / 3;
     for (int i = 0; i < 3; i++) {
         int bx = ix + i * (tw3 + tg);
         int bw = (i == 2) ? (iw - 2 * (tw3 + tg)) : tw3;
         int act = (st->target_idx == i);
-        ngui_draw_button(ctx, st, bx, cy, bw, 26, ngui_target_labels[i], NG_FONT_SMALL,
+        ngui_draw_button(ctx, st, bx, cy, bw, tgt_h, ngui_target_labels[i], NG_FONT_SMALL,
                          act ? NG_CRIMSON_TINT : NG_CODE_BG,
                          act ? NG_CRIMSON_TINT : NG_CARD_HOV,
                          act ? NG_CRIMSON : NG_BORDER,
@@ -3027,14 +3056,14 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
                          act ? NG_WHITE : NG_TEXT_SEC,
                          NG_ACT_TARGET, i);
     }
-    cy += 31;
+    cy += tgt_h + 4;
     int tw2 = (iw - tg) / 2;
     for (int i = 0; i < 2; i++) {
         int ti = 3 + i;
         int bx = ix + i * (tw2 + tg);
         int bw = (i == 1) ? (iw - tw2 - tg) : tw2;
         int act = (st->target_idx == ti);
-        ngui_draw_button(ctx, st, bx, cy, bw, 26, ngui_target_labels[ti], NG_FONT_SMALL,
+        ngui_draw_button(ctx, st, bx, cy, bw, tgt_h, ngui_target_labels[ti], NG_FONT_SMALL,
                          act ? NG_CRIMSON_TINT : NG_CODE_BG,
                          act ? NG_CRIMSON_TINT : NG_CARD_HOV,
                          act ? NG_CRIMSON : NG_BORDER,
@@ -3042,17 +3071,17 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
                          act ? NG_WHITE : NG_TEXT_SEC,
                          NG_ACT_TARGET, ti);
     }
-    cy += 34;
+    cy += tgt_h + sec_gap;
 
     /* Quick Security Presets (3 pills) */
     ngui_pango_text(ctx, ix, cy, ngui_tr(L, "보안 프리셋", "Security Preset", "保護プリセット"),
                     NG_FONT_SMALL, NG_MUTED, iw);
-    cy += 17;
+    cy += lbl_h;
     for (int i = 0; i < 3; i++) {
         int bx = ix + i * (tw3 + tg);
         int bw = (i == 2) ? (iw - 2 * (tw3 + tg)) : tw3;
         int act = (st->preset_idx == i);
-        ngui_draw_button(ctx, st, bx, cy, bw, 25, ngui_preset_short[L][i], NG_FONT_SMALL,
+        ngui_draw_button(ctx, st, bx, cy, bw, pre_h, ngui_preset_short[L][i], NG_FONT_SMALL,
                          act ? NG_CRIMSON_TINT : NG_CODE_BG,
                          act ? NG_CRIMSON_TINT : NG_CARD_HOV,
                          act ? NG_CRIMSON : NG_BORDER,
@@ -3060,52 +3089,83 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
                          act ? NG_WHITE : NG_TEXT_SEC,
                          NG_ACT_PRESET, i);
     }
-    cy += 31;
+    cy += pre_h + sec_gap;
 
     /* 5 Individual Clickable Checkboxes */
-    ngui_draw_checkbox(ctx, st, ix, cy, iw, 22, "--print-result", st->opt_print_result, 0); cy += 22;
-    ngui_draw_checkbox(ctx, st, ix, cy, iw, 22, "forge-bind",     st->opt_forge_bind,   1); cy += 22;
-    ngui_draw_checkbox(ctx, st, ix, cy, iw, 22, "--enc-strings",  st->opt_enc_strings,  2); cy += 22;
-    ngui_draw_checkbox(ctx, st, ix, cy, iw, 22, "--shield=max",   st->opt_shield_max,   3); cy += 22;
-    ngui_draw_checkbox(ctx, st, ix, cy, iw, 22, "--fir",          st->opt_fir,          4); cy += 26;
+    ngui_draw_checkbox(ctx, st, ix, cy, iw, chk_h, "--print-result", st->opt_print_result, 0); cy += chk_h;
+    ngui_draw_checkbox(ctx, st, ix, cy, iw, chk_h, "forge-bind",     st->opt_forge_bind,   1); cy += chk_h;
+    ngui_draw_checkbox(ctx, st, ix, cy, iw, chk_h, "--enc-strings",  st->opt_enc_strings,  2); cy += chk_h;
+    ngui_draw_checkbox(ctx, st, ix, cy, iw, chk_h, "--shield=max",   st->opt_shield_max,   3); cy += chk_h;
+    ngui_draw_checkbox(ctx, st, ix, cy, iw, chk_h, "--fir",          st->opt_fir,          4); cy += chk_h + 3;
 
     /* Editable Output Path */
     ngui_pango_text(ctx, ix, cy, ngui_tr(L, "출력 경로 (-o)", "Output Path (-o)", "出力パス (-o)"),
                     NG_FONT_SMALL, NG_MUTED, iw);
-    cy += 17;
-    ngui_draw_input_box(ctx, st, ix, cy, iw, 28, st->out_path, "./out", NG_FONT_MONO_SM, NG_FOCUS_OUT_PATH);
+    cy += lbl_h;
+    ngui_draw_input_box(ctx, st, ix, cy, iw, out_h, st->out_path, "./out", NG_FONT_MONO_SM, NG_FOCUS_OUT_PATH);
+    cy += out_h + (compact_v ? 5 : 8);
 
-    /* 4 Real Action Buttons (2x2 grid anchored near bottom of Right Pane) */
-    int btn_h = 32;
-    int btn_gap = 6;
-    int grid_y = py + pane_h - ip - btn_h * 2 - btn_gap;
-    if (grid_y < cy + 36) grid_y = cy + 36;
-    int bw_half = (iw - btn_gap) / 2;
-    int bw_r = iw - bw_half - btn_gap;
+    /* 4 Real Action Buttons: strictly top-down (never overlapping Output Path!) */
+    int rem_btn_h = (py + pane_h - ip) - cy;
+    int btn_gap = compact_v ? 4 : 6;
+    if (rem_btn_h < 52) {
+        /* Ultra-short tile: single 4-button row fits cleanly inside remaining height */
+        int bh1 = rem_btn_h;
+        if (bh1 > 28) bh1 = 28;
+        if (bh1 < 22) bh1 = 22;
+        int bg4 = 4;
+        int bw4 = (iw - bg4 * 3) / 4;
+        int bw4_last = iw - (bw4 + bg4) * 3;
+        ngui_draw_button(ctx, st, ix, cy, bw4, bh1,
+                         ngui_tr(L, "저장", "Save", "保存"), NG_FONT_SMALL,
+                         NG_CODE_BG, NG_CARD_HOV, NG_BORDER, NG_BORDER_HOV, NG_TEXT,
+                         NG_ACT_ED_SAVE, 0);
+        ngui_draw_button(ctx, st, ix + (bw4 + bg4), cy, bw4, bh1,
+                         ngui_tr(L, "검사", "Check", "検査"), NG_FONT_SMALL,
+                         NG_CODE_BG, NG_CARD_HOV, NG_BORDER, NG_BORDER_HOV, NG_TEXT,
+                         NG_ACT_ED_CHECK, 0);
+        ngui_draw_button(ctx, st, ix + (bw4 + bg4) * 2, cy, bw4, bh1,
+                         ngui_tr(L, "빌드", "Build", "ビルド"), NG_FONT_SMALL,
+                         NG_CRIMSON, NG_CRIMSON_HOV, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
+                         NG_ACT_ED_BUILD, 0);
+        ngui_draw_button(ctx, st, ix + (bw4 + bg4) * 3, cy, bw4_last, bh1,
+                         ngui_tr(L, "실행", "Run", "実行"), NG_FONT_SMALL,
+                         NG_GREEN_TINT, NG_GREEN, NG_GREEN, NG_GREEN_HOV, NG_WHITE,
+                         NG_ACT_ED_RUN, 0);
+    } else {
+        int btn_h = compact_v ? 28 : 32;
+        if (btn_h * 2 + btn_gap > rem_btn_h) {
+            btn_h = (rem_btn_h - btn_gap) / 2;
+        }
+        int grid_y = py + pane_h - ip - btn_h * 2 - btn_gap;
+        if (grid_y < cy) grid_y = cy;
+        int bw_half = (iw - btn_gap) / 2;
+        int bw_r = iw - bw_half - btn_gap;
 
-    ngui_draw_button(ctx, st, ix, grid_y, bw_half, btn_h,
-                     ngui_tr(L, "저장 (Save)", "Save", "保存 (Save)"), NG_FONT_BTN,
-                     NG_CODE_BG, NG_CARD_HOV, NG_BORDER, NG_BORDER_HOV, NG_TEXT,
-                     NG_ACT_ED_SAVE, 0);
-    ngui_draw_button(ctx, st, ix + bw_half + btn_gap, grid_y, bw_r, btn_h,
-                     ngui_tr(L, "검사 (Check)", "Check", "検査 (Check)"), NG_FONT_BTN,
-                     NG_CODE_BG, NG_CARD_HOV, NG_BORDER, NG_BORDER_HOV, NG_TEXT,
-                     NG_ACT_ED_CHECK, 0);
+        ngui_draw_button(ctx, st, ix, grid_y, bw_half, btn_h,
+                         ngui_tr(L, "저장 (Save)", "Save", "保存 (Save)"), NG_FONT_BTN,
+                         NG_CODE_BG, NG_CARD_HOV, NG_BORDER, NG_BORDER_HOV, NG_TEXT,
+                         NG_ACT_ED_SAVE, 0);
+        ngui_draw_button(ctx, st, ix + bw_half + btn_gap, grid_y, bw_r, btn_h,
+                         ngui_tr(L, "검사 (Check)", "Check", "検査 (Check)"), NG_FONT_BTN,
+                         NG_CODE_BG, NG_CARD_HOV, NG_BORDER, NG_BORDER_HOV, NG_TEXT,
+                         NG_ACT_ED_CHECK, 0);
 
-    int row2_y = grid_y + btn_h + btn_gap;
-    ngui_draw_button(ctx, st, ix, row2_y, bw_half, btn_h,
-                     ngui_tr(L, "빌드 (Build)", "Build", "ビルド"), NG_FONT_BTN,
-                     NG_CRIMSON, NG_CRIMSON_HOV, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
-                     NG_ACT_ED_BUILD, 0);
-    ngui_draw_button(ctx, st, ix + bw_half + btn_gap, row2_y, bw_r, btn_h,
-                     ngui_tr(L, "실행 (Run)", "Run", "実行 (Run)"), NG_FONT_BTN,
-                     NG_GREEN_TINT, NG_GREEN, NG_GREEN, NG_GREEN_HOV, NG_WHITE,
-                     NG_ACT_ED_RUN, 0);
+        int row2_y = grid_y + btn_h + btn_gap;
+        ngui_draw_button(ctx, st, ix, row2_y, bw_half, btn_h,
+                         ngui_tr(L, "빌드 (Build)", "Build", "ビルド"), NG_FONT_BTN,
+                         NG_CRIMSON, NG_CRIMSON_HOV, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
+                         NG_ACT_ED_BUILD, 0);
+        ngui_draw_button(ctx, st, ix + bw_half + btn_gap, row2_y, bw_r, btn_h,
+                         ngui_tr(L, "실행 (Run)", "Run", "実行 (Run)"), NG_FONT_BTN,
+                         NG_GREEN_TINT, NG_GREEN, NG_GREEN, NG_GREEN_HOV, NG_WHITE,
+                         NG_ACT_ED_RUN, 0);
+    }
 
     /* ---- BOTTOM PANE: Scrollable Console Output ---- */
-    int con_y = py + pane_h + 12;
+    int con_y = py + pane_h + vgap;
     int actual_con_h = lo->bot_y - con_y;
-    if (actual_con_h < 80) actual_con_h = 80;
+    if (actual_con_h < 60) actual_con_h = 60;
     ngui_draw_console(ctx, st, lo->cx, con_y, lo->cw, actual_con_h);
 }
 
@@ -3113,13 +3173,18 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
  * Tab 1: Templates & Quick Start
  * ========================================================================= */
 
-static void ngui_draw_preset_cards_compact(NguiCtx *ctx, NguiState *st, int x, int y, int w) {
+static void ngui_draw_preset_cards_compact(NguiCtx *ctx, NguiState *st,
+                                           int x, int y, int w, int avail_h) {
     int L = ctx->lang;
     const char *act_lbl = ngui_tr(L, "선택됨", "ACTIVE", "選択中");
     int badge_w = 56;
+    int pgap = 6;
+    int ch = (avail_h - pgap * 2) / 3;
+    if (ch > 60) ch = 60;
+    if (ch < 22) ch = 22;
+    int one_line = (ch < 46);
     for (int i = 0; i < 3; i++) {
-        int cy = y + i * 62;
-        int ch = 54;
+        int cy = y + i * (ch + pgap);
         int active = (st->preset_idx == i);
         int hov = ngui_in_rect(st->mouse_x, st->mouse_y, x, cy, w, ch);
         uint32_t bg = active ? NG_CRIMSON_TINT : (hov ? NG_CARD_HOV : NG_CODE_BG);
@@ -3130,15 +3195,28 @@ static void ngui_draw_preset_cards_compact(NguiCtx *ctx, NguiState *st, int x, i
         }
         int title_max_w = active ? (w - badge_w - 28) : (w - 24);
         if (title_max_w < 60) title_max_w = 60;
-        ngui_pango_text(ctx, x + 12, cy + 8, ngui_preset_titles[L][i],
-                        NG_FONT_CARD_H, NG_TEXT, title_max_w);
-        if (active) {
-            int bx = x + w - badge_w - 10;
-            ngui_fill_rrect(ctx, bx, cy + 8, badge_w, 18, 3.0, NG_CRIMSON);
-            ngui_pango_text_centered(ctx, bx, cy + 8, badge_w, 18, act_lbl, NG_FONT_BADGE, NG_WHITE);
+        if (one_line) {
+            ngui_pango_text_vcenter(ctx, x + 12, cy, ch, ngui_preset_titles[L][i],
+                                    NG_FONT_CARD_H, NG_TEXT, title_max_w);
+            if (active) {
+                int bx = x + w - badge_w - 10;
+                int bh = (ch < 26) ? (ch - 4) : 18;
+                int by = cy + (ch - bh) / 2;
+                ngui_fill_rrect(ctx, bx, by, badge_w, bh, 3.0, NG_CRIMSON);
+                ngui_pango_text_centered(ctx, bx, by, badge_w, bh, act_lbl, NG_FONT_BADGE, NG_WHITE);
+            }
+        } else {
+            int ty = cy + (ch < 52 ? 5 : 8);
+            ngui_pango_text(ctx, x + 12, ty, ngui_preset_titles[L][i],
+                            NG_FONT_CARD_H, NG_TEXT, title_max_w);
+            if (active) {
+                int bx = x + w - badge_w - 10;
+                ngui_fill_rrect(ctx, bx, ty, badge_w, 18, 3.0, NG_CRIMSON);
+                ngui_pango_text_centered(ctx, bx, ty, badge_w, 18, act_lbl, NG_FONT_BADGE, NG_WHITE);
+            }
+            ngui_pango_text(ctx, x + 12, cy + ch - 21, ngui_preset_descs[L][i],
+                            NG_FONT_SMALL, NG_TEXT_SEC, w - 24);
         }
-        ngui_pango_text(ctx, x + 12, cy + 30, ngui_preset_descs[L][i],
-                        NG_FONT_SMALL, NG_TEXT_SEC, w - 24);
         ngui_add_hit(st, x, cy, w, ch, NG_ACT_PRESET, i);
     }
 }
@@ -3148,29 +3226,44 @@ static void ngui_render_tab1(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_render_page_header(ctx, lo, 1);
 
     int avail_h = lo->bot_y - lo->top_y;
-    int card_h = 400;
-    if (avail_h < 540) card_h = avail_h - 132;
-    if (card_h < 350) card_h = 350;
-    int ip = 14;
+    int vgap = (lo->win_h < 620) ? 10 : 12;
+    int con_h;
+    if (lo->win_h < 620) {
+        con_h = lo->win_h / 6;
+        if (con_h < 76) con_h = 76;
+    } else {
+        con_h = (avail_h * 25) / 100;
+        if (con_h < 120) con_h = 120;
+        if (con_h > 220) con_h = 220;
+    }
+    int card_h = avail_h - con_h - vgap;
+    if (lo->win_h >= 620 && card_h > 420) card_h = 420;
+    if (card_h < 220) card_h = 220;
+
+    int compact_v = (card_h < 360);
+    int ip = compact_v ? 10 : 14;
     int lw = lo->col_w - ip * 2;
     int rw = lo->rcol_w - ip * 2;
 
     /* Left Card: 4 Real Starter Templates + Syntax-Highlighted Preview */
     ngui_card(ctx, lo->lx, lo->top_y, lo->col_w, card_h, NG_CARD, NG_BORDER);
-    ngui_pango_text(ctx, lo->lx + ip, lo->top_y + 12,
+    ngui_pango_text(ctx, lo->lx + ip, lo->top_y + (compact_v ? 8 : 12),
                     ngui_tr(L, "1. 스타터 템플릿 선택", "1. Starter Templates", "1. スターターテンプレート"),
                     NG_FONT_CARD_H, NG_TEXT, lw);
 
     int bgap = 6;
     int bw2 = (lw - bgap) / 2;
+    int tpl_btn_h = compact_v ? 26 : 30;
+    int tpl_y0 = lo->top_y + (compact_v ? 28 : 38);
+    int tpl_step = tpl_btn_h + (compact_v ? 5 : 6);
     for (int i = 0; i < 4; i++) {
         int col = i % 2;
         int row = i / 2;
         int bx = lo->lx + ip + col * (bw2 + bgap);
-        int by = lo->top_y + 38 + row * 36;
+        int by = tpl_y0 + row * tpl_step;
         int cur_w = (col == 1) ? (lw - bw2 - bgap) : bw2;
         int act = (st->tpl_idx == i);
-        ngui_draw_button(ctx, st, bx, by, cur_w, 30,
+        ngui_draw_button(ctx, st, bx, by, cur_w, tpl_btn_h,
                          ngui_tpl_labels[L][i], NG_FONT_BTN,
                          act ? NG_CRIMSON_TINT : NG_CODE_BG,
                          act ? NG_CRIMSON_TINT : NG_CARD_HOV,
@@ -3180,17 +3273,18 @@ static void ngui_render_tab1(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
                          NG_ACT_TPL_SELECT, i);
     }
 
-    int code_y = lo->top_y + 114;
-    int code_h = card_h - 128;
-    if (code_h < 100) code_h = 100;
+    int code_y = tpl_y0 + tpl_step * 2 + 4;
+    int code_h = (lo->top_y + card_h - ip) - code_y;
+    if (code_h < 60) code_h = 60;
     ngui_card(ctx, lo->lx + ip, code_y, lw, code_h, NG_CODE_BG, NG_CODE_BORDER);
     ngui_fill_rect(ctx, lo->lx + ip + 34, code_y + 1, 1, code_h - 2, NG_CODE_BORDER);
 
     const char *p = ngui_tpl_code[st->tpl_idx % 4];
-    int cy = code_y + 10;
-    int max_cy = code_y + code_h - 20;
+    int line_h = compact_v ? 17 : 20;
+    int cy = code_y + (compact_v ? 6 : 10);
+    int max_cy = code_y + code_h - line_h - 2;
     int lno = 1;
-    while (*p && cy < max_cy) {
+    while (*p && cy <= max_cy) {
         const char *nl = strchr(p, '\n');
         int len = nl ? (int)(nl - p) : (int)strlen(p);
         char num[16];
@@ -3201,34 +3295,45 @@ static void ngui_render_tab1(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
         memcpy(line, p, (size_t)cn);
         line[cn] = '\0';
         ngui_draw_code_line(ctx, lo->lx + ip + 42, cy, line, lw - 50);
-        cy += 20;
+        cy += line_h;
         if (!nl) break;
         p = nl + 1;
     }
 
     /* Right Card: New Filename + Presets + Create & Open + Instant Build & Run */
     ngui_card(ctx, lo->rx, lo->top_y, lo->rcol_w, card_h, NG_CARD, NG_BORDER);
-    ngui_pango_text(ctx, lo->rx + ip, lo->top_y + 12,
+    ngui_pango_text(ctx, lo->rx + ip, lo->top_y + (compact_v ? 8 : 12),
                     ngui_tr(L, "2. 새 파일 이름 (작업 폴더에 생성)",
                             "2. New Filename (created in workspace)",
                             "2. 新規ファイル名（作業フォルダに作成）"),
                     NG_FONT_CARD_H, NG_TEXT, rw);
 
-    ngui_draw_input_box(ctx, st, lo->rx + ip, lo->top_y + 38, rw, 34,
+    int fn_y = lo->top_y + (compact_v ? 28 : 38);
+    int fn_h = compact_v ? 28 : 34;
+    ngui_draw_input_box(ctx, st, lo->rx + ip, fn_y, rw, fn_h,
                         st->tpl_filename, "my_app.jds", NG_FONT_MONO, NG_FOCUS_TPL_FNAME);
 
-    ngui_draw_preset_cards_compact(ctx, st, lo->rx + ip, lo->top_y + 84, rw);
+    /* Reserve bottom button area first, then divide exact remaining height across 3 presets */
+    int btn_h = compact_v ? 28 : 34;
+    int btn_gap = 6;
+    int two_btns_h = btn_h * 2 + btn_gap + ip;
+    int card_bot = lo->top_y + card_h;
+    int btn2_y = card_bot - ip - btn_h;
+    int btn1_y = btn2_y - btn_gap - btn_h;
 
-    int btn2_y = lo->top_y + card_h - 50;
-    int btn1_y = btn2_y - 48;
-    ngui_draw_button(ctx, st, lo->rx + ip, btn1_y, rw, 40,
+    int presets_top = fn_y + fn_h + 8;
+    int avail_p = (card_bot - two_btns_h - 8) - presets_top;
+    if (avail_p < 78) avail_p = 78;
+    ngui_draw_preset_cards_compact(ctx, st, lo->rx + ip, presets_top, rw, avail_p);
+
+    ngui_draw_button(ctx, st, lo->rx + ip, btn1_y, rw, btn_h,
                      ngui_tr(L, "파일 생성 후 에디터로 열기",
                              "Create & Open in Editor",
                              "ファイル作成してエディタで開く"),
-                     NG_FONT_BTN_LG,
+                     compact_v ? NG_FONT_BTN : NG_FONT_BTN_LG,
                      NG_CRIMSON, NG_CRIMSON_HOV, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
                      NG_ACT_TPL_CREATE, 0);
-    ngui_draw_button(ctx, st, lo->rx + ip, btn2_y, rw, 38,
+    ngui_draw_button(ctx, st, lo->rx + ip, btn2_y, rw, btn_h,
                      ngui_tr(L, "바로 빌드 & 실행 (Instant Build & Run)",
                              "Instant Build & Run",
                              "今すぐビルド & 実行 (Build & Run)"),
@@ -3236,10 +3341,10 @@ static void ngui_render_tab1(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
                      NG_GREEN_TINT, NG_GREEN, NG_GREEN, NG_GREEN_HOV, NG_WHITE,
                      NG_ACT_TPL_QUICK_RUN, 0);
 
-    int con_y = lo->top_y + card_h + 12;
-    int con_h = lo->bot_y - con_y;
-    if (con_h < 80) con_h = 80;
-    ngui_draw_console(ctx, st, lo->cx, con_y, lo->cw, con_h);
+    int con_y = lo->top_y + card_h + vgap;
+    int actual_con_h = lo->bot_y - con_y;
+    if (actual_con_h < 60) actual_con_h = 60;
+    ngui_draw_console(ctx, st, lo->cx, con_y, lo->cw, actual_con_h);
 }
 
 /* =========================================================================
@@ -3250,37 +3355,43 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     int L = ctx->lang;
     ngui_render_page_header(ctx, lo, 2);
 
+    int short_v = (lo->win_h < 600);
+    int bar_h = short_v ? 34 : 48;
+    int bar_in_pad = short_v ? 5 : 8;
+    int bar_in_h = bar_h - bar_in_pad * 2;
+    int bar_gap = short_v ? 6 : 8;
+
     /* Top Action Bar: --2fa-discord command + Send Test Request */
     int bar_y = lo->top_y;
     int btn_w = (lo->cw < 720) ? 148 : 172;
     int cmd_w = lo->cw - btn_w - 34;
     if (cmd_w < 160) cmd_w = 160;
-    ngui_card(ctx, lo->cx, bar_y, lo->cw, 48, NG_CARD, NG_BORDER);
-    ngui_card(ctx, lo->cx + 10, bar_y + 8, cmd_w, 32, NG_CODE_BG, NG_CODE_BORDER);
+    ngui_card(ctx, lo->cx, bar_y, lo->cw, bar_h, NG_CARD, NG_BORDER);
+    ngui_card(ctx, lo->cx + 10, bar_y + bar_in_pad, cmd_w, bar_in_h, NG_CODE_BG, NG_CODE_BORDER);
     char flag_txt[160];
     snprintf(flag_txt, sizeof(flag_txt),
              "./judeccaFIR build app.jds --2fa-discord 127.0.0.1:%d", st->port);
-    ngui_pango_text_vcenter(ctx, lo->cx + 20, bar_y + 8, 32, flag_txt, NG_FONT_MONO_SM, NG_TEXT_SEC, cmd_w - 18);
-    ngui_draw_button(ctx, st, lo->cx + lo->cw - btn_w - 10, bar_y + 8, btn_w, 32,
+    ngui_pango_text_vcenter(ctx, lo->cx + 20, bar_y + bar_in_pad, bar_in_h, flag_txt, NG_FONT_MONO_SM, NG_TEXT_SEC, cmd_w - 18);
+    ngui_draw_button(ctx, st, lo->cx + lo->cw - btn_w - 10, bar_y + bar_in_pad, btn_w, bar_in_h,
                      ngui_tr(L, "테스트 요청 보내기", "Send Test Request", "テスト要求を送信"),
-                     NG_FONT_BTN,
+                     short_v ? NG_FONT_SMALL : NG_FONT_BTN,
                      NG_CRIMSON, NG_CRIMSON_HOV, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
                      NG_ACT_2FA_TEST, 0);
 
     /* Second Bar: Active Forge Share (64-hex) + Regenerate Seed */
-    int seed_y = bar_y + 56;
-    ngui_card(ctx, lo->cx, seed_y, lo->cw, 48, NG_CARD, NG_BORDER);
-    ngui_card(ctx, lo->cx + 10, seed_y + 8, cmd_w, 32, NG_CODE_BG, NG_CODE_BORDER);
+    int seed_y = bar_y + bar_h + bar_gap;
+    ngui_card(ctx, lo->cx, seed_y, lo->cw, bar_h, NG_CARD, NG_BORDER);
+    ngui_card(ctx, lo->cx + 10, seed_y + bar_in_pad, cmd_w, bar_in_h, NG_CODE_BG, NG_CODE_BORDER);
     char seed_snap[72];
     pthread_mutex_lock(&st->mu);
     snprintf(seed_snap, sizeof(seed_snap), "%.64s", st->share_hex);
     pthread_mutex_unlock(&st->mu);
     char seed_lbl[140];
     snprintf(seed_lbl, sizeof(seed_lbl), "Active Forge Share (64-hex): %s", seed_snap);
-    ngui_pango_text_vcenter(ctx, lo->cx + 20, seed_y + 8, 32, seed_lbl, NG_FONT_MONO_SM, NG_AMBER, cmd_w - 18);
-    ngui_draw_button(ctx, st, lo->cx + lo->cw - btn_w - 10, seed_y + 8, btn_w, 32,
+    ngui_pango_text_vcenter(ctx, lo->cx + 20, seed_y + bar_in_pad, bar_in_h, seed_lbl, NG_FONT_MONO_SM, NG_AMBER, cmd_w - 18);
+    ngui_draw_button(ctx, st, lo->cx + lo->cw - btn_w - 10, seed_y + bar_in_pad, btn_w, bar_in_h,
                      ngui_tr(L, "새 시드 생성", "Regenerate Seed", "シード再生成"),
-                     NG_FONT_BTN,
+                     short_v ? NG_FONT_SMALL : NG_FONT_BTN,
                      NG_CODE_BG, NG_CARD_HOV, NG_BORDER, NG_BORDER_HOV, NG_TEXT,
                      NG_ACT_REGEN_SEED, 0);
 
@@ -3295,14 +3406,18 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     hist_n = st->history_count;
     pthread_mutex_unlock(&st->mu);
 
-    int pend_y = seed_y + 58;
-    int vgap = 12;
+    int pend_y = seed_y + bar_h + (short_v ? 8 : 10);
+    int vgap = short_v ? 8 : 12;
     int avail_v = lo->bot_y - pend_y;
-    if (avail_v < 240) avail_v = 240;
-    int pend_h = ((avail_v - vgap) * 55) / 100;
+    if (avail_v < 148) avail_v = 148;
+    int pend_h = ((avail_v - vgap) * 60) / 100;
+    int hist_h = avail_v - vgap - pend_h;
+    if (hist_h < 70 && avail_v - vgap >= 140) {
+        hist_h = 70;
+        pend_h = avail_v - vgap - hist_h;
+    }
+    if (pend_h < 70) pend_h = 70;
     int hist_y = pend_y + pend_h + vgap;
-    int hist_h = lo->bot_y - hist_y;
-    if (hist_h < 96) hist_h = 96;
 
     int tx = lo->cx + 12;
     int tw = lo->cw - 24;
@@ -3312,98 +3427,113 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     int c3_x = tx + (tw * 64) / 100; int c3_w = (tw * 12) / 100 - 8;
     int c4_x = tx + (tw * 76) / 100; int c4_w = tw - (tw * 76) / 100 - 8;
 
+    int chdr_h = short_v ? 28 : 36;
+    int col_h  = short_v ? 20 : 24;
+    int col_y  = pend_y + chdr_h + 1;
+    int rows_y = col_y + col_h + 4;
+
     /* Pending Requests Card */
     ngui_card(ctx, lo->cx, pend_y, lo->cw, pend_h, NG_CARD, NG_BORDER);
-    ngui_pango_text(ctx, lo->cx + 16, pend_y + 10,
-                    ngui_tr(L, "대기 중인 승인 요청", "Pending Approval Requests", "承認待ちリクエスト"),
-                    NG_FONT_CARD_H, NG_TEXT, lo->cw - 32);
-    ngui_hline(ctx, lo->cx + 1, pend_y + 36, lo->cw - 2, NG_BORDER);
+    ngui_pango_text_vcenter(ctx, lo->cx + 16, pend_y, chdr_h,
+                            ngui_tr(L, "대기 중인 승인 요청", "Pending Approval Requests", "承認待ちリクエスト"),
+                            NG_FONT_CARD_H, NG_TEXT, lo->cw - 32);
+    ngui_hline(ctx, lo->cx + 1, pend_y + chdr_h, lo->cw - 2, NG_BORDER);
 
-    ngui_pango_text_vcenter(ctx, c0_x, pend_y + 38, 24, "ID", NG_FONT_SMALL, NG_MUTED, c0_w);
-    ngui_pango_text_vcenter(ctx, c1_x, pend_y + 38, 24, ngui_tr(L, "프로젝트", "PROJECT", "プロジェクト"),
+    ngui_pango_text_vcenter(ctx, c0_x, col_y, col_h, "ID", NG_FONT_SMALL, NG_MUTED, c0_w);
+    ngui_pango_text_vcenter(ctx, c1_x, col_y, col_h, ngui_tr(L, "프로젝트", "PROJECT", "プロジェクト"),
                             NG_FONT_SMALL, NG_MUTED, c1_w);
-    ngui_pango_text_vcenter(ctx, c2_x, pend_y + 38, 24, ngui_tr(L, "호스트", "HOST", "ホスト"),
+    ngui_pango_text_vcenter(ctx, c2_x, col_y, col_h, ngui_tr(L, "호스트", "HOST", "ホスト"),
                             NG_FONT_SMALL, NG_MUTED, c2_w);
-    ngui_pango_text_vcenter(ctx, c3_x, pend_y + 38, 24, "TTL", NG_FONT_SMALL, NG_MUTED, c3_w);
-    ngui_pango_text_vcenter(ctx, c4_x, pend_y + 38, 24, ngui_tr(L, "처리", "DECISION", "操作"),
+    ngui_pango_text_vcenter(ctx, c3_x, col_y, col_h, "TTL", NG_FONT_SMALL, NG_MUTED, c3_w);
+    ngui_pango_text_vcenter(ctx, c4_x, col_y, col_h, ngui_tr(L, "처리", "DECISION", "操作"),
                             NG_FONT_SMALL, NG_MUTED, c4_w);
-    ngui_hline(ctx, lo->cx + 1, pend_y + 62, lo->cw - 2, NG_BORDER);
+    ngui_hline(ctx, lo->cx + 1, col_y + col_h, lo->cw - 2, NG_BORDER);
 
     time_t now = time(NULL);
-    int max_pend_rows = (pend_h - 70) / 38;
-    if (max_pend_rows < 1) max_pend_rows = 1;
+    int prow_h = short_v ? 28 : 32;
+    int prow_step = prow_h + (short_v ? 4 : 6);
+    int max_pend_rows = (pend_y + pend_h - 4 - rows_y) / prow_step;
+    if (max_pend_rows < 0) max_pend_rows = 0;
     int ab_gap = 6;
     int ab_w = (c4_w - ab_gap) / 2;
     if (ab_w < 44) ab_w = 44;
     int row = 0;
     for (int i = 0; i < NGUI_MAX_PENDING && row < max_pend_rows; i++) {
         if (!pend_snap[i].used || pend_snap[i].state != 0) continue;
-        int ry = pend_y + 68 + row * 38;
-        ngui_card(ctx, tx, ry, tw, 32, NG_CODE_BG, NG_CODE_BORDER);
-        ngui_pango_text_vcenter(ctx, c0_x, ry, 32, pend_snap[i].id, NG_FONT_MONO_SM, NG_TEXT, c0_w);
-        ngui_pango_text_vcenter(ctx, c1_x, ry, 32, pend_snap[i].project, NG_FONT_MONO_SM, NG_TEXT, c1_w);
-        ngui_pango_text_vcenter(ctx, c2_x, ry, 32, pend_snap[i].host, NG_FONT_MONO_SM, NG_MUTED, c2_w);
+        int ry = rows_y + row * prow_step;
+        ngui_card(ctx, tx, ry, tw, prow_h, NG_CODE_BG, NG_CODE_BORDER);
+        ngui_pango_text_vcenter(ctx, c0_x, ry, prow_h, pend_snap[i].id, NG_FONT_MONO_SM, NG_TEXT, c0_w);
+        ngui_pango_text_vcenter(ctx, c1_x, ry, prow_h, pend_snap[i].project, NG_FONT_MONO_SM, NG_TEXT, c1_w);
+        ngui_pango_text_vcenter(ctx, c2_x, ry, prow_h, pend_snap[i].host, NG_FONT_MONO_SM, NG_MUTED, c2_w);
 
         long left = (long)(pend_snap[i].expires - now);
         if (left < 0) left = 0;
         char ttl_s[32];
         snprintf(ttl_s, sizeof(ttl_s), "%lds", left);
-        ngui_pango_text_vcenter(ctx, c3_x, ry, 32, ttl_s, NG_FONT_MONO_SM, NG_AMBER, c3_w);
+        ngui_pango_text_vcenter(ctx, c3_x, ry, prow_h, ttl_s, NG_FONT_MONO_SM, NG_AMBER, c3_w);
 
-        ngui_draw_button(ctx, st, c4_x, ry + 3, ab_w, 26,
+        ngui_draw_button(ctx, st, c4_x, ry + 3, ab_w, prow_h - 6,
                          ngui_tr(L, "승인", "Approve", "承認"), NG_FONT_BADGE,
                          NG_GREEN_TINT, NG_GREEN, NG_GREEN, NG_GREEN_HOV, NG_WHITE,
                          NG_ACT_2FA_APPROVE, i);
-        ngui_draw_button(ctx, st, c4_x + ab_w + ab_gap, ry + 3, ab_w, 26,
+        ngui_draw_button(ctx, st, c4_x + ab_w + ab_gap, ry + 3, ab_w, prow_h - 6,
                          ngui_tr(L, "거부", "Deny", "拒否"), NG_FONT_BADGE,
                          NG_CRIMSON_TINT, NG_CRIMSON, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
                          NG_ACT_2FA_DENY, i);
         row++;
     }
     if (row == 0) {
-        ngui_pango_text_centered(ctx, lo->cx + 16, pend_y + 66, lo->cw - 32, pend_h - 70,
-                                 ngui_tr(L, "대기 중인 요청이 없습니다. '테스트 요청 보내기'를 눌러 동작을 확인해 보세요.",
-                                         "No pending requests. Click 'Send Test Request' or run with --2fa-discord.",
-                                         "承認待ちのリクエストはありません。「テスト要求を送信」で確認できます。"),
-                                 NG_FONT_BODY, NG_MUTED);
+        int emp_h = (pend_y + pend_h - 4) - rows_y;
+        if (emp_h > 14) {
+            ngui_pango_text_centered(ctx, lo->cx + 16, rows_y, lo->cw - 32, emp_h,
+                                     ngui_tr(L, "대기 중인 요청이 없습니다. '테스트 요청 보내기'를 눌러 동작을 확인해 보세요.",
+                                             "No pending requests. Click 'Send Test Request' or run with --2fa-discord.",
+                                             "承認待ちのリクエストはありません。「テスト要求を送信」で確認できます。"),
+                                     short_v ? NG_FONT_SMALL : NG_FONT_BODY, NG_MUTED);
+        }
     }
 
     /* Recent History Card */
     ngui_card(ctx, lo->cx, hist_y, lo->cw, hist_h, NG_CARD, NG_BORDER);
-    ngui_pango_text(ctx, lo->cx + 16, hist_y + 10,
-                    ngui_tr(L, "최근 승인 기록", "Recent History", "最近の履歴"),
-                    NG_FONT_CARD_H, NG_TEXT, lo->cw - 32);
-    ngui_hline(ctx, lo->cx + 1, hist_y + 36, lo->cw - 2, NG_BORDER);
+    ngui_pango_text_vcenter(ctx, lo->cx + 16, hist_y, chdr_h,
+                            ngui_tr(L, "최근 승인 기록", "Recent History", "最近の履歴"),
+                            NG_FONT_CARD_H, NG_TEXT, lo->cw - 32);
+    ngui_hline(ctx, lo->cx + 1, hist_y + chdr_h, lo->cw - 2, NG_BORDER);
 
+    int hbody_y = hist_y + chdr_h + 4;
+    int hbody_h = (hist_y + hist_h - 4) - hbody_y;
     if (hist_n == 0) {
-        ngui_pango_text_centered(ctx, lo->cx + 16, hist_y + 40, lo->cw - 32, hist_h - 44,
-                                 ngui_tr(L, "아직 처리된 승인 기록이 없습니다.",
-                                         "No approval decisions recorded yet.",
-                                         "まだ処理された履歴はありません。"),
-                                 NG_FONT_SUB, NG_MUTED);
+        if (hbody_h > 14) {
+            ngui_pango_text_centered(ctx, lo->cx + 16, hbody_y, lo->cw - 32, hbody_h,
+                                     ngui_tr(L, "아직 처리된 승인 기록이 없습니다.",
+                                             "No approval decisions recorded yet.",
+                                             "まだ処理された履歴はありません。"),
+                                     short_v ? NG_FONT_SMALL : NG_FONT_SUB, NG_MUTED);
+        }
     } else {
         int h0_x = tx + 6;               int h0_w = (tw * 12) / 100 - 8;
         int h1_x = tx + (tw * 12) / 100; int h1_w = (tw * 16) / 100 - 8;
         int h2_x = tx + (tw * 28) / 100; int h2_w = (tw * 32) / 100 - 8;
         int h3_x = tx + (tw * 60) / 100; int h3_w = (tw * 22) / 100 - 8;
         int h4_x = tx + (tw * 82) / 100; int h4_w = tw - (tw * 82) / 100 - 8;
-        int max_hist = (hist_h - 46) / 22;
-        if (max_hist < 1) max_hist = 1;
+        int hrow_h = short_v ? 19 : 22;
+        int max_hist = hbody_h / hrow_h;
+        if (max_hist < 0) max_hist = 0;
         int show = hist_n < max_hist ? hist_n : max_hist;
         for (int i = 0; i < show; i++) {
-            int hy = hist_y + 42 + i * 22;
+            int hy = hbody_y + i * hrow_h;
             struct tm tmv;
             localtime_r(&hist_snap[i].ts, &tmv);
             char ts_s[16];
             snprintf(ts_s, sizeof(ts_s), "%02d:%02d:%02d",
                      tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
-            ngui_pango_text_vcenter(ctx, h0_x, hy, 20, ts_s, NG_FONT_MONO_SM, NG_MUTED, h0_w);
-            ngui_pango_text_vcenter(ctx, h1_x, hy, 20, hist_snap[i].id, NG_FONT_MONO_SM, NG_TEXT, h1_w);
-            ngui_pango_text_vcenter(ctx, h2_x, hy, 20, hist_snap[i].project, NG_FONT_MONO_SM, NG_TEXT, h2_w);
-            ngui_pango_text_vcenter(ctx, h3_x, hy, 20, hist_snap[i].host, NG_FONT_MONO_SM, NG_MUTED, h3_w);
+            ngui_pango_text_vcenter(ctx, h0_x, hy, hrow_h - 2, ts_s, NG_FONT_MONO_SM, NG_MUTED, h0_w);
+            ngui_pango_text_vcenter(ctx, h1_x, hy, hrow_h - 2, hist_snap[i].id, NG_FONT_MONO_SM, NG_TEXT, h1_w);
+            ngui_pango_text_vcenter(ctx, h2_x, hy, hrow_h - 2, hist_snap[i].project, NG_FONT_MONO_SM, NG_TEXT, h2_w);
+            ngui_pango_text_vcenter(ctx, h3_x, hy, hrow_h - 2, hist_snap[i].host, NG_FONT_MONO_SM, NG_MUTED, h3_w);
             uint32_t acol = strcmp(hist_snap[i].action, "APPROVED") == 0 ? NG_GREEN
                           : (strcmp(hist_snap[i].action, "DENIED") == 0 ? NG_CRIMSON : NG_MUTED);
-            ngui_pango_text_vcenter(ctx, h4_x, hy, 20, hist_snap[i].action, NG_FONT_BADGE, acol, h4_w);
+            ngui_pango_text_vcenter(ctx, h4_x, hy, hrow_h - 2, hist_snap[i].action, NG_FONT_BADGE, acol, h4_w);
         }
     }
 }
@@ -3417,45 +3547,62 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_render_page_header(ctx, lo, 3);
 
     int card_h = lo->bot_y - lo->top_y;
-    if (card_h < 440) card_h = 440;
-    int ip = 14;
+    if (card_h < 240) card_h = 240;
+    int short_v = (lo->win_h < 600);
+    int ip = short_v ? 10 : 14;
     int lw = lo->col_w - ip * 2;
     int rw = lo->rcol_w - ip * 2;
 
     /* ---- LEFT CARD: Guide + Vault Path + Label + PIN + Generate + Status ---- */
     ngui_card(ctx, lo->lx, lo->top_y, lo->col_w, card_h, NG_CARD, NG_BORDER);
 
-    int cy = lo->top_y + 14;
-    ngui_card(ctx, lo->lx + ip, cy, lw, 92, NG_CODE_BG, NG_CODE_BORDER);
-    ngui_fill_rect(ctx, lo->lx + ip, cy + 4, 3, 84, NG_CRIMSON);
-    ngui_pango_text(ctx, lo->lx + ip + 14, cy + 8,
-                    ngui_tr(L, "TOTP 2FA 금고 설정 방법", "How to Set Up TOTP 2FA Vault", "TOTP 2FA ボールト設定手順"),
-                    NG_FONT_CARD_H, NG_TEXT, lw - 22);
-    ngui_pango_text(ctx, lo->lx + ip + 14, cy + 30,
-                    ngui_tr(L, "1. 경로·라벨·PIN을 입력하고 '금고 및 QR 생성' 클릭",
-                            "1. Edit Path, Label & PIN, then click Generate Vault & QR",
-                            "1. パス・ラベル・PIN を入力し「生成」をクリック"),
-                    NG_FONT_SMALL, NG_TEXT_SEC, lw - 22);
-    ngui_pango_text(ctx, lo->lx + ip + 14, cy + 49,
-                    ngui_tr(L, "2. Google/Authy 앱으로 오른쪽 QR 코드를 스캔",
-                            "2. Scan the QR code on the right with Authenticator app",
-                            "2. 右側の QR コードを認証アプリでスキャン"),
-                    NG_FONT_SMALL, NG_TEXT_SEC, lw - 22);
-    ngui_pango_text(ctx, lo->lx + ip + 14, cy + 68,
-                    ngui_tr(L, "3. 앱의 6자리 OTP 코드를 입력해 즉시 검증하세요",
-                            "3. Enter the 6-digit OTP code on the right to verify",
-                            "3. アプリの 6 桁コードを入力して即時検証できます"),
-                    NG_FONT_SMALL, NG_TEXT_SEC, lw - 22);
-    cy += 104;
+    int cy = lo->top_y + ip;
+    if (short_v) {
+        /* Compact 1-line guide banner (32px) */
+        ngui_card(ctx, lo->lx + ip, cy, lw, 32, NG_CODE_BG, NG_CODE_BORDER);
+        ngui_fill_rect(ctx, lo->lx + ip, cy + 4, 3, 24, NG_CRIMSON);
+        ngui_pango_text_vcenter(ctx, lo->lx + ip + 12, cy, 32,
+                                ngui_tr(L, "1. 입력·생성  |  2. 오른쪽 QR 스캔  |  3. 6자리 OTP 검증",
+                                        "1. Fill & Generate  |  2. Scan QR  |  3. Verify 6-digit OTP",
+                                        "1. 入力・生成  |  2. QR スキャン  |  3. 6桁 OTP 検証"),
+                                NG_FONT_SMALL, NG_TEXT_SEC, lw - 18);
+        cy += 40;
+    } else {
+        ngui_card(ctx, lo->lx + ip, cy, lw, 92, NG_CODE_BG, NG_CODE_BORDER);
+        ngui_fill_rect(ctx, lo->lx + ip, cy + 4, 3, 84, NG_CRIMSON);
+        ngui_pango_text(ctx, lo->lx + ip + 14, cy + 8,
+                        ngui_tr(L, "TOTP 2FA 금고 설정 방법", "How to Set Up TOTP 2FA Vault", "TOTP 2FA ボールト設定手順"),
+                        NG_FONT_CARD_H, NG_TEXT, lw - 22);
+        ngui_pango_text(ctx, lo->lx + ip + 14, cy + 30,
+                        ngui_tr(L, "1. 경로·라벨·PIN을 입력하고 '금고 및 QR 생성' 클릭",
+                                "1. Edit Path, Label & PIN, then click Generate Vault & QR",
+                                "1. パス・ラベル・PIN を入力し「生成」をクリック"),
+                        NG_FONT_SMALL, NG_TEXT_SEC, lw - 22);
+        ngui_pango_text(ctx, lo->lx + ip + 14, cy + 49,
+                        ngui_tr(L, "2. Google/Authy 앱으로 오른쪽 QR 코드를 스캔",
+                                "2. Scan the QR code on the right with Authenticator app",
+                                "2. 右側の QR コードを認証アプリでスキャン"),
+                        NG_FONT_SMALL, NG_TEXT_SEC, lw - 22);
+        ngui_pango_text(ctx, lo->lx + ip + 14, cy + 68,
+                        ngui_tr(L, "3. 앱의 6자리 OTP 코드를 입력해 즉시 검증하세요",
+                                "3. Enter the 6-digit OTP code on the right to verify",
+                                "3. アプリの 6 桁コードを入力して即時検証できます"),
+                        NG_FONT_SMALL, NG_TEXT_SEC, lw - 22);
+        cy += 104;
+    }
+
+    int lbl_h = short_v ? 15 : 18;
+    int inp_h = short_v ? 28 : 34;
+    int inp_gap = short_v ? 8 : 10;
 
     /* Editable Vault Path */
     ngui_pango_text(ctx, lo->lx + ip, cy,
                     ngui_tr(L, "금고 저장 경로 (Vault Path)", "Vault Path (click to edit)", "ボールト保存パス"),
                     NG_FONT_SMALL, NG_TEXT, lw);
-    cy += 18;
-    ngui_draw_input_box(ctx, st, lo->lx + ip, cy, lw, 34,
+    cy += lbl_h;
+    ngui_draw_input_box(ctx, st, lo->lx + ip, cy, lw, inp_h,
                         st->vault_path, "./judecca.vault", NG_FONT_MONO, NG_FOCUS_VAULT_PATH);
-    cy += 44;
+    cy += inp_h + inp_gap;
 
     /* Editable Label + PIN side-by-side */
     int half_g = 10;
@@ -3467,57 +3614,64 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_pango_text(ctx, lo->lx + ip + half_w + half_g, cy,
                     ngui_tr(L, "금고 PIN", "Vault PIN", "ボールト PIN"),
                     NG_FONT_SMALL, NG_TEXT, half_r);
-    cy += 18;
-    ngui_draw_input_box(ctx, st, lo->lx + ip, cy, half_w, 34,
+    cy += lbl_h;
+    ngui_draw_input_box(ctx, st, lo->lx + ip, cy, half_w, inp_h,
                         st->vault_label, "judecca-prod", NG_FONT_MONO, NG_FOCUS_VAULT_LABEL);
-    ngui_draw_input_box(ctx, st, lo->lx + ip + half_w + half_g, cy, half_r, 34,
+    ngui_draw_input_box(ctx, st, lo->lx + ip + half_w + half_g, cy, half_r, inp_h,
                         st->pin, "1234", NG_FONT_MONO, NG_FOCUS_VAULT_PIN);
-    cy += 46;
+    cy += inp_h + (short_v ? 10 : 12);
 
     /* Generate Button */
-    ngui_draw_button(ctx, st, lo->lx + ip, cy, lw, 42,
+    int gen_h = short_v ? 34 : 42;
+    ngui_draw_button(ctx, st, lo->lx + ip, cy, lw, gen_h,
                      ngui_tr(L, "금고 및 QR 생성 (Generate Vault & QR)",
                              "Generate Vault & QR",
                              "ボールト & QR 生成"),
-                     NG_FONT_BTN_LG,
+                     short_v ? NG_FONT_BTN : NG_FONT_BTN_LG,
                      NG_CRIMSON, NG_CRIMSON_HOV, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
                      NG_ACT_VAULT_GEN, 0);
-    cy += 54;
+    cy += gen_h + (short_v ? 10 : 12);
 
-    /* Status Box stretches to bottom of Left Card */
-    int st_h = (lo->top_y + card_h - 14) - cy;
-    if (st_h < 72) st_h = 72;
-    ngui_card(ctx, lo->lx + ip, cy, lw, st_h, NG_CODE_BG, NG_CODE_BORDER);
-    ngui_pango_text(ctx, lo->lx + ip + 12, cy + 10,
-                    ngui_tr(L, "금고 상태", "VAULT STATUS", "ボールト状態"),
-                    NG_FONT_SMALL, NG_MUTED, lw - 24);
-    ngui_hline(ctx, lo->lx + ip + 1, cy + 32, lw - 2, NG_CODE_BORDER);
-    uint32_t scol = st->vault_ok > 0 ? NG_GREEN : (st->vault_ok < 0 ? NG_CRIMSON : NG_TEXT_SEC);
-    const char *msg = st->vault_status[0]
-        ? st->vault_status
-        : ngui_tr(L, "준비됨. '금고 및 QR 생성'을 눌러 초기화하세요.",
-                  "Ready. Click 'Generate Vault & QR' to initialize.",
-                  "準備完了。「ボールト & QR 生成」を押してください。");
-    ngui_pango_text_wrap(ctx, lo->lx + ip + 12, cy + 40, lw - 24, st_h - 48, msg, NG_FONT_MONO_SM, scol);
+    /* Status Box stretches strictly to bottom of Left Card */
+    int st_h = (lo->top_y + card_h - ip) - cy;
+    if (st_h >= 44) {
+        int st_hdr = short_v ? 24 : 32;
+        ngui_card(ctx, lo->lx + ip, cy, lw, st_h, NG_CODE_BG, NG_CODE_BORDER);
+        ngui_pango_text_vcenter(ctx, lo->lx + ip + 12, cy, st_hdr,
+                                ngui_tr(L, "금고 상태", "VAULT STATUS", "ボールト状態"),
+                                NG_FONT_SMALL, NG_MUTED, lw - 24);
+        ngui_hline(ctx, lo->lx + ip + 1, cy + st_hdr, lw - 2, NG_CODE_BORDER);
+        uint32_t scol = st->vault_ok > 0 ? NG_GREEN : (st->vault_ok < 0 ? NG_CRIMSON : NG_TEXT_SEC);
+        const char *msg = st->vault_status[0]
+            ? st->vault_status
+            : ngui_tr(L, "준비됨. '금고 및 QR 생성'을 눌러 초기화하세요.",
+                      "Ready. Click 'Generate Vault & QR' to initialize.",
+                      "準備完了。「ボールト & QR 生成」を押してください。");
+        ngui_pango_text_wrap(ctx, lo->lx + ip + 12, cy + st_hdr + 6, lw - 24, st_h - st_hdr - 12,
+                             msg, NG_FONT_MONO_SM, scol);
+    }
 
     /* ---- RIGHT CARD: QR Code + 6-Digit OTP Verifier + OTPAUTH URI ---- */
     ngui_card(ctx, lo->rx, lo->top_y, lo->rcol_w, card_h, NG_CARD, NG_BORDER);
-    ngui_pango_text(ctx, lo->rx + ip, lo->top_y + 14,
+    ngui_pango_text(ctx, lo->rx + ip, lo->top_y + (short_v ? 8 : 14),
                     ngui_tr(L, "인증 앱 QR 코드 (ISO/IEC 18004)",
                             "Authenticator QR Code (ISO/IEC 18004)",
                             "認証アプリ QR コード (ISO/IEC 18004)"),
                     NG_FONT_CARD_H, NG_TEXT, rw);
 
-    int uri_h = 96;
-    int uri_y = lo->top_y + card_h - 14 - uri_h;
-    int otp_h = 84;
-    int otp_y = uri_y - 10 - otp_h;
+    /* Reserve bottom OTPAUTH URI + Verify TOTP Code first */
+    int uri_h = short_v ? 48 : 96;
+    int otp_h = short_v ? 58 : 84;
+    int box_gap = short_v ? 6 : 10;
+    int uri_y = lo->top_y + card_h - ip - uri_h;
+    int otp_y = uri_y - box_gap - otp_h;
 
-    int qr_top = lo->top_y + 42;
-    int qr_avail_h = (otp_y - 10) - qr_top;
+    int qr_top = lo->top_y + (short_v ? 30 : 42);
+    int qr_avail_h = (otp_y - (short_v ? 8 : 10)) - qr_top;
     int qr_avail_w = lo->rcol_w - 36;
     int qbox_s = qr_avail_w < qr_avail_h ? qr_avail_w : qr_avail_h;
-    if (qbox_s < 110) qbox_s = 110;
+    if (qbox_s < 48) qbox_s = 48;
+    if (qbox_s > qr_avail_h && qr_avail_h > 0) qbox_s = qr_avail_h;
     int qbox_x = lo->rx + (lo->rcol_w - qbox_s) / 2;
     int qbox_y = qr_top + (qr_avail_h - qbox_s) / 2;
 
@@ -3527,12 +3681,12 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
                                  ngui_tr(L, "생성 버튼을 누르면 QR 표시",
                                          "Click Generate to create QR",
                                          "生成ボタンを押すと QR 表示"),
-                                 NG_FONT_SUB, NG_MUTED);
+                                 short_v ? NG_FONT_SMALL : NG_FONT_SUB, NG_MUTED);
     } else {
         int qsz = st->qr.size;
         int total_mod = qsz + 8;
         int mod_px = qbox_s / total_mod;
-        if (mod_px < 2) mod_px = 2;
+        if (mod_px < 1) mod_px = 1;
         int draw_s = total_mod * mod_px;
         int ox = qbox_x + (qbox_s - draw_s) / 2;
         int oy = qbox_y + (qbox_s - draw_s) / 2;
@@ -3549,7 +3703,7 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
 
     /* 6-Digit OTP Test Box */
     ngui_card(ctx, lo->rx + ip, otp_y, rw, otp_h, NG_CODE_BG, NG_CODE_BORDER);
-    ngui_pango_text(ctx, lo->rx + ip + 12, otp_y + 8,
+    ngui_pango_text(ctx, lo->rx + ip + 10, otp_y + (short_v ? 5 : 8),
                     ngui_tr(L, "6자리 OTP 검증 (Verify TOTP Code)",
                             "6-Digit OTP Test (Verify TOTP)",
                             "6 桁 OTP コード検証"),
@@ -3561,34 +3715,39 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
                               : ngui_tr(L, "불일치 (INVALID)", "INVALID", "不一致 (INVALID)");
         int bw = 114;
         int bx = lo->rx + ip + rw - bw - 10;
-        ngui_fill_rrect(ctx, bx, otp_y + 6, bw, 20, 3.0, ok ? NG_GREEN_TINT : NG_CRIMSON_TINT);
-        ngui_stroke_rrect(ctx, bx, otp_y + 6, bw, 20, 3.0, 1.0, ok ? NG_GREEN : NG_CRIMSON);
-        ngui_pango_text_centered(ctx, bx, otp_y + 6, bw, 20, vlbl, NG_FONT_BADGE,
+        int bh = short_v ? 17 : 20;
+        ngui_fill_rrect(ctx, bx, otp_y + 4, bw, bh, 3.0, ok ? NG_GREEN_TINT : NG_CRIMSON_TINT);
+        ngui_stroke_rrect(ctx, bx, otp_y + 4, bw, bh, 3.0, 1.0, ok ? NG_GREEN : NG_CRIMSON);
+        ngui_pango_text_centered(ctx, bx, otp_y + 4, bw, bh, vlbl, NG_FONT_BADGE,
                                  ok ? NG_GREEN : NG_CRIMSON);
     }
 
     int vbtn_w = 88;
-    int obox_w = rw - vbtn_w - 32;
+    int obox_w = rw - vbtn_w - 28;
     if (obox_w < 100) obox_w = 100;
-    ngui_draw_input_box(ctx, st, lo->rx + ip + 12, otp_y + 34, obox_w, 36,
+    int oinp_y = otp_y + (short_v ? 24 : 34);
+    int oinp_h = short_v ? 28 : 36;
+    ngui_draw_input_box(ctx, st, lo->rx + ip + 10, oinp_y, obox_w, oinp_h,
                         st->otp_code,
                         ngui_tr(L, "6자리 코드 입력", "6-digit code", "6桁コード"),
-                        NG_FONT_MONO_LG, NG_FOCUS_OTP_CODE);
-    ngui_draw_button(ctx, st, lo->rx + ip + rw - vbtn_w - 12, otp_y + 34, vbtn_w, 36,
+                        short_v ? NG_FONT_MONO : NG_FONT_MONO_LG, NG_FOCUS_OTP_CODE);
+    ngui_draw_button(ctx, st, lo->rx + ip + rw - vbtn_w - 10, oinp_y, vbtn_w, oinp_h,
                      ngui_tr(L, "검증", "Verify", "検証"), NG_FONT_BTN,
                      NG_GREEN_TINT, NG_GREEN, NG_GREEN, NG_GREEN_HOV, NG_WHITE,
                      NG_ACT_OTP_VERIFY, 0);
 
     /* OTPAUTH URI Box */
+    int uhdr = short_v ? 20 : 28;
     ngui_card(ctx, lo->rx + ip, uri_y, rw, uri_h, NG_CODE_BG, NG_CODE_BORDER);
-    ngui_pango_text(ctx, lo->rx + ip + 12, uri_y + 8, "OTPAUTH URI", NG_FONT_SMALL, NG_MUTED, rw - 24);
-    ngui_hline(ctx, lo->rx + ip + 1, uri_y + 28, rw - 2, NG_CODE_BORDER);
+    ngui_pango_text_vcenter(ctx, lo->rx + ip + 10, uri_y, uhdr, "OTPAUTH URI", NG_FONT_SMALL, NG_MUTED, rw - 20);
+    ngui_hline(ctx, lo->rx + ip + 1, uri_y + uhdr, rw - 2, NG_CODE_BORDER);
     if (st->otp_uri[0]) {
-        ngui_pango_text_wrap(ctx, lo->rx + ip + 12, uri_y + 34, rw - 24, uri_h - 40, st->otp_uri, NG_FONT_MONO_SM, NG_TEXT);
+        ngui_pango_text_wrap(ctx, lo->rx + ip + 10, uri_y + uhdr + 3, rw - 20, uri_h - uhdr - 6,
+                             st->otp_uri, NG_FONT_MONO_SM, NG_TEXT);
     } else {
-        ngui_pango_text(ctx, lo->rx + ip + 12, uri_y + 38,
-                        ngui_tr(L, "(아직 생성되지 않음)", "(not generated yet)", "(未生成)"),
-                        NG_FONT_MONO_SM, NG_MUTED, rw - 24);
+        ngui_pango_text_vcenter(ctx, lo->rx + ip + 10, uri_y + uhdr, uri_h - uhdr,
+                                ngui_tr(L, "(아직 생성되지 않음)", "(not generated yet)", "(未生成)"),
+                                NG_FONT_MONO_SM, NG_MUTED, rw - 20);
     }
 }
 
@@ -3607,23 +3766,27 @@ static void ngui_render_sidebar(NguiCtx *ctx, NguiState *st, const NguiLayout *l
     ngui_fill_rect(ctx, 0, 0, sb_w, win_h, NG_SIDEBAR);
     ngui_fill_rect(ctx, sb_w, 0, 1, win_h, NG_DIVIDER);
 
+    int short_sb = (win_h < 560);
+    int div_y = short_sb ? 60 : 76;
     if (compact) {
-        ngui_draw_hex_emblem(ctx, 26.0, 42.0, 14.0);
-        ngui_pango_text(ctx, 46, 25, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 52);
-        ngui_pango_text(ctx, 46, 46, "v1.3.7 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
+        ngui_draw_hex_emblem(ctx, 26.0, short_sb ? 32.0 : 42.0, short_sb ? 12.0 : 14.0);
+        ngui_pango_text(ctx, 46, short_sb ? 14 : 25, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 52);
+        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.3.8 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
     } else {
-        ngui_draw_hex_emblem(ctx, 34.0, 42.0, 17.0);
-        ngui_pango_text(ctx, 60, 24, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 70);
-        ngui_pango_text(ctx, 60, 46, "v1.3.7 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
+        ngui_draw_hex_emblem(ctx, 34.0, short_sb ? 32.0 : 42.0, short_sb ? 14.0 : 17.0);
+        ngui_pango_text(ctx, 60, short_sb ? 14 : 24, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 70);
+        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.3.8 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
     }
-    ngui_hline(ctx, nav_x, 76, nav_w, NG_DIVIDER);
+    ngui_hline(ctx, nav_x, div_y, nav_w, NG_DIVIDER);
 
     static const char *nums[4] = { "01", "02", "03", "04" };
     int num_x = nav_x + (compact ? 8 : 12);
     int lbl_x = nav_x + (compact ? 30 : 38);
+    int nav_y0 = short_sb ? (div_y + 10) : 92;
+    int rh = short_sb ? 36 : 42;
+    int rstep = short_sb ? 42 : 50;
     for (int i = 0; i < 4; i++) {
-        int ry = 92 + i * 50;
-        int rh = 42;
+        int ry = nav_y0 + i * rstep;
         int act = (st->tab == i);
         int hov = ngui_in_rect(st->mouse_x, st->mouse_y, nav_x, ry, nav_w, rh);
 
@@ -3645,32 +3808,36 @@ static void ngui_render_sidebar(NguiCtx *ctx, NguiState *st, const NguiLayout *l
             char cnt_s[16];
             snprintf(cnt_s, sizeof(cnt_s), "%d", pend_cnt);
             int bx = nav_x + nav_w - 28;
-            ngui_fill_rrect(ctx, bx, ry + 11, 22, 20, 3.0, NG_CRIMSON);
-            ngui_pango_text_centered(ctx, bx, ry + 11, 22, 20, cnt_s, NG_FONT_BADGE, NG_WHITE);
+            int by = ry + (rh - 20) / 2;
+            ngui_fill_rrect(ctx, bx, by, 22, 20, 3.0, NG_CRIMSON);
+            ngui_pango_text_centered(ctx, bx, by, 22, 20, cnt_s, NG_FONT_BADGE, NG_WHITE);
         }
         ngui_add_hit(st, nav_x, ry, nav_w, rh, NG_ACT_TAB, i);
     }
 
-    int status_y = win_h - 104;
-    ngui_hline(ctx, nav_x, status_y - 12, nav_w, NG_DIVIDER);
+    int st_card_h = short_sb ? 34 : 40;
+    int lang_h = short_sb ? 28 : 32;
+    int lang_gap = short_sb ? 8 : 10;
+    int status_y = win_h - (short_sb ? 14 : 22) - lang_h - lang_gap - st_card_h;
+    ngui_hline(ctx, nav_x, status_y - (short_sb ? 8 : 12), nav_w, NG_DIVIDER);
 
-    ngui_card(ctx, nav_x, status_y, nav_w, 40, NG_CARD, NG_BORDER);
-    ngui_fill_rect(ctx, nav_x + 10, status_y + 16, 8, 8, st->server_online ? NG_GREEN : NG_CRIMSON);
+    ngui_card(ctx, nav_x, status_y, nav_w, st_card_h, NG_CARD, NG_BORDER);
+    ngui_fill_rect(ctx, nav_x + 10, status_y + (st_card_h - 8) / 2, 8, 8, st->server_online ? NG_GREEN : NG_CRIMSON);
     char status_s[48];
     snprintf(status_s, sizeof(status_s), "2FA :%d %s",
              st->port, st->server_online ? "ONLINE" : "OFFLINE");
-    ngui_pango_text_vcenter(ctx, nav_x + 24, status_y, 40, status_s, NG_FONT_MONO_SM,
+    ngui_pango_text_vcenter(ctx, nav_x + 24, status_y, st_card_h, status_s, NG_FONT_MONO_SM,
                             st->server_online ? NG_GREEN : NG_CRIMSON, nav_w - 28);
 
     static const char *lang_codes[3] = { "KO", "EN", "JA" };
     int lgap = 5;
     int lw = (nav_w - lgap * 2) / 3;
-    int lang_y = status_y + 50;
+    int lang_y = status_y + st_card_h + lang_gap;
     for (int i = 0; i < 3; i++) {
         int lx = nav_x + i * (lw + lgap);
         int cur_w = (i == 2) ? (nav_w - 2 * (lw + lgap)) : lw;
         int act = (st->lang == i);
-        ngui_draw_button(ctx, st, lx, lang_y, cur_w, 32,
+        ngui_draw_button(ctx, st, lx, lang_y, cur_w, lang_h,
                          lang_codes[i], act ? NG_FONT_BADGE : NG_FONT_SMALL,
                          act ? NG_CRIMSON_TINT : NG_CARD,
                          act ? NG_CRIMSON_TINT : NG_CARD_HOV,
@@ -4217,7 +4384,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     NguiWindow win = x11.XCreateSimpleWindow(dpy, root, 80, 60,
                                              (unsigned int)st->win_w, (unsigned int)st->win_h,
                                              0, black, black);
-    x11.XStoreName(dpy, win, "JUDECCA FIR v1.3.7 -- Native Studio");
+    x11.XStoreName(dpy, win, "JUDECCA FIR v1.3.8 -- Native Studio");
     x11.XSelectInput(dpy, win,
                      NG_EXPOSURE_MASK | NG_BUTTON_PRESS_MASK |
                      NG_POINTER_MOTION_MASK | NG_KEY_PRESS_MASK | NG_STRUCTURE_MASK);
