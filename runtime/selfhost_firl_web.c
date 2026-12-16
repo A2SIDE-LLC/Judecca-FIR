@@ -548,7 +548,7 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
                          "Connection: close\r\n"
                          "\r\n",
                          cors_allow);
-        if (n > 0) firl_web_send_all(cfd, resp, (size_t)n);
+        if (n > 0 && (size_t)n < sizeof(resp)) firl_web_send_all(cfd, resp, (size_t)n);
         return;
     }
 

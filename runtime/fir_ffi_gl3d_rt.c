@@ -7,7 +7,14 @@
 #include <math.h>
 #include <float.h>
 #ifndef _WIN32
+#include <pthread.h>
 #include <time.h>
+static pthread_mutex_t g_fir_ffi_mu = PTHREAD_MUTEX_INITIALIZER;
+#define FIR_FFI_LOCK()   pthread_mutex_lock(&g_fir_ffi_mu)
+#define FIR_FFI_UNLOCK() pthread_mutex_unlock(&g_fir_ffi_mu)
+#else
+#define FIR_FFI_LOCK()   ((void)0)
+#define FIR_FFI_UNLOCK() ((void)0)
 #endif
 
 /* =========================================================================
@@ -34,6 +41,15 @@ static FirFfiSymEntry g_ffi_syms[FIR_FFI_MAX_SYMS];
 uint64_t fir_ffi_open(uint64_t lib_name_ptr) {
     const char *name = (const char *)(uintptr_t)lib_name_ptr;
     if (!name || name[0] == '\0') return 0ULL;
+#ifdef _WIN32
+    HMODULE h_raw = LoadLibraryA(name);
+    if (!h_raw) return 0ULL;
+    void *h = (void *)h_raw;
+#else
+    void *h = dlopen(name, RTLD_LAZY);
+    if (!h) return 0ULL;
+#endif
+    FIR_FFI_LOCK();
     uint32_t slot = FIR_FFI_MAX_LIBS;
     for (uint32_t i = 0; i < FIR_FFI_MAX_LIBS; i++) {
         if (!g_ffi_libs[i].used) {
@@ -41,17 +57,18 @@ uint64_t fir_ffi_open(uint64_t lib_name_ptr) {
             break;
         }
     }
-    if (slot >= FIR_FFI_MAX_LIBS) return 0ULL;
+    if (slot >= FIR_FFI_MAX_LIBS) {
+        FIR_FFI_UNLOCK();
 #ifdef _WIN32
-    HMODULE h = LoadLibraryA(name);
-    if (!h) return 0ULL;
-    g_ffi_libs[slot].dl = (void *)h;
+        FreeLibrary((HMODULE)h);
 #else
-    void *h = dlopen(name, RTLD_LAZY);
-    if (!h) return 0ULL;
-    g_ffi_libs[slot].dl = h;
+        dlclose(h);
 #endif
+        return 0ULL;
+    }
+    g_ffi_libs[slot].dl = h;
     g_ffi_libs[slot].used = 1;
+    FIR_FFI_UNLOCK();
     return (uint64_t)(slot + 1U);
 }
 
@@ -60,7 +77,11 @@ uint64_t fir_ffi_sym(uint64_t lib_handle, uint64_t sym_name_ptr) {
     if (!sym || sym[0] == '\0') return 0ULL;
     if (lib_handle < 1ULL || lib_handle > (uint64_t)FIR_FFI_MAX_LIBS) return 0ULL;
     uint32_t lib_idx = (uint32_t)(lib_handle - 1ULL);
-    if (!g_ffi_libs[lib_idx].used || !g_ffi_libs[lib_idx].dl) return 0ULL;
+    FIR_FFI_LOCK();
+    if (!g_ffi_libs[lib_idx].used || !g_ffi_libs[lib_idx].dl) {
+        FIR_FFI_UNLOCK();
+        return 0ULL;
+    }
     uint32_t slot = FIR_FFI_MAX_SYMS;
     for (uint32_t s = 0; s < FIR_FFI_MAX_SYMS; s++) {
         if (!g_ffi_syms[s].used) {
@@ -68,16 +89,23 @@ uint64_t fir_ffi_sym(uint64_t lib_handle, uint64_t sym_name_ptr) {
             break;
         }
     }
-    if (slot >= FIR_FFI_MAX_SYMS) return 0ULL;
+    if (slot >= FIR_FFI_MAX_SYMS) {
+        FIR_FFI_UNLOCK();
+        return 0ULL;
+    }
 #ifdef _WIN32
     void *p = (void *)GetProcAddress((HMODULE)g_ffi_libs[lib_idx].dl, sym);
 #else
     void *p = dlsym(g_ffi_libs[lib_idx].dl, sym);
 #endif
-    if (!p) return 0ULL;
+    if (!p) {
+        FIR_FFI_UNLOCK();
+        return 0ULL;
+    }
     g_ffi_syms[slot].fn = p;
     g_ffi_syms[slot].lib_idx = lib_idx;
     g_ffi_syms[slot].used = 1;
+    FIR_FFI_UNLOCK();
     return (uint64_t)(slot + 1U);
 }
 
@@ -90,10 +118,16 @@ typedef uint64_t (*fir_ffi_fn4_t)(uint64_t, uint64_t, uint64_t, uint64_t);
 static void *fir_ffi_resolve_sym(uint64_t sym_handle) {
     if (sym_handle < 1ULL || sym_handle > (uint64_t)FIR_FFI_MAX_SYMS) return NULL;
     uint32_t idx = (uint32_t)(sym_handle - 1ULL);
-    if (!g_ffi_syms[idx].used || !g_ffi_syms[idx].fn) return NULL;
-    uint32_t lib_idx = g_ffi_syms[idx].lib_idx;
-    if (lib_idx >= FIR_FFI_MAX_LIBS || !g_ffi_libs[lib_idx].used) return NULL;
-    return g_ffi_syms[idx].fn;
+    void *fn = NULL;
+    FIR_FFI_LOCK();
+    if (g_ffi_syms[idx].used && g_ffi_syms[idx].fn) {
+        uint32_t lib_idx = g_ffi_syms[idx].lib_idx;
+        if (lib_idx < FIR_FFI_MAX_LIBS && g_ffi_libs[lib_idx].used) {
+            fn = g_ffi_syms[idx].fn;
+        }
+    }
+    FIR_FFI_UNLOCK();
+    return fn;
 }
 
 uint64_t fir_ffi_call0(uint64_t sym_handle) {
@@ -139,7 +173,12 @@ uint64_t fir_ffi_call4(uint64_t sym_handle, uint64_t a0, uint64_t a1, uint64_t a
 uint64_t fir_ffi_close(uint64_t lib_handle) {
     if (lib_handle < 1ULL || lib_handle > (uint64_t)FIR_FFI_MAX_LIBS) return 0ULL;
     uint32_t lib_idx = (uint32_t)(lib_handle - 1ULL);
-    if (!g_ffi_libs[lib_idx].used) return 0ULL;
+    void *dl = NULL;
+    FIR_FFI_LOCK();
+    if (!g_ffi_libs[lib_idx].used) {
+        FIR_FFI_UNLOCK();
+        return 0ULL;
+    }
     for (uint32_t s = 0; s < FIR_FFI_MAX_SYMS; s++) {
         if (g_ffi_syms[s].used && g_ffi_syms[s].lib_idx == lib_idx) {
             g_ffi_syms[s].fn = NULL;
@@ -147,9 +186,10 @@ uint64_t fir_ffi_close(uint64_t lib_handle) {
             g_ffi_syms[s].used = 0;
         }
     }
-    void *dl = g_ffi_libs[lib_idx].dl;
+    dl = g_ffi_libs[lib_idx].dl;
     g_ffi_libs[lib_idx].dl = NULL;
     g_ffi_libs[lib_idx].used = 0;
+    FIR_FFI_UNLOCK();
     if (!dl) return 0ULL;
 #ifdef _WIN32
     return FreeLibrary((HMODULE)dl) ? 0ULL : (uint64_t)(int64_t)-1;
@@ -227,6 +267,9 @@ static FirFfiBufEntry *fir_ffi_resolve_buf(int64_t buf_h) {
 int64_t fir_ffi_buf_alloc(int64_t size) {
     if (size < 1) size = 1;
     if (size > (int64_t)FIR_FFI_MAX_BUF_SIZE) size = (int64_t)FIR_FFI_MAX_BUF_SIZE;
+    uint8_t *mem = (uint8_t *)calloc(1U, (size_t)size);
+    if (!mem) return 0;
+    FIR_FFI_LOCK();
     uint32_t slot = FIR_FFI_MAX_BUFS;
     for (uint32_t i = 0; i < FIR_FFI_MAX_BUFS; i++) {
         if (!g_ffi_bufs[i].used) {
@@ -234,67 +277,101 @@ int64_t fir_ffi_buf_alloc(int64_t size) {
             break;
         }
     }
-    if (slot >= FIR_FFI_MAX_BUFS) return 0;
-    uint8_t *mem = (uint8_t *)calloc(1U, (size_t)size);
-    if (!mem) return 0;
+    if (slot >= FIR_FFI_MAX_BUFS) {
+        FIR_FFI_UNLOCK();
+        free(mem);
+        return 0;
+    }
     g_ffi_bufs[slot].data = mem;
     g_ffi_bufs[slot].size = (size_t)size;
     g_ffi_bufs[slot].used = 1;
+    FIR_FFI_UNLOCK();
     return (int64_t)(slot + 1U);
 }
 
 int64_t fir_ffi_buf_free(int64_t buf_h) {
     if (buf_h < 1 || buf_h > (int64_t)FIR_FFI_MAX_BUFS) return 0;
     uint32_t idx = (uint32_t)(buf_h - 1);
-    if (!g_ffi_bufs[idx].used) return 0;
-    if (g_ffi_bufs[idx].data) {
-        memset(g_ffi_bufs[idx].data, 0, g_ffi_bufs[idx].size);
-        free(g_ffi_bufs[idx].data);
+    uint8_t *data = NULL;
+    size_t sz = 0U;
+    FIR_FFI_LOCK();
+    if (!g_ffi_bufs[idx].used) {
+        FIR_FFI_UNLOCK();
+        return 0;
     }
+    data = g_ffi_bufs[idx].data;
+    sz = g_ffi_bufs[idx].size;
     g_ffi_bufs[idx].data = NULL;
     g_ffi_bufs[idx].size = 0U;
     g_ffi_bufs[idx].used = 0;
+    FIR_FFI_UNLOCK();
+    if (data) {
+        memset(data, 0, sz);
+        free(data);
+    }
     return 1;
 }
 
 int64_t fir_ffi_buf_ptr(int64_t buf_h) {
+    int64_t ptr = 0;
+    FIR_FFI_LOCK();
     FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);
-    if (!b) return 0;
-    return (int64_t)(uintptr_t)b->data;
+    if (b) ptr = (int64_t)(uintptr_t)b->data;
+    FIR_FFI_UNLOCK();
+    return ptr;
 }
 
 int64_t fir_ffi_buf_write_i64(int64_t buf_h, int64_t byte_off, int64_t val) {
+    if (byte_off < 0) return 0;
+    int64_t ok = 0;
+    FIR_FFI_LOCK();
     FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);
-    if (!b || byte_off < 0) return 0;
-    size_t off = (size_t)byte_off;
-    if (off > b->size || (b->size - off) < sizeof(int64_t)) return 0;
-    memcpy(b->data + off, &val, sizeof(int64_t));
-    return 1;
+    if (b) {
+        size_t off = (size_t)byte_off;
+        if (off <= b->size && (b->size - off) >= sizeof(int64_t)) {
+            memcpy(b->data + off, &val, sizeof(int64_t));
+            ok = 1;
+        }
+    }
+    FIR_FFI_UNLOCK();
+    return ok;
 }
 
 int64_t fir_ffi_buf_read_i64(int64_t buf_h, int64_t byte_off) {
-    FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);
-    if (!b || byte_off < 0) return 0;
-    size_t off = (size_t)byte_off;
-    if (off > b->size || (b->size - off) < sizeof(int64_t)) return 0;
+    if (byte_off < 0) return 0;
     int64_t val = 0;
-    memcpy(&val, b->data + off, sizeof(int64_t));
+    FIR_FFI_LOCK();
+    FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);
+    if (b) {
+        size_t off = (size_t)byte_off;
+        if (off <= b->size && (b->size - off) >= sizeof(int64_t)) {
+            memcpy(&val, b->data + off, sizeof(int64_t));
+        }
+    }
+    FIR_FFI_UNLOCK();
     return val;
 }
 
 int64_t fir_ffi_buf_write_str(int64_t buf_h, int64_t byte_off, const char *s) {
+    if (!s || byte_off < 0) return -1;
+    int64_t res = -1;
+    FIR_FFI_LOCK();
     FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);
-    if (!b || !s || byte_off < 0) return -1;
-    size_t off = (size_t)byte_off;
-    if (off >= b->size) return -1;
-    size_t avail = b->size - off;
-    size_t slen = strlen(s);
-    size_t n = (slen < (avail - 1U)) ? slen : (avail - 1U);
-    if (n > 0U) {
-        memcpy(b->data + off, s, n);
+    if (b) {
+        size_t off = (size_t)byte_off;
+        if (off < b->size) {
+            size_t avail = b->size - off;
+            size_t slen = strlen(s);
+            size_t n = (slen < (avail - 1U)) ? slen : (avail - 1U);
+            if (n > 0U) {
+                memcpy(b->data + off, s, n);
+            }
+            b->data[off + n] = '\0';
+            res = (int64_t)n;
+        }
     }
-    b->data[off + n] = '\0';
-    return (int64_t)n;
+    FIR_FFI_UNLOCK();
+    return res;
 }
 
 /* =========================================================================

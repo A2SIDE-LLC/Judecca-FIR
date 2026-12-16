@@ -609,6 +609,8 @@ typedef struct {
     uint32_t const_seq;
     int fir_shield;
     int parse_depth;
+    int div_tmp_a;
+    int div_tmp_b;
 } WCompiler;
 
 #define WASM_MAX_PARSE_DEPTH 256
@@ -1022,6 +1024,27 @@ static void wparse_unary_inner(WCompiler *c, WLexer *lx, WasmBuf *code) {
     wparse_primary(c, lx, code);
 }
 
+static void wcomp_emit_guarded_div_rem_u(WCompiler *c, WLexer *lx, WasmBuf *code, int is_rem) {
+    if (c->div_tmp_a < 0) {
+        c->div_tmp_a = (int)wcomp_add_local(c, lx, "__fir_div_a", 0, 0);
+        c->div_tmp_b = (int)wcomp_add_local(c, lx, "__fir_div_b", 0, 0);
+        if (lx->err) return;
+    }
+    uint32_t ta = (uint32_t)c->div_tmp_a;
+    uint32_t tb = (uint32_t)c->div_tmp_b;
+    wasm_buf_push(code, 0x21); wasm_buf_uleb32(code, tb);   /* local.set tb */
+    wasm_buf_push(code, 0x21); wasm_buf_uleb32(code, ta);   /* local.set ta */
+    wasm_buf_push(code, 0x20); wasm_buf_uleb32(code, tb);   /* local.get tb */
+    wasm_buf_push(code, 0x50);                              /* i64.eqz */
+    wasm_buf_push(code, 0x04); wasm_buf_push(code, 0x7e);   /* if (result i64) */
+    wasm_buf_push(code, 0x42); wasm_buf_sleb64(code, 0);    /*   i64.const 0 */
+    wasm_buf_push(code, 0x05);                              /* else */
+    wasm_buf_push(code, 0x20); wasm_buf_uleb32(code, ta);   /*   local.get ta */
+    wasm_buf_push(code, 0x20); wasm_buf_uleb32(code, tb);   /*   local.get tb */
+    wasm_buf_push(code, is_rem ? 0x82 : 0x80);              /*   i64.rem_u / i64.div_u */
+    wasm_buf_push(code, 0x0b);                              /* end */
+}
+
 static void wparse_mul(WCompiler *c, WLexer *lx, WasmBuf *code) {
     wparse_unary(c, lx, code);
     while (!lx->err && (lx->cur.kind == WTOK_STAR || lx->cur.kind == WTOK_SLASH || lx->cur.kind == WTOK_PERCENT)) {
@@ -1029,8 +1052,8 @@ static void wparse_mul(WCompiler *c, WLexer *lx, WasmBuf *code) {
         wlex_next(lx);
         wparse_unary(c, lx, code);
         if (op == WTOK_STAR) wasm_buf_push(code, 0x7e);         /* i64.mul */
-        else if (op == WTOK_SLASH) wasm_buf_push(code, 0x7f);   /* i64.div_s */
-        else wasm_buf_push(code, 0x81);                         /* i64.rem_s */
+        else if (op == WTOK_SLASH) wcomp_emit_guarded_div_rem_u(c, lx, code, 0);
+        else wcomp_emit_guarded_div_rem_u(c, lx, code, 1);
     }
 }
 
@@ -1061,10 +1084,10 @@ static void wparse_rel(WCompiler *c, WLexer *lx, WasmBuf *code) {
         WTokKind op = lx->cur.kind;
         wlex_next(lx);
         wparse_shift(c, lx, code);
-        if (op == WTOK_LT) wasm_buf_push(code, 0x53);       /* i64.lt_s */
-        else if (op == WTOK_LE) wasm_buf_push(code, 0x57);  /* i64.le_s */
-        else if (op == WTOK_GT) wasm_buf_push(code, 0x55);  /* i64.gt_s */
-        else wasm_buf_push(code, 0x59);                     /* i64.ge_s */
+        if (op == WTOK_LT) wasm_buf_push(code, 0x54);       /* i64.lt_u */
+        else if (op == WTOK_LE) wasm_buf_push(code, 0x58);  /* i64.le_u */
+        else if (op == WTOK_GT) wasm_buf_push(code, 0x56);  /* i64.gt_u */
+        else wasm_buf_push(code, 0x5a);                     /* i64.ge_u */
         wasm_buf_push(code, 0xad);                          /* i64.extend_i32_u */
     }
 }
@@ -1224,7 +1247,7 @@ static void wparse_simple_stmt(WCompiler *c, WLexer *lx, WasmBuf *code) {
                 if (op == WTOK_PLUS_EQ) wasm_buf_push(code, 0x7c);
                 else if (op == WTOK_MINUS_EQ) wasm_buf_push(code, 0x7d);
                 else if (op == WTOK_STAR_EQ) wasm_buf_push(code, 0x7e);
-                else wasm_buf_push(code, 0x7f);
+                else wcomp_emit_guarded_div_rem_u(c, lx, code, 0);
             }
             wasm_buf_push(code, 0x21); /* local.set */
             wasm_buf_uleb32(code, c->locals[li].local_idx);
@@ -1343,11 +1366,13 @@ static void wparse_stmt_inner(WCompiler *c, WLexer *lx, WasmBuf *code) {
         c->ctrl_depth++;
         int lp_d = c->ctrl_depth;
 
-        if (c->loop_sp < WASM_MAX_LOOPS) {
-            c->loop_block_depth[c->loop_sp] = blk_d;
-            c->loop_header_depth[c->loop_sp] = lp_d;
-            c->loop_sp++;
+        if (c->loop_sp >= WASM_MAX_LOOPS) {
+            wlex_error(lx, "maximum loop nesting depth exceeded");
+            return;
         }
+        c->loop_block_depth[c->loop_sp] = blk_d;
+        c->loop_header_depth[c->loop_sp] = lp_d;
+        c->loop_sp++;
 
         if (lx->cur.kind == WTOK_LPAREN) {
             wlex_next(lx);
@@ -1414,11 +1439,14 @@ static void wparse_stmt_inner(WCompiler *c, WLexer *lx, WasmBuf *code) {
         c->ctrl_depth++;
         int cont_d = c->ctrl_depth;
 
-        if (c->loop_sp < WASM_MAX_LOOPS) {
-            c->loop_block_depth[c->loop_sp] = blk_d;
-            c->loop_header_depth[c->loop_sp] = cont_d;
-            c->loop_sp++;
+        if (c->loop_sp >= WASM_MAX_LOOPS) {
+            wasm_buf_free(&step_buf);
+            wlex_error(lx, "maximum loop nesting depth exceeded");
+            return;
         }
+        c->loop_block_depth[c->loop_sp] = blk_d;
+        c->loop_header_depth[c->loop_sp] = cont_d;
+        c->loop_sp++;
 
         /* Body */
         wparse_block(c, lx, code);
@@ -1594,6 +1622,8 @@ static int wpass2_compile(WCompiler *c, const char *src, size_t len, char *err_o
         c->cur_num_params = fn->arity;
         c->ctrl_depth = 0;
         c->loop_sp = 0;
+        c->div_tmp_a = -1;
+        c->div_tmp_b = -1;
         uint64_t name_h = wasm_fnv1a64((const uint8_t *)fn->name, strlen(fn->name));
         c->cur_func_salt = wasm_splitmix64(c->forge_key ^ name_h ^ ((uint64_t)(i + 1) * 0x9e3779b97f4a7c15ULL));
         c->const_seq = 0;

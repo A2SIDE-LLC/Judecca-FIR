@@ -296,14 +296,22 @@ typedef struct {
     int count;
 } JNameSet;
 
-static void jns_add(JNameSet *s, const char *p, size_t len) {
-    if (len == 0 || len >= 64 || s->count >= 256) return;
+static int jns_add(JNameSet *s, const char *p, size_t len) {
+    if (len == 0 || len >= 64) {
+        fprintf(stderr, "jud_compile_to_c99: local variable name length out of range (1..63)\n");
+        return -1;
+    }
     for (int i = 0; i < s->count; i++) {
-        if (strlen(s->names[i]) == len && memcmp(s->names[i], p, len) == 0) return;
+        if (strlen(s->names[i]) == len && memcmp(s->names[i], p, len) == 0) return 0;
+    }
+    if (s->count >= 256) {
+        fprintf(stderr, "jud_compile_to_c99: too many local variables (max 256)\n");
+        return -1;
     }
     memcpy(s->names[s->count], p, len);
     s->names[s->count][len] = '\0';
     s->count++;
+    return 0;
 }
 
 static int jns_contains(const JNameSet *s, const char *p, size_t len) {
@@ -349,15 +357,15 @@ static int jud_emit_body_c99(
             continue;
         }
         if (t->kind == JTOK_NUM) {
-            sb_appendf(out, "    _st[_sp++] = (0x%llxULL & 0x%llxULL);\n",
+            sb_appendf(out, "    FIR_PUSH((0x%llxULL & 0x%llxULL));\n",
                        (unsigned long long)t->num, (unsigned long long)word_mask);
             continue;
         }
         if (t->kind == JTOK_IDENT) {
             if (jtok_eq(t, "true")) {
-                sb_append_cstr(out, "    _st[_sp++] = 1ULL;\n");
+                sb_append_cstr(out, "    FIR_PUSH(1ULL);\n");
             } else if (jtok_eq(t, "false")) {
-                sb_append_cstr(out, "    _st[_sp++] = 0ULL;\n");
+                sb_append_cstr(out, "    FIR_PUSH(0ULL);\n");
             } else {
                 int fn_idx = -1;
                 if (!jns_contains(locals, t->ptr, t->len)) {
@@ -369,21 +377,23 @@ static int jud_emit_body_c99(
                     }
                 }
                 if (fn_idx >= 0) {
-                    sb_appendf(out, "    _st[_sp++] = (uint64_t)(uintptr_t)&jfn_%s;\n", fns[fn_idx].name);
+                    sb_appendf(out, "    FIR_PUSH((uint64_t)(uintptr_t)&jfn_%s);\n", fns[fn_idx].name);
                 } else {
-                    sb_appendf(out, "    _st[_sp++] = v_%.*s;\n", (int)t->len, t->ptr);
+                    sb_appendf(out, "    FIR_PUSH(v_%.*s);\n", (int)t->len, t->ptr);
                 }
             }
             continue;
         }
         if (t->kind == JTOK_LBRACK) {
             if (i + 2 < end && toks[i + 1].kind == JTOK_IDENT && toks[i + 2].kind == JTOK_DCOLON) {
-                if (let_sp < 64) {
-                    size_t nl = toks[i + 1].len < 63 ? toks[i + 1].len : 63;
-                    memcpy(let_name[let_sp], toks[i + 1].ptr, nl);
-                    let_name[let_sp][nl] = '\0';
-                    let_sp++;
+                if (let_sp >= 64) {
+                    fprintf(stderr, "jud_emit_c99: too many nested let bindings (max 64)\n");
+                    return 1;
                 }
+                size_t nl = toks[i + 1].len < 63 ? toks[i + 1].len : 63;
+                memcpy(let_name[let_sp], toks[i + 1].ptr, nl);
+                let_name[let_sp][nl] = '\0';
+                let_sp++;
                 i += 2;
                 continue;
             }
@@ -396,7 +406,7 @@ static int jud_emit_body_c99(
                 return 1;
             }
             let_sp--;
-            sb_appendf(out, "    v_%s = _st[--_sp];\n", let_name[let_sp]);
+            sb_appendf(out, "    v_%s = FIR_POP();\n", let_name[let_sp]);
             continue;
         }
         if (t->kind == JTOK_ARROW) {
@@ -405,13 +415,13 @@ static int jud_emit_body_c99(
                 return 1;
             }
             i++;
-            sb_appendf(out, "    v_%.*s = _st[--_sp];\n", (int)toks[i].len, toks[i].ptr);
+            sb_appendf(out, "    v_%.*s = FIR_POP();\n", (int)toks[i].len, toks[i].ptr);
             continue;
         }
         if (t->kind == JTOK_QBRACE) {
             if (blk_sp >= 128) return 1;
             blk_kind[blk_sp++] = 1;
-            sb_append_cstr(out, "    if (_st[--_sp]) {\n");
+            sb_append_cstr(out, "    if (FIR_POP()) {\n");
             continue;
         }
         if (t->kind == JTOK_EBRACE) {
@@ -422,7 +432,7 @@ static int jud_emit_body_c99(
             if (blk_sp >= 128) return 1;
             blk_kind[blk_sp++] = 2;
             int id = loop_seq++;
-            sb_appendf(out, "    { uint64_t _lim_%d = _st[--_sp]; for (uint64_t _i_%d = 0; _i_%d < _lim_%d; _i_%d++) {\n",
+            sb_appendf(out, "    { uint64_t _lim_%d = FIR_POP(); for (uint64_t _i_%d = 0; _i_%d < _lim_%d; _i_%d++) {\n",
                        id, id, id, id, id);
             continue;
         }
@@ -437,7 +447,7 @@ static int jud_emit_body_c99(
             continue;
         }
         if (t->kind == JTOK_STR) {
-            sb_append_cstr(out, "    _st[_sp++] = (uint64_t)(uintptr_t)\"");
+            sb_append_cstr(out, "    FIR_PUSH((uint64_t)(uintptr_t)\"");
             size_t s_start = (t->len >= 2 && t->ptr[0] == '"') ? 1 : 0;
             size_t s_end = (t->len >= 2 && t->ptr[t->len - 1] == '"') ? (t->len - 1) : t->len;
             for (size_t k = s_start; k < s_end; ) {
@@ -488,54 +498,54 @@ static int jud_emit_body_c99(
                 }
                 k += 1;
             }
-            sb_append_cstr(out, "\";\n");
+            sb_append_cstr(out, "\");\n");
             continue;
         }
         if (t->kind == JTOK_HC) {
             uint8_t argc = t->hc_argc <= 5 ? t->hc_argc : 5;
             sb_append_cstr(out, "    { uint64_t _ha[5] = {0,0,0,0,0}; ");
             for (int k = (int)argc - 1; k >= 0; k--) {
-                sb_appendf(out, "_ha[%d] = _st[--_sp]; ", k);
+                sb_appendf(out, "_ha[%d] = FIR_POP(); ", k);
             }
-            sb_appendf(out, "_st[_sp++] = (fir_hostcall_vm(%u, _ha[0], _ha[1], _ha[2], _ha[3], _ha[4]) & 0x%llxULL); }\n",
+            sb_appendf(out, "FIR_PUSH((fir_hostcall_vm(%u, _ha[0], _ha[1], _ha[2], _ha[3], _ha[4]) & 0x%llxULL)); }\n",
                        (unsigned)t->hc_id, (unsigned long long)word_mask);
             continue;
         }
         if (t->kind == JTOK_OP) {
             if (jtok_eq(t, "!")) {
-                sb_append_cstr(out, "    printf(\"%llu\\n\", (unsigned long long)_st[--_sp]);\n");
+                sb_append_cstr(out, "    printf(\"%llu\\n\", (unsigned long long)FIR_POP());\n");
             } else if (jtok_eq(t, "+")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = ((_a + _b) & 0x%llxULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH(((_a + _b) & 0x%llxULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, "-")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = ((_a - _b) & 0x%llxULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH(((_a - _b) & 0x%llxULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, "*")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = ((_a * _b) & 0x%llxULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH(((_a * _b) & 0x%llxULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, "/")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_b ? ((_a / _b) & 0x%llxULL) : 0ULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_b ? ((_a / _b) & 0x%llxULL) : 0ULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, "%")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_b ? ((_a %% _b) & 0x%llxULL) : 0ULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_b ? ((_a %% _b) & 0x%llxULL) : 0ULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, "&")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = ((_a & _b) & 0x%llxULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH(((_a & _b) & 0x%llxULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, "|")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = ((_a | _b) & 0x%llxULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH(((_a | _b) & 0x%llxULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, "^")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = ((_a ^ _b) & 0x%llxULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH(((_a ^ _b) & 0x%llxULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, "<<")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = ((_b < 64 ? (_a << _b) : 0ULL) & 0x%llxULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH(((_b < 64 ? (_a << _b) : 0ULL) & 0x%llxULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, ">>")) {
-                sb_appendf(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = ((_b < 64 ? (_a >> _b) : 0ULL) & 0x%llxULL); }\n", (unsigned long long)word_mask);
+                sb_appendf(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH(((_b < 64 ? (_a >> _b) : 0ULL) & 0x%llxULL)); }\n", (unsigned long long)word_mask);
             } else if (jtok_eq(t, "=")) {
-                sb_append_cstr(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_a == _b) ? 1ULL : 0ULL; }\n");
+                sb_append_cstr(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_a == _b) ? 1ULL : 0ULL); }\n");
             } else if (jtok_eq(t, "!=")) {
-                sb_append_cstr(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_a != _b) ? 1ULL : 0ULL; }\n");
+                sb_append_cstr(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_a != _b) ? 1ULL : 0ULL); }\n");
             } else if (jtok_eq(t, "<")) {
-                sb_append_cstr(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_a < _b) ? 1ULL : 0ULL; }\n");
+                sb_append_cstr(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_a < _b) ? 1ULL : 0ULL); }\n");
             } else if (jtok_eq(t, "<=")) {
-                sb_append_cstr(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_a <= _b) ? 1ULL : 0ULL; }\n");
+                sb_append_cstr(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_a <= _b) ? 1ULL : 0ULL); }\n");
             } else if (jtok_eq(t, ">")) {
-                sb_append_cstr(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_a > _b) ? 1ULL : 0ULL; }\n");
+                sb_append_cstr(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_a > _b) ? 1ULL : 0ULL); }\n");
             } else if (jtok_eq(t, ">=")) {
-                sb_append_cstr(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_a >= _b) ? 1ULL : 0ULL; }\n");
+                sb_append_cstr(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_a >= _b) ? 1ULL : 0ULL); }\n");
             } else {
                 fprintf(stderr, "jud_emit_c99: unsupported op '%.*s'\n", (int)t->len, t->ptr);
                 return 1;
@@ -544,162 +554,166 @@ static int jud_emit_body_c99(
         }
         if (t->kind == JTOK_COLON_IDENT) {
             if (jtok_eq(t, "and")) {
-                sb_append_cstr(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_a && _b) ? 1ULL : 0ULL; }\n");
+                sb_append_cstr(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_a && _b) ? 1ULL : 0ULL); }\n");
             } else if (jtok_eq(t, "or")) {
-                sb_append_cstr(out, "    { uint64_t _b = _st[--_sp], _a = _st[--_sp]; _st[_sp++] = (_a || _b) ? 1ULL : 0ULL; }\n");
+                sb_append_cstr(out, "    { uint64_t _b = FIR_POP(), _a = FIR_POP(); FIR_PUSH((_a || _b) ? 1ULL : 0ULL); }\n");
             } else if (jtok_eq(t, "not")) {
-                sb_append_cstr(out, "    _st[_sp - 1] = _st[_sp - 1] ? 0ULL : 1ULL;\n");
+                sb_append_cstr(out, "    { uint64_t _a = FIR_POP(); FIR_PUSH(_a ? 0ULL : 1ULL); }\n");
             } else if (jtok_eq(t, "drop")) {
                 sb_append_cstr(out, "    if (_sp > 0) _sp--;\n");
             } else if (jtok_eq(t, "dup")) {
-                sb_append_cstr(out, "    _st[_sp] = _st[_sp - 1]; _sp++;\n");
+                sb_append_cstr(out, "    { uint64_t _a = (_sp > 0 ? _st[_sp - 1] : 0ULL); FIR_PUSH(_a); }\n");
             } else if (jtok_eq(t, "swap")) {
-                sb_append_cstr(out, "    { uint64_t _t = _st[_sp - 1]; _st[_sp - 1] = _st[_sp - 2]; _st[_sp - 2] = _t; }\n");
+                sb_append_cstr(out, "    if (_sp >= 2) { uint64_t _t = _st[_sp - 1]; _st[_sp - 1] = _st[_sp - 2]; _st[_sp - 2] = _t; }\n");
             } else if (with_stdlib && jtok_eq(t, "atomic_new")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_new(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_sync_atomic_new(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "atomic_load")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_load(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_sync_atomic_load(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "atomic_store")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_store(_a0, _a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_sync_atomic_store(_a0, _a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "atomic_add")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_add(_a0, _a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_sync_atomic_add(_a0, _a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "atomic_cas")) {
-                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_atomic_cas(_a0, _a1, _a2); }\n");
+                sb_append_cstr(out, "    { uint64_t _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_sync_atomic_cas(_a0, _a1, _a2)); }\n");
             } else if (with_stdlib && jtok_eq(t, "mutex_new")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_sync_mutex_new(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_sync_mutex_new()); }\n");
             } else if (with_stdlib && jtok_eq(t, "mutex_lock")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_mutex_lock(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_sync_mutex_lock(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "mutex_unlock")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_mutex_unlock(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_sync_mutex_unlock(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "chan_new")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_chan_new(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_sync_chan_new(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "chan_send")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_chan_send(_a0, _a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_sync_chan_send(_a0, _a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "chan_recv")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_chan_recv(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_sync_chan_recv(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "chan_close")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_chan_close(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_sync_chan_close(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "thread_spawn")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_sync_thread_spawn(_a0, _a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_sync_thread_spawn(_a0, _a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "thread_join")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_sync_thread_join(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_sync_thread_join(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_open")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_open(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_ffi_open(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_sym")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_sym(_a0, _a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_ffi_sym(_a0, _a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_call0")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_call0(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_ffi_call0(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_call1")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_call1(_a0, _a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_ffi_call1(_a0, _a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_call2")) {
-                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_call2(_a0, _a1, _a2); }\n");
+                sb_append_cstr(out, "    { uint64_t _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_ffi_call2(_a0, _a1, _a2)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_call3")) {
-                sb_append_cstr(out, "    { uint64_t _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_call3(_a0, _a1, _a2, _a3); }\n");
+                sb_append_cstr(out, "    { uint64_t _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_ffi_call3(_a0, _a1, _a2, _a3)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_call4")) {
-                sb_append_cstr(out, "    { uint64_t _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_call4(_a0, _a1, _a2, _a3, _a4); }\n");
+                sb_append_cstr(out, "    { uint64_t _a4 = FIR_POP(), _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_ffi_call4(_a0, _a1, _a2, _a3, _a4)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_call_f64_1")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_call_f64_1((int64_t)_a0, (int64_t)_a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_call_f64_1((int64_t)_a0, (int64_t)_a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_call_f64_2")) {
-                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_call_f64_2((int64_t)_a0, (int64_t)_a1, (int64_t)_a2); }\n");
+                sb_append_cstr(out, "    { uint64_t _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_call_f64_2((int64_t)_a0, (int64_t)_a1, (int64_t)_a2)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_f64_from_milli")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_f64_from_milli((int64_t)_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_f64_from_milli((int64_t)_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_f64_to_milli")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_f64_to_milli((int64_t)_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_f64_to_milli((int64_t)_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_buf_alloc")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_alloc((int64_t)_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_buf_alloc((int64_t)_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_buf_free")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_free((int64_t)_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_buf_free((int64_t)_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_buf_ptr")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_ptr((int64_t)_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_buf_ptr((int64_t)_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_buf_write_i64")) {
-                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_write_i64((int64_t)_a0, (int64_t)_a1, (int64_t)_a2); }\n");
+                sb_append_cstr(out, "    { uint64_t _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_buf_write_i64((int64_t)_a0, (int64_t)_a1, (int64_t)_a2)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_buf_read_i64")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_read_i64((int64_t)_a0, (int64_t)_a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_buf_read_i64((int64_t)_a0, (int64_t)_a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_buf_write_str")) {
-                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_ffi_buf_write_str((int64_t)_a0, (int64_t)_a1, (const char *)(uintptr_t)_a2); }\n");
+                sb_append_cstr(out, "    { uint64_t _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_ffi_buf_write_str((int64_t)_a0, (int64_t)_a1, (const char *)(uintptr_t)_a2)); }\n");
             } else if (with_stdlib && jtok_eq(t, "ffi_close")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_ffi_close(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_ffi_close(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_open")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_open(_a0, _a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_gl3d_open(_a0, _a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_begin")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_begin(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_gl3d_begin(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_camera")) {
-                sb_append_cstr(out, "    { uint64_t _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_camera(_a0, _a1, _a2, _a3, _a4); }\n");
+                sb_append_cstr(out, "    { uint64_t _a4 = FIR_POP(), _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_gl3d_camera(_a0, _a1, _a2, _a3, _a4)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_cube")) {
-                sb_append_cstr(out, "    { uint64_t _a6 = _st[--_sp], _a5 = _st[--_sp], _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_cube(_a0, _a1, _a2, _a3, _a4, _a5, _a6); }\n");
+                sb_append_cstr(out, "    { uint64_t _a6 = FIR_POP(), _a5 = FIR_POP(), _a4 = FIR_POP(), _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_gl3d_cube(_a0, _a1, _a2, _a3, _a4, _a5, _a6)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_box")) {
-                sb_append_cstr(out, "    { uint64_t _a7 = _st[--_sp], _a6 = _st[--_sp], _a5 = _st[--_sp], _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_box(_a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7); }\n");
+                sb_append_cstr(out, "    { uint64_t _a7 = FIR_POP(), _a6 = FIR_POP(), _a5 = FIR_POP(), _a4 = FIR_POP(), _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_gl3d_box(_a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_hud_rect")) {
-                sb_append_cstr(out, "    { uint64_t _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_hud_rect(_a0, _a1, _a2, _a3, _a4); }\n");
+                sb_append_cstr(out, "    { uint64_t _a4 = FIR_POP(), _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_gl3d_hud_rect(_a0, _a1, _a2, _a3, _a4)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_hud_num")) {
-                sb_append_cstr(out, "    { uint64_t _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_hud_num(_a0, _a1, _a2, _a3); }\n");
+                sb_append_cstr(out, "    { uint64_t _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_gl3d_hud_num(_a0, _a1, _a2, _a3)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_fps")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_gl3d_fps(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_gl3d_fps()); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_present")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_gl3d_present(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_gl3d_present()); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_key")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_gl3d_key(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_gl3d_key(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_close")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_gl3d_close(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_gl3d_close()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_init")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_init(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk_init()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_device_count")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_device_count(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk_device_count()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_device_vendor")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_device_vendor(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk_device_vendor()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_device_api_ver")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_device_api_ver(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk_device_api_ver()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_alloc_buf")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk_alloc_buf(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_vk_alloc_buf(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_free_buf")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk_free_buf(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_vk_free_buf(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_print_info")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_print_info(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk_print_info()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_shutdown")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_vk_shutdown(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk_shutdown()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_open")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_open(_a0, _a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_vk3d_open(_a0, _a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_begin")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_begin(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_vk3d_begin(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_camera")) {
-                sb_append_cstr(out, "    { uint64_t _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_camera(_a0, _a1, _a2, _a3, _a4); }\n");
+                sb_append_cstr(out, "    { uint64_t _a4 = FIR_POP(), _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_vk3d_camera(_a0, _a1, _a2, _a3, _a4)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_cube")) {
-                sb_append_cstr(out, "    { uint64_t _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_cube(_a0, _a1, _a2, _a3); }\n");
+                sb_append_cstr(out, "    { uint64_t _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_vk3d_cube(_a0, _a1, _a2, _a3)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_box")) {
-                sb_append_cstr(out, "    { uint64_t _a6 = _st[--_sp], _a5 = _st[--_sp], _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_box(_a0, _a1, _a2, _a3, _a4, _a5, _a6); }\n");
+                sb_append_cstr(out, "    { uint64_t _a6 = FIR_POP(), _a5 = FIR_POP(), _a4 = FIR_POP(), _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_vk3d_box(_a0, _a1, _a2, _a3, _a4, _a5, _a6)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_hud_rect")) {
-                sb_append_cstr(out, "    { uint64_t _a4 = _st[--_sp], _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_hud_rect(_a0, _a1, _a2, _a3, _a4); }\n");
+                sb_append_cstr(out, "    { uint64_t _a4 = FIR_POP(), _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_vk3d_hud_rect(_a0, _a1, _a2, _a3, _a4)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_hud_num")) {
-                sb_append_cstr(out, "    { uint64_t _a3 = _st[--_sp], _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_hud_num(_a0, _a1, _a2, _a3); }\n");
+                sb_append_cstr(out, "    { uint64_t _a3 = FIR_POP(), _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH(fir_vk3d_hud_num(_a0, _a1, _a2, _a3)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_fps")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_fps(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk3d_fps()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_present")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_present(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk3d_present()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_key")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_vk3d_key(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_vk3d_key(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_key_down")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_vk3d_key_down((int64_t)_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_key_down((int64_t)_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_mouse_x")) {
-                sb_append_cstr(out, "    { _st[_sp++] = (uint64_t)fir_vk3d_mouse_x(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH((uint64_t)fir_vk3d_mouse_x()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_mouse_y")) {
-                sb_append_cstr(out, "    { _st[_sp++] = (uint64_t)fir_vk3d_mouse_y(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH((uint64_t)fir_vk3d_mouse_y()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_mouse_btn")) {
-                sb_append_cstr(out, "    { _st[_sp++] = (uint64_t)fir_vk3d_mouse_btn(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH((uint64_t)fir_vk3d_mouse_btn()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_light")) {
-                sb_append_cstr(out, "    { uint64_t _a2 = _st[--_sp], _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_vk3d_light((int64_t)_a0, (int64_t)_a1, (int64_t)_a2); }\n");
+                sb_append_cstr(out, "    { uint64_t _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_light((int64_t)_a0, (int64_t)_a1, (int64_t)_a2)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_tri")) {
-                sb_append_cstr(out, "    { uint64_t _a9=_st[--_sp],_a8=_st[--_sp],_a7=_st[--_sp],_a6=_st[--_sp],_a5=_st[--_sp],_a4=_st[--_sp],_a3=_st[--_sp],_a2=_st[--_sp],_a1=_st[--_sp],_a0=_st[--_sp]; _st[_sp++] = (uint64_t)fir_vk3d_tri((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6,(int64_t)_a7,(int64_t)_a8,(int64_t)_a9); }\n");
+                sb_append_cstr(out, "    { uint64_t _a9=FIR_POP(),_a8=FIR_POP(),_a7=FIR_POP(),_a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_tri((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6,(int64_t)_a7,(int64_t)_a8,(int64_t)_a9)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_load_spirv")) {
-                sb_append_cstr(out, "    { uint64_t _a1 = _st[--_sp], _a0 = _st[--_sp]; _st[_sp++] = (uint64_t)fir_vk3d_load_spirv((const char *)(uintptr_t)_a0, (const char *)(uintptr_t)_a1); }\n");
+                sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_load_spirv((const char *)(uintptr_t)_a0, (const char *)(uintptr_t)_a1)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_close")) {
-                sb_append_cstr(out, "    { _st[_sp++] = fir_vk3d_close(); }\n");
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk3d_close()); }\n");
             } else if (with_stdlib && jtok_eq(t, "json_valid")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; _st[_sp++] = fir_json_valid(_a0); }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_json_valid(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "web_log")) {
-                sb_append_cstr(out, "    { uint64_t _a0 = _st[--_sp]; printf(\"%llu\\n\", (unsigned long long)_a0); _st[_sp++] = 0ULL; }\n");
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); printf(\"%llu\\n\", (unsigned long long)_a0); FIR_PUSH(0ULL); }\n");
+            } else if (jtok_eq(t, "break")) {
+                sb_append_cstr(out, "    break;\n");
+            } else if (jtok_eq(t, "continue")) {
+                sb_append_cstr(out, "    continue;\n");
             } else if (jtok_eq(t, "return")) {
                 if (has_ret) {
-                    sb_append_cstr(out, "    return (_sp > 0) ? _st[--_sp] : 0ULL;\n");
+                    sb_append_cstr(out, "    return FIR_POP();\n");
                 } else {
                     sb_append_cstr(out, "    return;\n");
                 }
@@ -718,15 +732,16 @@ static int jud_emit_body_c99(
                 const JFnInfo *cf = &fns[found];
                 sb_append_cstr(out, "    { ");
                 for (int k = cf->argc - 1; k >= 0; k--) {
-                    sb_appendf(out, "uint64_t _ca%d = _st[--_sp]; ", k);
+                    sb_appendf(out, "uint64_t _ca%d = FIR_POP(); ", k);
                 }
-                if (cf->has_ret) sb_appendf(out, "_st[_sp++] = jfn_%s(", cf->name);
+                if (cf->has_ret) sb_appendf(out, "FIR_PUSH(jfn_%s(", cf->name);
                 else sb_appendf(out, "jfn_%s(", cf->name);
                 for (int k = 0; k < cf->argc; k++) {
                     if (k > 0) sb_append_cstr(out, ", ");
                     sb_appendf(out, "_ca%d", k);
                 }
-                sb_append_cstr(out, "); }\n");
+                if (cf->has_ret) sb_append_cstr(out, ")); }\n");
+                else sb_append_cstr(out, "); }\n");
             }
             continue;
         }
@@ -778,7 +793,12 @@ static int jud_compile_to_c99(
             fn->name[nl] = '\0';
             pos += 2; /* skip :name and < */
             while (pos < tv.count && !(tv.items[pos].kind == JTOK_OP && jtok_eq(&tv.items[pos], ">"))) {
-                if (tv.items[pos].kind == JTOK_IDENT && fn->argc < 16) {
+                if (tv.items[pos].kind == JTOK_IDENT) {
+                    if (fn->argc >= 16) {
+                        fprintf(stderr, "jud_compile_to_c99: function '%s' exceeds max 16 parameters\n", fn->name);
+                        free(tv.items);
+                        return 1;
+                    }
                     size_t pl = tv.items[pos].len < 63 ? tv.items[pos].len : 63;
                     memcpy(fn->params[fn->argc], tv.items[pos].ptr, pl);
                     fn->params[fn->argc][pl] = '\0';
@@ -826,7 +846,11 @@ static int jud_compile_to_c99(
     }
 
     sb_append_cstr(out, "/* Generated by judecca-selfhost (Zero Rust AOT) */\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n");
-    sb_append_cstr(out, "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n\n");
+    sb_append_cstr(out, "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <unistd.h>\n\n");
+    sb_append_cstr(out,
+        "#define FIR_STACK_CAP 1024\n"
+        "#define FIR_PUSH(v) do { if (_sp >= FIR_STACK_CAP) { fprintf(stderr, \"fir: operand stack overflow\\n\"); _exit(1); } _st[_sp++] = (uint64_t)(v); } while (0)\n"
+        "#define FIR_POP() (_sp > 0 ? _st[--_sp] : 0ULL)\n\n");
 
     if (with_stdlib) {
         sb_appendf(out, "#define FIR_STDLIB_ISA_SEED 0x%016llxULL\n", (unsigned long long)isa_seed);
@@ -885,17 +909,25 @@ static int jud_compile_to_c99(
             if (k > 0) sb_append_cstr(out, ", ");
             sb_appendf(out, "uint64_t v_%s", fn->params[k]);
         }
-        sb_append_cstr(out, ") {\n    uint64_t _st[256];\n    int _sp = 0;\n");
+        sb_append_cstr(out, ") {\n    uint64_t _st[FIR_STACK_CAP];\n    int _sp = 0;\n");
 
         JNameSet locals;
         memset(&locals, 0, sizeof(locals));
-        for (int k = 0; k < fn->argc; k++) jns_add(&locals, fn->params[k], strlen(fn->params[k]));
+        for (int k = 0; k < fn->argc; k++) {
+            if (jns_add(&locals, fn->params[k], strlen(fn->params[k])) != 0) {
+                free(tv.items);
+                return 1;
+            }
+        }
         int param_cnt = locals.count;
         for (size_t i = fn->body_start; i + 2 < fn->body_end; i++) {
             if (tv.items[i].kind == JTOK_LBRACK &&
                 tv.items[i + 1].kind == JTOK_IDENT &&
                 tv.items[i + 2].kind == JTOK_DCOLON) {
-                jns_add(&locals, tv.items[i + 1].ptr, tv.items[i + 1].len);
+                if (jns_add(&locals, tv.items[i + 1].ptr, tv.items[i + 1].len) != 0) {
+                    free(tv.items);
+                    return 1;
+                }
             }
         }
         for (int k = param_cnt; k < locals.count; k++) {
@@ -913,14 +945,17 @@ static int jud_compile_to_c99(
 
     int has_top = (top_end > top_start);
     if (has_top) {
-        sb_append_cstr(out, "static uint64_t jfn___top(void) {\n    uint64_t _st[256];\n    int _sp = 0;\n");
+        sb_append_cstr(out, "static uint64_t jfn___top(void) {\n    uint64_t _st[FIR_STACK_CAP];\n    int _sp = 0;\n");
         JNameSet locals;
         memset(&locals, 0, sizeof(locals));
         for (size_t i = top_start; i + 2 < top_end; i++) {
             if (tv.items[i].kind == JTOK_LBRACK &&
                 tv.items[i + 1].kind == JTOK_IDENT &&
                 tv.items[i + 2].kind == JTOK_DCOLON) {
-                jns_add(&locals, tv.items[i + 1].ptr, tv.items[i + 1].len);
+                if (jns_add(&locals, tv.items[i + 1].ptr, tv.items[i + 1].len) != 0) {
+                    free(tv.items);
+                    return 1;
+                }
             }
         }
         for (int k = 0; k < locals.count; k++) {

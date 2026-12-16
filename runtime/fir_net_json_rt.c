@@ -13,7 +13,14 @@
 
 #ifndef _WIN32
 #include <netdb.h>
+#include <pthread.h>
 #include <sys/time.h>
+static pthread_mutex_t g_fir_net_json_mu = PTHREAD_MUTEX_INITIALIZER;
+#define FIR_NJ_LOCK()   pthread_mutex_lock(&g_fir_net_json_mu)
+#define FIR_NJ_UNLOCK() pthread_mutex_unlock(&g_fir_net_json_mu)
+#else
+#define FIR_NJ_LOCK()   ((void)0)
+#define FIR_NJ_UNLOCK() ((void)0)
 #endif
 
 #define FIR_BUF_TAG   0x4A42554600000000ULL
@@ -37,38 +44,52 @@ typedef struct {
 static FirBufSlot fir_buf_table[FIR_BUF_MAX];
 
 static uint64_t fir_buf_alloc(const char *data, size_t len) {
+    char *p = (char *)malloc(len + 1);
+    if (!p) return 0ULL;
+    if (len > 0 && data) memcpy(p, data, len);
+    p[len] = '\0';
+    FIR_NJ_LOCK();
     for (int i = 1; i < FIR_BUF_MAX; i++) {
         if (!fir_buf_table[i].used) {
-            char *p = (char *)malloc(len + 1);
-            if (!p) return 0ULL;
-            if (len > 0 && data) memcpy(p, data, len);
-            p[len] = '\0';
             fir_buf_table[i].used = 1;
             fir_buf_table[i].data = p;
             fir_buf_table[i].len = len;
+            FIR_NJ_UNLOCK();
             return FIR_BUF_TAG | (uint64_t)(uint32_t)i;
         }
     }
+    FIR_NJ_UNLOCK();
+    free(p);
     return 0ULL;
 }
 
 static int fir_buf_get(uint64_t handle, const char **out_ptr, size_t *out_len) {
     if ((handle & FIR_TAG_MASK) != FIR_BUF_TAG) return -1;
     uint32_t idx = (uint32_t)(handle & 0xFFFFFFFFULL);
-    if (idx == 0 || idx >= FIR_BUF_MAX || !fir_buf_table[idx].used) return -1;
+    FIR_NJ_LOCK();
+    if (idx == 0 || idx >= FIR_BUF_MAX || !fir_buf_table[idx].used) {
+        FIR_NJ_UNLOCK();
+        return -1;
+    }
     *out_ptr = fir_buf_table[idx].data;
     *out_len = fir_buf_table[idx].len;
+    FIR_NJ_UNLOCK();
     return 0;
 }
 
 static void fir_buf_free(uint64_t handle) {
     if ((handle & FIR_TAG_MASK) != FIR_BUF_TAG) return;
     uint32_t idx = (uint32_t)(handle & 0xFFFFFFFFULL);
-    if (idx == 0 || idx >= FIR_BUF_MAX || !fir_buf_table[idx].used) return;
-    free(fir_buf_table[idx].data);
-    fir_buf_table[idx].data = NULL;
-    fir_buf_table[idx].len = 0;
-    fir_buf_table[idx].used = 0;
+    char *to_free = NULL;
+    FIR_NJ_LOCK();
+    if (idx > 0 && idx < FIR_BUF_MAX && fir_buf_table[idx].used) {
+        to_free = fir_buf_table[idx].data;
+        fir_buf_table[idx].data = NULL;
+        fir_buf_table[idx].len = 0;
+        fir_buf_table[idx].used = 0;
+    }
+    FIR_NJ_UNLOCK();
+    free(to_free);
 }
 
 /* Resolve a .jds argument that may be:
@@ -142,25 +163,37 @@ static FirJsonObj *fir_json_lookup(uint64_t h) {
 }
 
 static uint64_t fir_json_new_obj(void) {
+    FIR_NJ_LOCK();
     for (int i = 1; i < FIR_JSON_MAX_OBJS; i++) {
         if (!fir_json_objs[i].used) {
             memset(&fir_json_objs[i], 0, sizeof(fir_json_objs[i]));
             fir_json_objs[i].used = 1;
+            FIR_NJ_UNLOCK();
             return FIR_JOBJ_TAG | (uint64_t)(uint32_t)i;
         }
     }
+    FIR_NJ_UNLOCK();
     return 0ULL;
 }
 
 static uint64_t fir_json_free(uint64_t h) {
+    FirJsonEntry *entries = NULL;
+    size_t count = 0;
+    FIR_NJ_LOCK();
     FirJsonObj *obj = fir_json_lookup(h);
-    if (!obj) return (uint64_t)(int64_t)-1;
-    for (size_t i = 0; i < obj->count; i++) {
-        free(obj->entries[i].key);
-        free(obj->entries[i].str_val);
+    if (!obj) {
+        FIR_NJ_UNLOCK();
+        return (uint64_t)(int64_t)-1;
     }
-    free(obj->entries);
+    entries = obj->entries;
+    count = obj->count;
     memset(obj, 0, sizeof(*obj));
+    FIR_NJ_UNLOCK();
+    for (size_t i = 0; i < count; i++) {
+        free(entries[i].key);
+        free(entries[i].str_val);
+    }
+    free(entries);
     return 0ULL;
 }
 
@@ -218,52 +251,64 @@ static int fir_json_put_entry(
 }
 
 static uint64_t fir_json_set_int(uint64_t h, uint64_t key_arg, int64_t val) {
-    FirJsonObj *obj = fir_json_lookup(h);
-    if (!obj) return (uint64_t)(int64_t)-1;
     char scratch[32];
     const char *kp = NULL;
     size_t klen = 0;
     if (fir_resolve_str_arg(key_arg, scratch, sizeof(scratch), &kp, &klen) != 0) {
         return (uint64_t)(int64_t)-1;
     }
-    return (fir_json_put_entry(obj, kp, klen, FIR_JV_INT, val, NULL, 0) == 0)
-        ? 0ULL : (uint64_t)(int64_t)-1;
+    FIR_NJ_LOCK();
+    FirJsonObj *obj = fir_json_lookup(h);
+    uint64_t rc = (!obj || fir_json_put_entry(obj, kp, klen, FIR_JV_INT, val, NULL, 0) != 0)
+        ? (uint64_t)(int64_t)-1 : 0ULL;
+    FIR_NJ_UNLOCK();
+    return rc;
 }
 
 static uint64_t fir_json_get_int(uint64_t h, uint64_t key_arg) {
-    FirJsonObj *obj = fir_json_lookup(h);
-    if (!obj) return 0ULL;
     char scratch[32];
     const char *kp = NULL;
     size_t klen = 0;
     if (fir_resolve_str_arg(key_arg, scratch, sizeof(scratch), &kp, &klen) != 0) {
         return 0ULL;
     }
-    for (size_t i = 0; i < obj->count; i++) {
-        if (strlen(obj->entries[i].key) == klen &&
-            memcmp(obj->entries[i].key, kp, klen) == 0) {
-            return (uint64_t)obj->entries[i].int_val;
+    uint64_t res = 0ULL;
+    FIR_NJ_LOCK();
+    FirJsonObj *obj = fir_json_lookup(h);
+    if (obj) {
+        for (size_t i = 0; i < obj->count; i++) {
+            if (strlen(obj->entries[i].key) == klen &&
+                memcmp(obj->entries[i].key, kp, klen) == 0) {
+                res = (uint64_t)obj->entries[i].int_val;
+                break;
+            }
         }
     }
-    return 0ULL;
+    FIR_NJ_UNLOCK();
+    return res;
 }
 
 static uint64_t fir_json_has_key(uint64_t h, uint64_t key_arg) {
-    FirJsonObj *obj = fir_json_lookup(h);
-    if (!obj) return 0ULL;
     char scratch[32];
     const char *kp = NULL;
     size_t klen = 0;
     if (fir_resolve_str_arg(key_arg, scratch, sizeof(scratch), &kp, &klen) != 0) {
         return 0ULL;
     }
-    for (size_t i = 0; i < obj->count; i++) {
-        if (strlen(obj->entries[i].key) == klen &&
-            memcmp(obj->entries[i].key, kp, klen) == 0) {
-            return 1ULL;
+    uint64_t res = 0ULL;
+    FIR_NJ_LOCK();
+    FirJsonObj *obj = fir_json_lookup(h);
+    if (obj) {
+        for (size_t i = 0; i < obj->count; i++) {
+            if (strlen(obj->entries[i].key) == klen &&
+                memcmp(obj->entries[i].key, kp, klen) == 0) {
+                res = 1ULL;
+                break;
+            }
         }
     }
-    return 0ULL;
+    FIR_NJ_UNLOCK();
+    return res;
 }
 
 /* Recursive-descent JSON parser */
@@ -344,8 +389,19 @@ static int fir_jp_parse_number(FirJsonParser *p, int64_t *out_int) {
     if (p->pos < p->len && p->src[p->pos] == '-') { neg = 1; p->pos++; }
     if (p->pos >= p->len || p->src[p->pos] < '0' || p->src[p->pos] > '9') return -1;
     uint64_t acc = 0;
-    while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') {
-        acc = acc * 10ULL + (uint64_t)(p->src[p->pos++] - '0');
+    int overflow = 0;
+    uint64_t limit = neg ? ((uint64_t)INT64_MAX + 1ULL) : (uint64_t)INT64_MAX;
+    if (p->src[p->pos] == '0') {
+        p->pos++;
+        if (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') return -1;
+    } else {
+        while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') {
+            uint64_t d = (uint64_t)(p->src[p->pos++] - '0');
+            if (!overflow) {
+                if (acc > (limit - d) / 10ULL) overflow = 1;
+                else acc = acc * 10ULL + d;
+            }
+        }
     }
     if (p->pos < p->len && p->src[p->pos] == '.') {
         p->pos++;
@@ -359,7 +415,14 @@ static int fir_jp_parse_number(FirJsonParser *p, int64_t *out_int) {
         while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') p->pos++;
     }
     if (p->pos == start) return -1;
-    if (out_int) *out_int = neg ? -(int64_t)acc : (int64_t)acc;
+    if (out_int) {
+        if (overflow) return -1;
+        if (neg) {
+            *out_int = (acc == ((uint64_t)INT64_MAX + 1ULL)) ? INT64_MIN : -(int64_t)acc;
+        } else {
+            *out_int = (int64_t)acc;
+        }
+    }
     return 0;
 }
 
@@ -528,10 +591,20 @@ static uint64_t fir_json_parse(uint64_t str_or_buf) {
 }
 
 static uint64_t fir_json_valid(uint64_t str_or_buf) {
-    uint64_t h = fir_json_parse(str_or_buf);
-    if (h == 0ULL) return 0ULL;
-    fir_json_free(h);
-    return 1ULL;
+    char scratch[32];
+    const char *src = NULL;
+    size_t len = 0;
+    if (fir_resolve_str_arg(str_or_buf, scratch, sizeof(scratch), &src, &len) != 0) {
+        return 0ULL;
+    }
+    FirJsonParser p;
+    p.src = src;
+    p.len = len;
+    p.pos = 0;
+    p.depth = 0;
+    if (fir_jp_skip_value(&p) != 0) return 0ULL;
+    fir_jp_ws(&p);
+    return (p.pos == p.len) ? 1ULL : 0ULL;
 }
 
 /* JSON stringifier with dynamic buffer */
@@ -583,31 +656,35 @@ static int fir_ds_append_json_str(FirDynStr *ds, const char *s) {
 }
 
 static uint64_t fir_json_stringify(uint64_t h) {
-    FirJsonObj *obj = fir_json_lookup(h);
-    if (!obj) return 0ULL;
     FirDynStr ds = { NULL, 0, 0 };
-    if (fir_ds_append(&ds, "{", 1) != 0) { free(ds.data); return 0ULL; }
-    for (size_t i = 0; i < obj->count; i++) {
-        if (i > 0 && fir_ds_append(&ds, ",", 1) != 0) { free(ds.data); return 0ULL; }
-        if (fir_ds_append_json_str(&ds, obj->entries[i].key) != 0) { free(ds.data); return 0ULL; }
-        if (fir_ds_append(&ds, ":", 1) != 0) { free(ds.data); return 0ULL; }
-        if (obj->entries[i].kind == FIR_JV_INT) {
-            char nbuf[32];
-            int n = snprintf(nbuf, sizeof(nbuf), "%lld", (long long)obj->entries[i].int_val);
-            if (n < 0 || fir_ds_append(&ds, nbuf, (size_t)n) != 0) { free(ds.data); return 0ULL; }
-        } else if (obj->entries[i].kind == FIR_JV_STR) {
-            if (fir_ds_append_json_str(&ds, obj->entries[i].str_val ? obj->entries[i].str_val : "") != 0) {
-                free(ds.data);
-                return 0ULL;
+    int ok = 0;
+    FIR_NJ_LOCK();
+    FirJsonObj *obj = fir_json_lookup(h);
+    if (obj && fir_ds_append(&ds, "{", 1) == 0) {
+        ok = 1;
+        for (size_t i = 0; i < obj->count; i++) {
+            if (i > 0 && fir_ds_append(&ds, ",", 1) != 0) { ok = 0; break; }
+            if (fir_ds_append_json_str(&ds, obj->entries[i].key) != 0) { ok = 0; break; }
+            if (fir_ds_append(&ds, ":", 1) != 0) { ok = 0; break; }
+            if (obj->entries[i].kind == FIR_JV_INT) {
+                char nbuf[32];
+                int n = snprintf(nbuf, sizeof(nbuf), "%lld", (long long)obj->entries[i].int_val);
+                if (n < 0 || fir_ds_append(&ds, nbuf, (size_t)n) != 0) { ok = 0; break; }
+            } else if (obj->entries[i].kind == FIR_JV_STR) {
+                if (fir_ds_append_json_str(&ds, obj->entries[i].str_val ? obj->entries[i].str_val : "") != 0) {
+                    ok = 0; break;
+                }
+            } else if (obj->entries[i].kind == FIR_JV_BOOL) {
+                const char *bv = obj->entries[i].int_val ? "true" : "false";
+                if (fir_ds_append(&ds, bv, strlen(bv)) != 0) { ok = 0; break; }
+            } else {
+                if (fir_ds_append(&ds, "null", 4) != 0) { ok = 0; break; }
             }
-        } else if (obj->entries[i].kind == FIR_JV_BOOL) {
-            const char *bv = obj->entries[i].int_val ? "true" : "false";
-            if (fir_ds_append(&ds, bv, strlen(bv)) != 0) { free(ds.data); return 0ULL; }
-        } else {
-            if (fir_ds_append(&ds, "null", 4) != 0) { free(ds.data); return 0ULL; }
         }
+        if (ok && fir_ds_append(&ds, "}", 1) != 0) ok = 0;
     }
-    if (fir_ds_append(&ds, "}", 1) != 0) { free(ds.data); return 0ULL; }
+    FIR_NJ_UNLOCK();
+    if (!ok) { free(ds.data); return 0ULL; }
     uint64_t bh = fir_buf_alloc(ds.data, ds.len);
     free(ds.data);
     return bh;
@@ -772,14 +849,17 @@ static uint64_t fir_http_listen(uint64_t port) {
         (void)fir_hostcall(FIR_HC_NET_CLOSE, (uint64_t)fd, 0, 0, 0, 0, 0);
         return 0ULL;
     }
+    FIR_NJ_LOCK();
     for (int i = 1; i < FIR_HTTP_MAX_SRVS; i++) {
         if (!fir_http_srvs[i].used) {
             fir_http_srvs[i].used = 1;
             fir_http_srvs[i].fd = fd;
             fir_http_srvs[i].port = (uint16_t)actual_port;
+            FIR_NJ_UNLOCK();
             return FIR_HSRV_TAG | (uint64_t)(uint32_t)i;
         }
     }
+    FIR_NJ_UNLOCK();
     (void)fir_hostcall(FIR_HC_NET_CLOSE, (uint64_t)fd, 0, 0, 0, 0, 0);
     return 0ULL;
 }
@@ -787,8 +867,13 @@ static uint64_t fir_http_listen(uint64_t port) {
 static uint64_t fir_http_server_port(uint64_t srv_h) {
     if ((srv_h & FIR_TAG_MASK) != FIR_HSRV_TAG) return 0ULL;
     uint32_t idx = (uint32_t)(srv_h & 0xFFFFFFFFULL);
-    if (idx == 0 || idx >= FIR_HTTP_MAX_SRVS || !fir_http_srvs[idx].used) return 0ULL;
-    return (uint64_t)fir_http_srvs[idx].port;
+    uint64_t port = 0ULL;
+    FIR_NJ_LOCK();
+    if (idx > 0 && idx < FIR_HTTP_MAX_SRVS && fir_http_srvs[idx].used) {
+        port = (uint64_t)fir_http_srvs[idx].port;
+    }
+    FIR_NJ_UNLOCK();
+    return port;
 }
 
 static const char *fir_http_find_hdr_end(const char *buf, size_t len) {
@@ -815,7 +900,7 @@ static int fir_strncasecmp(const char *a, const char *b, size_t n) {
     return 0;
 }
 
-static size_t fir_http_parse_content_length(const char *hdrs, size_t hdr_len) {
+static int64_t fir_http_parse_content_length(const char *hdrs, size_t hdr_len) {
     const char *p = hdrs;
     const char *end = hdrs + hdr_len;
     while (p < end) {
@@ -825,12 +910,17 @@ static size_t fir_http_parse_content_length(const char *hdrs, size_t hdr_len) {
         if (line_len > 15 && fir_strncasecmp(p, "content-length:", 15) == 0) {
             const char *v = p + 15;
             while (v < nl && (*v == ' ' || *v == '\t')) v++;
+            if (v >= nl || *v < '0' || *v > '9') return -1;
             size_t cl = 0;
             while (v < nl && *v >= '0' && *v <= '9') {
-                cl = cl * 10 + (size_t)(*v - '0');
+                size_t d = (size_t)(*v - '0');
+                if (cl > (1048576ULL - d) / 10ULL) return -1;
+                cl = cl * 10 + d;
                 v++;
             }
-            return cl;
+            while (v < nl && (*v == ' ' || *v == '\t' || *v == '\r')) v++;
+            if (v < nl) return -1;
+            return (int64_t)cl;
         }
         p = (nl < end) ? nl + 1 : end;
     }
@@ -896,18 +986,41 @@ static int fir_http_decode_chunked(const char *in, size_t in_len, char **out_buf
 static uint64_t fir_http_accept_reply(uint64_t srv_h, uint64_t status, uint64_t body_arg) {
     if ((srv_h & FIR_TAG_MASK) != FIR_HSRV_TAG) return 0ULL;
     uint32_t idx = (uint32_t)(srv_h & 0xFFFFFFFFULL);
-    if (idx == 0 || idx >= FIR_HTTP_MAX_SRVS || !fir_http_srvs[idx].used) return 0ULL;
+    int64_t srv_fd = -1;
+    FIR_NJ_LOCK();
+    if (idx > 0 && idx < FIR_HTTP_MAX_SRVS && fir_http_srvs[idx].used) {
+        srv_fd = fir_http_srvs[idx].fd;
+    }
+    FIR_NJ_UNLOCK();
+    if (srv_fd < 0) return 0ULL;
 
     int64_t cfd = (int64_t)fir_hostcall(
-        FIR_HC_NET_ACCEPT, (uint64_t)fir_http_srvs[idx].fd, 0, 0, 0, 0, 0
+        FIR_HC_NET_ACCEPT, (uint64_t)srv_fd, 0, 0, 0, 0, 0
     );
     if (cfd < 0) return 0ULL;
+
+#ifndef _WIN32
+    {
+        struct timeval tv;
+        tv.tv_sec = 5;
+        tv.tv_usec = 0;
+        (void)setsockopt((int)cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        (void)setsockopt((int)cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    }
+#else
+    {
+        DWORD tv_ms = 5000;
+        (void)setsockopt((SOCKET)cfd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv_ms, sizeof(tv_ms));
+        (void)setsockopt((SOCKET)cfd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv_ms, sizeof(tv_ms));
+    }
+#endif
 
     FirDynStr req = { NULL, 0, 0 };
     char tmp[4096];
     const char *body_start = NULL;
     size_t hdr_len = 0;
     size_t content_len = 0;
+    int bad_cl = 0;
 
     while (req.len < 1024 * 1024) {
         ssize_t n = recv((int)cfd, tmp, sizeof(tmp), 0);
@@ -917,12 +1030,22 @@ static uint64_t fir_http_accept_reply(uint64_t srv_h, uint64_t status, uint64_t 
             body_start = fir_http_find_hdr_end(req.data, req.len);
             if (body_start) {
                 hdr_len = (size_t)(body_start - req.data);
-                content_len = fir_http_parse_content_length(req.data, hdr_len);
-                if (req.len >= hdr_len + content_len) break;
+                int64_t cl_parsed = fir_http_parse_content_length(req.data, hdr_len);
+                if (cl_parsed < 0) { bad_cl = 1; break; }
+                content_len = (size_t)cl_parsed;
+                if (req.len >= hdr_len && (req.len - hdr_len) >= content_len) break;
             }
-        } else if (req.len >= hdr_len + content_len) {
+        } else if (req.len >= hdr_len && (req.len - hdr_len) >= content_len) {
             break;
         }
+    }
+    if (bad_cl) {
+        static const char bad_resp[] =
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        (void)fir_send_all((int)cfd, bad_resp, sizeof(bad_resp) - 1);
+        (void)fir_hostcall(FIR_HC_NET_CLOSE, (uint64_t)cfd, 0, 0, 0, 0, 0);
+        free(req.data);
+        return 0ULL;
     }
 
     const char *req_body = "";
@@ -1280,14 +1403,17 @@ static uint64_t fir_http_do_request(const char *method, uint64_t url_arg, uint64
     }
     free(raw.data);
 
+    FIR_NJ_LOCK();
     for (int i = 1; i < FIR_HTTP_MAX_RESPS; i++) {
         if (!fir_http_resps[i].used) {
             fir_http_resps[i].used = 1;
             fir_http_resps[i].status = status;
             fir_http_resps[i].body_buf = body_h;
+            FIR_NJ_UNLOCK();
             return FIR_HRSP_TAG | (uint64_t)(uint32_t)i;
         }
     }
+    FIR_NJ_UNLOCK();
     fir_buf_free(body_h);
     return 0ULL;
 }
@@ -1303,34 +1429,54 @@ static uint64_t fir_http_post(uint64_t url_arg, uint64_t body_arg) {
 static uint64_t fir_http_resp_status(uint64_t resp_h) {
     if ((resp_h & FIR_TAG_MASK) != FIR_HRSP_TAG) return 0ULL;
     uint32_t idx = (uint32_t)(resp_h & 0xFFFFFFFFULL);
-    if (idx == 0 || idx >= FIR_HTTP_MAX_RESPS || !fir_http_resps[idx].used) return 0ULL;
-    return fir_http_resps[idx].status;
+    uint64_t st = 0ULL;
+    FIR_NJ_LOCK();
+    if (idx > 0 && idx < FIR_HTTP_MAX_RESPS && fir_http_resps[idx].used) {
+        st = fir_http_resps[idx].status;
+    }
+    FIR_NJ_UNLOCK();
+    return st;
 }
 
 static uint64_t fir_http_resp_body(uint64_t resp_h) {
     if ((resp_h & FIR_TAG_MASK) != FIR_HRSP_TAG) return 0ULL;
     uint32_t idx = (uint32_t)(resp_h & 0xFFFFFFFFULL);
-    if (idx == 0 || idx >= FIR_HTTP_MAX_RESPS || !fir_http_resps[idx].used) return 0ULL;
-    return fir_http_resps[idx].body_buf;
+    uint64_t bh = 0ULL;
+    FIR_NJ_LOCK();
+    if (idx > 0 && idx < FIR_HTTP_MAX_RESPS && fir_http_resps[idx].used) {
+        bh = fir_http_resps[idx].body_buf;
+    }
+    FIR_NJ_UNLOCK();
+    return bh;
 }
 
 static uint64_t fir_http_close(uint64_t h) {
     if ((h & FIR_TAG_MASK) == FIR_HSRV_TAG) {
         uint32_t idx = (uint32_t)(h & 0xFFFFFFFFULL);
+        int64_t close_fd = -1;
+        FIR_NJ_LOCK();
         if (idx == 0 || idx >= FIR_HTTP_MAX_SRVS || !fir_http_srvs[idx].used) {
+            FIR_NJ_UNLOCK();
             return (uint64_t)(int64_t)-1;
         }
-        (void)fir_hostcall(FIR_HC_NET_CLOSE, (uint64_t)fir_http_srvs[idx].fd, 0, 0, 0, 0, 0);
+        close_fd = fir_http_srvs[idx].fd;
         memset(&fir_http_srvs[idx], 0, sizeof(fir_http_srvs[idx]));
+        FIR_NJ_UNLOCK();
+        (void)fir_hostcall(FIR_HC_NET_CLOSE, (uint64_t)close_fd, 0, 0, 0, 0, 0);
         return 0ULL;
     }
     if ((h & FIR_TAG_MASK) == FIR_HRSP_TAG) {
         uint32_t idx = (uint32_t)(h & 0xFFFFFFFFULL);
+        uint64_t bh = 0ULL;
+        FIR_NJ_LOCK();
         if (idx == 0 || idx >= FIR_HTTP_MAX_RESPS || !fir_http_resps[idx].used) {
+            FIR_NJ_UNLOCK();
             return (uint64_t)(int64_t)-1;
         }
-        fir_buf_free(fir_http_resps[idx].body_buf);
+        bh = fir_http_resps[idx].body_buf;
         memset(&fir_http_resps[idx], 0, sizeof(fir_http_resps[idx]));
+        FIR_NJ_UNLOCK();
+        fir_buf_free(bh);
         return 0ULL;
     }
     if ((h & FIR_TAG_MASK) == FIR_BUF_TAG) {

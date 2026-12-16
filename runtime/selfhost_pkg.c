@@ -16,6 +16,41 @@ extern void judecca_fn_pkg_hash_update(void) __attribute__((weak));
 extern void judecca_fn_pkg_parse_dep_line(void) __attribute__((weak));
 
 #include <signal.h>
+#include <time.h>
+
+static int g_pkg_allow_unsigned = 0;
+
+static void pkg_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
+    fir_2fa_sha256_ctx ctx;
+    uint8_t digest[32];
+    fir_2fa_sha256_init(&ctx);
+    if (data && len > 0) fir_2fa_sha256_update(&ctx, data, len);
+    fir_2fa_sha256_final(&ctx, digest);
+    static const char HEX[] = "0123456789abcdef";
+    for (size_t i = 0; i < 32; i++) {
+        out_hex[i * 2]     = HEX[(digest[i] >> 4) & 0x0f];
+        out_hex[i * 2 + 1] = HEX[digest[i] & 0x0f];
+    }
+    out_hex[64] = '\0';
+}
+
+static int pkg_ct_streq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    if (la != lb) return 0;
+    volatile uint8_t diff = 0;
+    for (size_t i = 0; i < la; i++) {
+        diff |= (uint8_t)((unsigned char)a[i] ^ (unsigned char)b[i]);
+    }
+    return diff == 0;
+}
+
+static double pkg_monotonic_sec(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0.0;
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
 
 #define PKG_MAX_DEPS 128
 #define PKG_HASH_CHUNK 32768
@@ -98,7 +133,9 @@ static int pkg_ensure_jud_linked(void) {
 static int pkg_validate_name_jud(const char *name) {
     if (!name) return 0;
     size_t len = strlen(name);
-    if (len == 0 || len > 255) return 0;
+    if (len == 0 || len > 64) return 0;
+    unsigned char c0 = (unsigned char)name[0];
+    if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9'))) return 0;
     if (pkg_ensure_jud_linked() != 0) return 0;
     NativeMemoryContext ctx;
     ctx_init(&ctx);
@@ -891,7 +928,7 @@ static int pkg_https_request_curl(
     argv[argc++] = "-X";
     argv[argc++] = (char *)method;
     argv[argc++] = "-A";
-    argv[argc++] = "styx/1.3.1";
+    argv[argc++] = "styx/1.3.2";
     argv[argc++] = "-D";
     argv[argc++] = hdr_tmp;
     argv[argc++] = "-o";
@@ -1079,7 +1116,7 @@ static int pkg_http_request(
     snprintf(line, sizeof(line),
              "%s %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
-             "User-Agent: styx/1.3.1\r\n"
+             "User-Agent: styx/1.3.2\r\n"
              "Connection: close\r\n",
              method, full_path, host, port);
     sb_append_cstr(&req, line);
@@ -1456,8 +1493,8 @@ static int pkg_users_lookup_digest(const char *reg_dir, const char *digest, char
         line[cpy] = '\0';
 
         char h[64] = {0};
-        char d[64] = {0};
-        if (sscanf(line, "%63s %63s", h, d) == 2 && strcmp(d, digest) == 0) {
+        char d[128] = {0};
+        if (sscanf(line, "%63s %127s", h, d) == 2 && pkg_ct_streq(d, digest)) {
             pkg_copy_str(out_handle, cap, h);
             found = 1;
             break;
@@ -1556,16 +1593,15 @@ static int pkg_resolve_caller_identity(
     }
     if (blen == 0 || pkg_has_crlf(bearer)) return -1;
 
-    /* 1. Admin token */
-    if (admin_token && admin_token[0] != '\0' && strcmp(bearer, admin_token) == 0) {
+    /* 1. Admin token (constant-time comparison) */
+    if (admin_token && admin_token[0] != '\0' && pkg_ct_streq(bearer, admin_token)) {
         pkg_copy_str(out_id, id_cap, "admin");
         return 0;
     }
 
-    /* 2. Self-registered user token in <reg_dir>/.users */
-    uint64_t h = pkg_hash_bytes_jud((const uint8_t *)bearer, blen);
-    char dig[17];
-    snprintf(dig, sizeof(dig), "%016llx", (unsigned long long)h);
+    /* 2. Self-registered user token in <reg_dir>/.users (SHA-256 + constant-time) */
+    char dig[65];
+    pkg_sha256_hex((const uint8_t *)bearer, blen, dig);
     char handle[64];
     if (pkg_users_lookup_digest(reg_dir, dig, handle, sizeof(handle))) {
         snprintf(out_id, id_cap, "user:%s", handle);
@@ -1599,8 +1635,9 @@ static int pkg_resolve_caller_identity(
 }
 
 static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const char *token, const char *a2id_url) {
+    double deadline = pkg_monotonic_sec() + 10.0;
     struct timeval tv;
-    tv.tv_sec = 30;
+    tv.tv_sec = 10;
     tv.tv_usec = 0;
     setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -1611,6 +1648,10 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
     int found_sep = 0;
 
     while (received < PKG_HTTP_MAX_HEADERS) {
+        if (pkg_monotonic_sec() > deadline) {
+            pkg_serve_send_json(client_fd, 408, "Request Timeout", "{\"error\":\"request deadline exceeded\"}");
+            return;
+        }
         ssize_t n = recv(client_fd, hdr_buf + received, PKG_HTTP_MAX_HEADERS - received, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
@@ -1654,6 +1695,8 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
 
     /* Parse headers */
     size_t content_length = 0;
+    int seen_cl = 0;
+    int seen_te = 0;
     char auth_hdr[512] = {0};
     char ver_hdr[64] = {0};
     char dig_hdr[64] = {0};
@@ -1674,13 +1717,37 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
         const char *val = col + 1;
         size_t vlen = llen - klen - 1;
         while (vlen > 0 && (*val == ' ' || *val == '\t')) { val++; vlen--; }
+        while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
 
         if (klen == 14 && pkg_ascii_strncasecmp(h, "Content-Length", 14) == 0) {
+            if (seen_cl) {
+                pkg_serve_send_json(client_fd, 400, "Bad Request", "{\"error\":\"duplicate Content-Length header\"}");
+                return;
+            }
+            seen_cl = 1;
+            if (vlen == 0 || vlen >= 32 || val[0] < '0' || val[0] > '9') {
+                pkg_serve_send_json(client_fd, 400, "Bad Request", "{\"error\":\"invalid Content-Length header\"}");
+                return;
+            }
             char clbuf[32];
-            size_t cpy = vlen < sizeof(clbuf) - 1 ? vlen : sizeof(clbuf) - 1;
-            memcpy(clbuf, val, cpy);
-            clbuf[cpy] = '\0';
-            content_length = (size_t)strtoull(clbuf, NULL, 10);
+            memcpy(clbuf, val, vlen);
+            clbuf[vlen] = '\0';
+            errno = 0;
+            char *endptr = NULL;
+            unsigned long long cl_val = strtoull(clbuf, &endptr, 10);
+            if (errno != 0 || endptr == clbuf || *endptr != '\0') {
+                pkg_serve_send_json(client_fd, 400, "Bad Request", "{\"error\":\"invalid Content-Length header\"}");
+                return;
+            }
+            if (cl_val > (unsigned long long)PKG_HTTP_MAX_BODY) {
+                pkg_serve_send_json(client_fd, 413, "Payload Too Large", "{\"error\":\"payload too large\"}");
+                return;
+            }
+            content_length = (size_t)cl_val;
+        } else if (klen == 17 && pkg_ascii_strncasecmp(h, "Transfer-Encoding", 17) == 0) {
+            seen_te++;
+            pkg_serve_send_json(client_fd, 400, "Bad Request", "{\"error\":\"Transfer-Encoding not supported\"}");
+            return;
         } else if (klen == 13 && pkg_ascii_strncasecmp(h, "Authorization", 13) == 0) {
             size_t cpy = vlen < sizeof(auth_hdr) - 1 ? vlen : sizeof(auth_hdr) - 1;
             memcpy(auth_hdr, val, cpy);
@@ -1725,6 +1792,11 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
             body_len = already;
         }
         while (body_len < content_length) {
+            if (pkg_monotonic_sec() > deadline) {
+                free(body);
+                pkg_serve_send_json(client_fd, 408, "Request Timeout", "{\"error\":\"request deadline exceeded\"}");
+                return;
+            }
             ssize_t n = recv(client_fd, body + body_len, content_length - body_len, 0);
             if (n < 0) {
                 if (errno == EINTR) continue;
@@ -1734,6 +1806,7 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
             if (n == 0) break;
             body_len += (size_t)n;
         }
+        (void)seen_te;
         if (body_len < content_length) {
             free(body);
             pkg_serve_send_json(client_fd, 400, "Bad Request", "{\"error\":\"incomplete request body\"}");
@@ -1802,9 +1875,8 @@ static void pkg_serve_handle_client(int client_fd, const char *reg_dir, const ch
                 pkg_serve_send_json(client_fd, 500, "Internal Server Error",
                                     "{\"ok\":false,\"error\":\"failed to generate token\"}");
             } else {
-                uint64_t th = pkg_hash_bytes_jud((const uint8_t *)new_tok, strlen(new_tok));
-                char tok_dig[17];
-                snprintf(tok_dig, sizeof(tok_dig), "%016llx", (unsigned long long)th);
+                char tok_dig[65];
+                pkg_sha256_hex((const uint8_t *)new_tok, strlen(new_tok), tok_dig);
                 if (pkg_users_append(reg_dir, handle, tok_dig) != 0) {
                     pkg_serve_send_json(client_fd, 500, "Internal Server Error",
                                         "{\"ok\":false,\"error\":\"failed to save user\"}");
@@ -2064,11 +2136,18 @@ static int pkg_fetch_from_registry(const char *spec, const char *out_dir) {
         return -1;
     }
 
-    /* Verify tarball digest via pure-JUDECCA FNV-1a hash */
+    /* Verify tarball digest via pure-JUDECCA FNV-1a hash (required unless --allow-unsigned) */
     uint64_t h = pkg_hash_bytes_jud(resp.body, resp.body_len);
     char computed_dig[17];
     snprintf(computed_dig, sizeof(computed_dig), "%016llx", (unsigned long long)h);
-    if (resp.digest[0] != '\0' && strcmp(resp.digest, computed_dig) != 0) {
+    if (resp.digest[0] == '\0') {
+        if (!g_pkg_allow_unsigned) {
+            fprintf(stderr, "E5013: registry response for '%s' missing required X-Judecca-Digest header (use --allow-unsigned to override)\n",
+                    pkg_name);
+            pkg_http_response_free(&resp);
+            return -1;
+        }
+    } else if (!pkg_ct_streq(resp.digest, computed_dig)) {
         fprintf(stderr, "E5013: registry download digest mismatch for '%s' (header %s, computed %s)\n",
                 pkg_name, resp.digest, computed_dig);
         pkg_http_response_free(&resp);
@@ -2415,9 +2494,12 @@ static int cmd_pkg_add(int argc, char **argv) {
     const char *reg_arg = NULL;
     char reg_spec_buf[1024];
 
+    g_pkg_allow_unsigned = 0;
     for (int i = 4; i < argc; i++) {
         if (strcmp(argv[i], "--registry") == 0 && i + 1 < argc) {
             reg_arg = argv[++i];
+        } else if (strcmp(argv[i], "--allow-unsigned") == 0) {
+            g_pkg_allow_unsigned = 1;
         } else if (spec == NULL && argv[i][0] != '-') {
             spec = argv[i];
         } else {
@@ -2544,9 +2626,12 @@ static int cmd_pkg_remove(int argc, char **argv) {
 
 static int cmd_pkg_install(int argc, char **argv) {
     int update_lock = 0;
+    g_pkg_allow_unsigned = 0;
     for (int i = 3; i < argc; i++) {
         if (strcmp(argv[i], "--update-lock") == 0) {
             update_lock = 1;
+        } else if (strcmp(argv[i], "--allow-unsigned") == 0) {
+            g_pkg_allow_unsigned = 1;
         } else {
             fprintf(stderr, "Unknown pkg install option: %s\n", argv[i]);
             return 2;

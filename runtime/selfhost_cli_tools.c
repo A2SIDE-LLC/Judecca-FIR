@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.3.1"
+#define JUDECCA_SELFHOST_VERSION "1.3.2"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -238,7 +238,7 @@ static int cmd_check(const char *in_path, int json_mode) {
     uint8_t *orig = read_entire_file(in_path, &orig_len);
     if (!orig) {
         cli_emit_err_diag(in_path, json_mode, "E4001", 1, 1, "failed to read source file");
-        return json_mode ? 0 : 1;
+        return 1;
     }
 
     uint8_t *jud = NULL;
@@ -252,14 +252,14 @@ static int cmd_check(const char *in_path, int json_mode) {
             free(orig);
             free(jud);
             cli_emit_err_diag(in_path, json_mode, "E2001", line, col, "surface normalization failed");
-            return json_mode ? 0 : 1;
+            return 1;
         }
     } else {
         jud = (uint8_t *)malloc(orig_len ? orig_len : 1);
         if (!jud) {
             free(orig);
             cli_emit_err_diag(in_path, json_mode, "E6001", 1, 1, "out of memory");
-            return json_mode ? 0 : 1;
+            return 1;
         }
         if (orig_len > 0) memcpy(jud, orig, orig_len);
         jud_len = orig_len;
@@ -307,7 +307,7 @@ static int cmd_check(const char *in_path, int json_mode) {
             free(jud);
             free(obj);
             cli_emit_err_diag(in_path, json_mode, "E2002", line, col, "compilation check failed");
-            return json_mode ? 0 : 1;
+            return 1;
         }
     }
 

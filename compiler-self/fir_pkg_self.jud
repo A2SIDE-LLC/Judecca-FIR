@@ -29,6 +29,11 @@
     c 32 = c 9 = :or;
 };
 
+:pkg_is_first_char<c:word> -> bool {
+    c 96 > c 123 < :and
+    c 47 > c 58 < :and :or;
+};
+
 :pkg_is_name_char<c:word> -> bool {
     c 96 > c 123 < :and
     c 47 > c 58 < :and :or
@@ -36,7 +41,7 @@
     c 45 = :or;
 };
 
-// Public: returns 1 if `name` is a valid package name ([a-z0-9_-], 1..64 chars), else 0.
+// Public: returns 1 if `name` is a valid package name ([a-z0-9][a-z0-9_-]*, 1..64 chars), else 0.
 :pkg_validate_name<name:bytes> -> word {
     [len::name :bytes_len_u16];
     [u0::0 :u16_from_word];
@@ -45,22 +50,27 @@
     len u0 :u16_eq len u64 :u16_gt :or ?{
         0;
     }:{
-        [ok::1];
-        [i::0 :u16_from_word];
-        64 #{
-            i len :u16_lt ?{
-                [c::name i :bytes_get_u16];
-                c :pkg_is_name_char ?{
-                    0 :drop;
+        [c0::name u0 :bytes_get_u16];
+        c0 :pkg_is_first_char ?{
+            [ok::1];
+            [i::0 :u16_from_word];
+            64 #{
+                i len :u16_lt ?{
+                    [c::name i :bytes_get_u16];
+                    c :pkg_is_name_char ?{
+                        0 :drop;
+                    }:{
+                        0 -> ok;
+                    };
+                    i u1 :u16_add -> i;
                 }:{
-                    0 -> ok;
+                    0 :drop;
                 };
-                i u1 :u16_add -> i;
-            }:{
-                0 :drop;
             };
+            ok;
+        }:{
+            0;
         };
-        ok;
     };
 };
 

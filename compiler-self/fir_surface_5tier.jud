@@ -786,7 +786,7 @@
 //  23=<  24=>  25=+  26=-  27=*  28=/  29=%
 //  30=const  31=mut  32=while  33=max  34=for  35=in  36=true  37=false
 //  38=..  39=..=  40=^  41=&  42=|  43=<<  44=>>  45=&&  46=||  47=!
-//  48=+=  49=-=  50=*=  51=/=  52=%=
+//  48=+=  49=-=  50=*=  51=/=  52=%=  53=string  54=break  55=continue
 // =========================================================================
 
 :jds_classify_kw<src:bytes start:u16 tlen:u16> -> word {
@@ -812,17 +812,24 @@
             }:{
                 tlen 5 :u16_from_word :u16_eq ?{
                     // print=112,114,105,110,116  const=99,111,110,115,116
-                    // while=119,104,105,108,101  false=102,97,108,115,101
+                    // while=119,104,105,108,101  false=102,97,108,115,101  break=98,114,101,97,107
                     src start 112 114 105 110 116 :sf_match5 ?{ 7 -> kind; }:{
                     src start 99 111 110 115 116 :sf_match5 ?{ 30 -> kind; }:{
                     src start 119 104 105 108 101 :sf_match5 ?{ 32 -> kind; }:{
-                    src start 102 97 108 115 101 :sf_match5 ?{ 37 -> kind; }:{ 0 :drop; }; }; }; };
+                    src start 102 97 108 115 101 :sf_match5 ?{ 37 -> kind; }:{
+                    src start 98 114 101 97 107 :sf_match5 ?{ 54 -> kind; }:{ 0 :drop; }; }; }; }; };
                 }:{
                     tlen 6 :u16_from_word :u16_eq ?{
                         // return=114,101,116,117,114,110
                         src start 114 101 116 117 114 110 :sf_match6 ?{ 5 -> kind; }:{ 0 :drop; };
                     }:{
-                        0 :drop;
+                        tlen 8 :u16_from_word :u16_eq ?{
+                            // continue=99,111,110,116,105,110,117,101
+                            src start 99 111 110 116 105 110 :sf_match6
+                            src start 6 :u16_from_word :u16_add 117 101 :sf_match2 :and ?{ 55 -> kind; }:{ 0 :drop; };
+                        }:{
+                            0 :drop;
+                        };
                     };
                 };
             };
@@ -1239,7 +1246,17 @@
             out st 116 :sf_emit_b;
             out st :sf_emit_space;
         }:{
-            src toks consts out st :jds_lower_primary;
+            toks st :sf_peek 26 = ?{
+                st :sf_bump;
+                // Emit "0 <expr> - "
+                out st 48 :sf_emit_b;
+                out st :sf_emit_space;
+                src toks consts out st :jds_lower_unary;
+                out st 45 :sf_emit_b;
+                out st :sf_emit_space;
+            }:{
+                src toks consts out st :jds_lower_primary;
+            };
         };
     }:{
         0 :drop;
@@ -1321,43 +1338,133 @@
     };
 };
 
-:jds_lower_cmp<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+:jds_lower_rel<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
     src toks consts out st :jds_lower_shift;
-    st :sf_is_ok ?{
-        [k::toks st :sf_peek];
-        k 18 = k 19 = :or k 20 = :or k 21 = :or k 23 = :or k 24 = :or ?{
-            st :sf_bump;
-            src toks consts out st :jds_lower_shift;
-            k 18 = ?{ out st 61 :sf_emit_b; }:{
-            k 19 = ?{ out st 33 :sf_emit_b; out st 61 :sf_emit_b; }:{
-            k 20 = ?{ out st 60 :sf_emit_b; out st 61 :sf_emit_b; }:{
-            k 21 = ?{ out st 62 :sf_emit_b; out st 61 :sf_emit_b; }:{
-            k 23 = ?{ out st 60 :sf_emit_b; }:{
-                out st 62 :sf_emit_b;
-            }; }; }; }; };
-            out st :sf_emit_space;
-        }:{
-            0 :drop;
-        };
-    }:{
-        0 :drop;
-    };
-};
-
-:jds_lower_bit<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
-    src toks consts out st :jds_lower_cmp;
     [done::false];
     16 #{
         done ?{ 0 :drop; }:{
             st :sf_is_ok ?{
                 [k::toks st :sf_peek];
-                k 40 = k 41 = :or k 42 = :or ?{
+                k 20 = k 21 = :or k 23 = :or k 24 = :or ?{
                     st :sf_bump;
-                    src toks consts out st :jds_lower_cmp;
-                    k 40 = ?{ out st 94 :sf_emit_b; }:{
-                    k 41 = ?{ out st 38 :sf_emit_b; }:{
-                        out st 124 :sf_emit_b;
-                    }; };
+                    src toks consts out st :jds_lower_shift;
+                    k 20 = ?{ out st 60 :sf_emit_b; out st 61 :sf_emit_b; }:{
+                    k 21 = ?{ out st 62 :sf_emit_b; out st 61 :sf_emit_b; }:{
+                    k 23 = ?{ out st 60 :sf_emit_b; }:{
+                        out st 62 :sf_emit_b;
+                    }; }; };
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jds_lower_eq<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_rel;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                [k::toks st :sf_peek];
+                k 18 = k 19 = :or ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_rel;
+                    k 18 = ?{ out st 61 :sf_emit_b; }:{
+                        out st 33 :sf_emit_b;
+                        out st 61 :sf_emit_b;
+                    };
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jds_lower_bitand<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_eq;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                toks st :sf_peek 41 = ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_eq;
+                    out st 38 :sf_emit_b;
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jds_lower_bitxor<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_bitand;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                toks st :sf_peek 40 = ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_bitand;
+                    out st 94 :sf_emit_b;
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jds_lower_bitor<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_bitxor;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                toks st :sf_peek 42 = ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_bitxor;
+                    out st 124 :sf_emit_b;
+                    out st :sf_emit_space;
+                }:{
+                    true -> done;
+                };
+            }:{
+                true -> done;
+            };
+        };
+    };
+};
+
+:jds_lower_and<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
+    src toks consts out st :jds_lower_bitor;
+    [done::false];
+    16 #{
+        done ?{ 0 :drop; }:{
+            st :sf_is_ok ?{
+                toks st :sf_peek 45 = ?{
+                    st :sf_bump;
+                    src toks consts out st :jds_lower_bitor;
+                    out st 58 :sf_emit_b;
+                    out st 97 :sf_emit_b;
+                    out st 110 :sf_emit_b;
+                    out st 100 :sf_emit_b;
                     out st :sf_emit_space;
                 }:{
                     true -> done;
@@ -1370,24 +1477,17 @@
 };
 
 :jds_lower_expr<src:bytes toks:bytes consts:bytes out:bytes st:bytes> -> void {
-    src toks consts out st :jds_lower_bit;
+    src toks consts out st :jds_lower_and;
     [done::false];
     16 #{
         done ?{ 0 :drop; }:{
             st :sf_is_ok ?{
-                [k::toks st :sf_peek];
-                k 45 = k 46 = :or ?{
+                toks st :sf_peek 46 = ?{
                     st :sf_bump;
-                    src toks consts out st :jds_lower_bit;
+                    src toks consts out st :jds_lower_and;
                     out st 58 :sf_emit_b;
-                    k 45 = ?{
-                        out st 97 :sf_emit_b;
-                        out st 110 :sf_emit_b;
-                        out st 100 :sf_emit_b;
-                    }:{
-                        out st 111 :sf_emit_b;
-                        out st 114 :sf_emit_b;
-                    };
+                    out st 111 :sf_emit_b;
+                    out st 114 :sf_emit_b;
                     out st :sf_emit_space;
                 }:{
                     true -> done;
@@ -1611,6 +1711,33 @@
                     k 34 = ?{
                         src toks consts out st :jds_lower_for;
                     }:{
+                        k 54 = ?{
+                            st :sf_bump;
+                            toks st 15 :sf_expect;
+                            out st 58 :sf_emit_b;
+                            out st 98 :sf_emit_b;
+                            out st 114 :sf_emit_b;
+                            out st 101 :sf_emit_b;
+                            out st 97 :sf_emit_b;
+                            out st 107 :sf_emit_b;
+                            out st 59 :sf_emit_b;
+                            out st :sf_emit_nl;
+                        }:{
+                        k 55 = ?{
+                            st :sf_bump;
+                            toks st 15 :sf_expect;
+                            out st 58 :sf_emit_b;
+                            out st 99 :sf_emit_b;
+                            out st 111 :sf_emit_b;
+                            out st 110 :sf_emit_b;
+                            out st 116 :sf_emit_b;
+                            out st 105 :sf_emit_b;
+                            out st 110 :sf_emit_b;
+                            out st 117 :sf_emit_b;
+                            out st 101 :sf_emit_b;
+                            out st 59 :sf_emit_b;
+                            out st :sf_emit_nl;
+                        }:{
                         k 5 = ?{
                             st :sf_bump;
                             src toks consts out st :jds_lower_expr;
@@ -1707,6 +1834,8 @@
                                     };
                                 };
                             };
+                        };
+                        };
                         };
                     };
                 };
@@ -1838,6 +1967,7 @@
     st 4 :u16_from_word lex_ok :bytes_set_u16;
     st 6 :u16_from_word tcount :sf_set_u16;
 
+    [word_emitted::false];
     [done::false];
     128 #{
         done ?{ 0 :drop; }:{
@@ -1845,10 +1975,22 @@
                 [k::toks st :sf_peek];
                 k 6 = ?{
                     src toks out st :jds_lower_word_decl;
+                    true -> word_emitted;
                 }:{
                     k 30 = ?{
                         src toks consts st :jds_lower_const_decl;
                     }:{
+                        word_emitted :not ?{
+                            out st 37 :sf_emit_b;
+                            out st 117 :sf_emit_b;
+                            out st 54 :sf_emit_b;
+                            out st 52 :sf_emit_b;
+                            out st 59 :sf_emit_b;
+                            out st :sf_emit_nl;
+                            true -> word_emitted;
+                        }:{
+                            0 :drop;
+                        };
                         k 1 = ?{
                             src toks consts out st :jds_lower_fn;
                         }:{
