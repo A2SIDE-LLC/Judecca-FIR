@@ -1,6 +1,6 @@
 /*
  * fir_tui_wizard.c — Beginner-friendly, zero-dependency, pure-C99 Interactive
- * Terminal Wizard (TUI) for JUDECCA FIR v1.3.5 (`judeccaFIR` / `judeccaFIR wizard`).
+ * Terminal Wizard (TUI) for JUDECCA FIR v1.3.6 (`judeccaFIR` / `judeccaFIR wizard`).
  *
  * Designed to be included directly into runtime/selfhost_driver.c or compiled
  * standalone. Uses only POSIX fork()/execv() — zero system() or popen() calls.
@@ -33,7 +33,7 @@ extern int fir_cmd_native_gui(int argc, char **argv, const char *self_exe);
 #define FIR_WIZ_BOLD    "\033[1m"
 #define FIR_WIZ_RESET   "\033[0m"
 
-#define FIR_WIZ_VERSION   "v1.3.5"
+#define FIR_WIZ_VERSION   "v1.3.6"
 #define FIR_WIZ_MAX_FILES 64
 #define FIR_WIZ_PATH_MAX  256
 
