@@ -1345,6 +1345,8 @@ static int cmd_compile_self(
 #include "fir_forge_bind.c"
 #include "fir_2fa.c"
 #include "fir_gui_server.c"
+#include "fir_native_gui.c"
+#include "fir_tui_wizard.c"
 #include "fir_shield_max.c"
 #include "fir_stdlib_bridge.c"
 #include "fir_wasm_emit.c"
@@ -1378,6 +1380,9 @@ static int fir_valid_totp_6digits(const char *s) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
+        if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
+            return fir_cmd_wizard(argv[0]);
+        }
         fprintf(stderr,
             "Usage:\n"
             "  %s compile-unit <in.jud> <out.o>\n"
@@ -1658,7 +1663,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(argv[1], "gui") == 0) {
-        return fir_cmd_gui(argc, argv, argv[0]);
+        return fir_cmd_native_gui(argc, argv, argv[0]);
+    }
+    if (strcmp(argv[1], "wizard") == 0 || strcmp(argv[1], "tui") == 0) {
+        return fir_cmd_wizard(argv[0]);
     }
     if (strcmp(argv[1], "bindgen") == 0 && argc >= 4) {
         const char *hdr = argv[2], *lib = argv[3], *out_p = NULL;
