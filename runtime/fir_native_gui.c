@@ -2165,7 +2165,7 @@ static void ngui_action_vault_gen(NguiState *st) {
     }
     const char *u = strstr(out, "uri=");
     if (!u) {
-        snprintf(st->vault_status, sizeof(st->vault_status), "Vault created, but uri= not found");
+        snprintf(st->vault_status, sizeof(st->vault_status), "OTP key created, but uri= not found");
         st->vault_ok = -1;
         return;
     }
@@ -2182,12 +2182,12 @@ static void ngui_action_vault_gen(NguiState *st) {
 
     if (ngui_qr_encode(st->otp_uri, &st->qr) == 0) {
         snprintf(st->vault_status, sizeof(st->vault_status),
-                 "OK: Vault saved to %s (label=%s, QR %dx%d)",
+                 "OK: OTP key saved to %s (label=%s, QR %dx%d)",
                  st->vault_path, st->vault_label, st->qr.size, st->qr.size);
         st->vault_ok = 1;
     } else {
         snprintf(st->vault_status, sizeof(st->vault_status),
-                 "Vault saved, but URI too long for QR (%zu bytes)", strlen(st->otp_uri));
+                 "OTP key saved, but URI too long for QR (%zu bytes)", strlen(st->otp_uri));
         st->vault_ok = -1;
     }
 }
@@ -2567,35 +2567,35 @@ static void ngui_draw_code_line(NguiCtx *ctx, int x, int y, const char *line, in
  * ========================================================================= */
 
 static const char *ngui_nav_labels[3][4] = {
-    { "작업 공간",      "템플릿 & 시작",  "2FA 승인",       "OTP 금고 & QR" },
-    { "Workspace",      "Templates",      "2FA Approvals",  "OTP Vault & QR" },
-    { "ワークスペース",  "テンプレート",    "2FA 承認",       "OTP ボールト" }
+    { "작업 공간",      "템플릿",          "2FA 승인",       "OTP 인증" },
+    { "Workspace",      "Templates",      "2FA Approvals",  "OTP & QR" },
+    { "ワークスペース",  "テンプレート",    "2FA 承認",       "OTP 認証" }
 };
 
 static const char *ngui_page_titles[3][4] = {
-    { "작업 공간 (Workspace)",          "새 프로젝트 & 템플릿",       "실시간 2FA 승인",       "OTP 금고 & QR" },
-    { "Workspace",                      "Templates & Quick Start",    "Live 2FA Approvals",    "OTP Vault & QR" },
-    { "ワークスペース (Workspace)",      "新規 & テンプレート",         "リアルタイム 2FA 承認",  "OTP ボールト & QR" }
+    { "작업 공간",              "새 프로젝트 & 템플릿",       "실시간 2FA 승인",       "OTP 인증 & QR" },
+    { "Workspace",              "Templates & Quick Start",    "Live 2FA Approvals",    "OTP Auth & QR" },
+    { "ワークスペース",          "新規 & テンプレート",         "リアルタイム 2FA 承認",  "OTP 認証 & QR" }
 };
 
 static const char *ngui_page_subs[3][4] = {
     {
-        "폴더 탐색, 코드 편집(Ctrl+S/B/R), 크로스 컴파일 타깃 및 보호 옵션을 한 화면에서 제어합니다.",
-        "실전 스타터 템플릿을 선택해 새 파일을 생성하고 작업 공간 에디터에서 바로 편집·빌드하세요.",
-        "빌드 시 --2fa-discord 플래그로 들어오는 승인 요청을 처리하고 Forge 시드를 관리합니다.",
-        "PIN으로 암호화된 TOTP 2FA 금고를 생성하고 QR 스캔 및 6자리 OTP 코드를 즉시 검증합니다."
+        "파일 탐색, 코드 편집(Ctrl+S/B/R), 빌드 대상과 보호 옵션을 한 화면에서 관리합니다.",
+        "스타터 템플릿으로 새 파일을 만들고, 에디터에서 바로 편집하거나 즉시 실행하세요.",
+        "--2fa-discord 빌드 승인 요청을 실시간으로 처리하고 Forge 시드를 관리합니다.",
+        "PIN으로 암호화된 로컬 OTP 키를 생성하고, QR 스캔 후 6자리 코드로 즉시 검증합니다."
     },
     {
-        "Browse folders, edit .jds/.jjs/.jud code (Ctrl+S/B/R), configure cross-compile targets and shield flags.",
-        "Pick a starter template to create a real source file in your workspace or run an instant test build.",
-        "Approve or deny incoming --2fa-discord build requests in real time and rotate your Forge Share seed.",
-        "Create a PIN-encrypted TOTP 2FA vault, scan the ISO/IEC 18004 QR code, and test 6-digit OTP codes."
+        "Browse files, edit .jds/.jjs/.jud code (Ctrl+S/B/R), and configure build targets and protection.",
+        "Create a new source file from a starter template, or build and run it in one click.",
+        "Approve or deny --2fa-discord build requests in real time and rotate your Forge Share seed.",
+        "Generate a PIN-encrypted local OTP key, scan the QR code, and verify 6-digit TOTP codes."
     },
     {
-        "フォルダ探索、コード編集(Ctrl+S/B/R)、クロスコンパイル対象と保護オプションを一括操作します。",
-        "テンプレートから新規ファイルを作成してエディタで開くか、ワンクリックでビルド＆実行できます。",
+        "ファイル探索・コード編集(Ctrl+S/B/R)・ビルド対象と保護設定をまとめて操作します。",
+        "テンプレートから新規ファイルを作成し、エディタで編集またはワンクリックで実行できます。",
         "--2fa-discord 経由のビルド承認リクエストを処理し、Forge シードを管理します。",
-        "PIN 暗号化 TOTP 2FA ボールトを作成し、QR スキャンと 6 桁 OTP コード検証を行います。"
+        "PIN 暗号化されたローカル OTP 鍵を作成し、QR スキャンと 6 桁コード検証を行います。"
     }
 };
 
@@ -2606,30 +2606,30 @@ static const char *ngui_tpl_labels[3][4] = {
 };
 
 static const char *ngui_preset_short[3][3] = {
-    { "일반", "표준", "최강" },
-    { "Fast", "Std",  "Max"  },
-    { "通常", "標準", "最強" }
+    { "일반", "표준 보호", "최고 보안" },
+    { "Fast", "Standard",  "Max"       },
+    { "通常", "標準保護",   "最高保護"  }
 };
 
 static const char *ngui_preset_titles[3][3] = {
-    { "일반 빌드", "표준 보호", "최강 실드" },
+    { "일반 빌드", "표준 보호", "최고 보안" },
     { "Fast Build", "Standard Protection", "Max Shield" },
-    { "通常ビルド", "標準保護", "最強シールド" }
+    { "通常ビルド", "標準保護", "最高保護" }
 };
 
 static const char *ngui_preset_descs[3][3] = {
     {
         "빠른 네이티브 컴파일 (개발·테스트용)",
-        "Forge-Bind 소스 잠금 + 문자열 암호화",
+        "Forge-Bind 소스 바인딩 + 문자열 암호화",
         "Forge-Bind + --shield=max + 문자열 암호화"
     },
     {
-        "Fast native compile for testing & iteration",
-        "Forge-Bind source lock + Encrypted Strings",
-        "Forge-Bind + --shield=max + Encrypted Strings"
+        "Fast native compile for development & testing",
+        "Forge-Bind source binding + encrypted strings",
+        "Forge-Bind + --shield=max + encrypted strings"
     },
     {
-        "高速ネイティブコンパイル（テスト用）",
+        "高速ネイティブコンパイル（開発・テスト用）",
         "Forge-Bind ソース保護 + 文字列暗号化",
         "Forge-Bind + --shield=max + 文字列暗号化"
     }
@@ -3022,7 +3022,7 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_fill_rrect(ctx, cfg_x + 1, py + 1, cfg_w - 2, phdr_h, 3.0, NG_SIDEBAR);
     ngui_hline(ctx, cfg_x + 1, py + phdr_h + 1, cfg_w - 2, NG_BORDER);
     ngui_pango_text_vcenter(ctx, cfg_x + 12, py + 1, phdr_h,
-                            ngui_tr(L, "빌드 & 타깃 설정", "Build & Target Config", "ビルド・対象設定"),
+                            ngui_tr(L, "빌드 설정", "Build Config", "ビルド設定"),
                             NG_FONT_CARD_H, NG_TEXT, cfg_w - 24);
 
     int ultra_v = (pane_h < 350);
@@ -3039,7 +3039,7 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     int sec_gap = compact_v ? 4 : 6;
 
     /* 5 Real Targets (2 rows) */
-    ngui_pango_text(ctx, ix, cy, ngui_tr(L, "타깃 아키텍처", "Target Platform", "ターゲット"),
+    ngui_pango_text(ctx, ix, cy, ngui_tr(L, "빌드 대상", "Target Platform", "ビルド対象"),
                     NG_FONT_SMALL, NG_MUTED, iw);
     cy += lbl_h;
     int tg = 4;
@@ -3074,7 +3074,7 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     cy += tgt_h + sec_gap;
 
     /* Quick Security Presets (3 pills) */
-    ngui_pango_text(ctx, ix, cy, ngui_tr(L, "보안 프리셋", "Security Preset", "保護プリセット"),
+    ngui_pango_text(ctx, ix, cy, ngui_tr(L, "보호 수준", "Protection Level", "保護レベル"),
                     NG_FONT_SMALL, NG_MUTED, iw);
     cy += lbl_h;
     for (int i = 0; i < 3; i++) {
@@ -3143,21 +3143,21 @@ static void ngui_render_tab0(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
         int bw_r = iw - bw_half - btn_gap;
 
         ngui_draw_button(ctx, st, ix, grid_y, bw_half, btn_h,
-                         ngui_tr(L, "저장 (Save)", "Save", "保存 (Save)"), NG_FONT_BTN,
+                         ngui_tr(L, "저장", "Save", "保存"), NG_FONT_BTN,
                          NG_CODE_BG, NG_CARD_HOV, NG_BORDER, NG_BORDER_HOV, NG_TEXT,
                          NG_ACT_ED_SAVE, 0);
         ngui_draw_button(ctx, st, ix + bw_half + btn_gap, grid_y, bw_r, btn_h,
-                         ngui_tr(L, "검사 (Check)", "Check", "検査 (Check)"), NG_FONT_BTN,
+                         ngui_tr(L, "검사", "Check", "検査"), NG_FONT_BTN,
                          NG_CODE_BG, NG_CARD_HOV, NG_BORDER, NG_BORDER_HOV, NG_TEXT,
                          NG_ACT_ED_CHECK, 0);
 
         int row2_y = grid_y + btn_h + btn_gap;
         ngui_draw_button(ctx, st, ix, row2_y, bw_half, btn_h,
-                         ngui_tr(L, "빌드 (Build)", "Build", "ビルド"), NG_FONT_BTN,
+                         ngui_tr(L, "빌드", "Build", "ビルド"), NG_FONT_BTN,
                          NG_CRIMSON, NG_CRIMSON_HOV, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
                          NG_ACT_ED_BUILD, 0);
         ngui_draw_button(ctx, st, ix + bw_half + btn_gap, row2_y, bw_r, btn_h,
-                         ngui_tr(L, "실행 (Run)", "Run", "実行 (Run)"), NG_FONT_BTN,
+                         ngui_tr(L, "실행", "Run", "実行"), NG_FONT_BTN,
                          NG_GREEN_TINT, NG_GREEN, NG_GREEN, NG_GREEN_HOV, NG_WHITE,
                          NG_ACT_ED_RUN, 0);
     }
@@ -3248,7 +3248,7 @@ static void ngui_render_tab1(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     /* Left Card: 4 Real Starter Templates + Syntax-Highlighted Preview */
     ngui_card(ctx, lo->lx, lo->top_y, lo->col_w, card_h, NG_CARD, NG_BORDER);
     ngui_pango_text(ctx, lo->lx + ip, lo->top_y + (compact_v ? 8 : 12),
-                    ngui_tr(L, "1. 스타터 템플릿 선택", "1. Starter Templates", "1. スターターテンプレート"),
+                    ngui_tr(L, "1. 스타터 템플릿 선택", "1. Starter Templates", "1. テンプレートを選択"),
                     NG_FONT_CARD_H, NG_TEXT, lw);
 
     int bgap = 6;
@@ -3304,7 +3304,7 @@ static void ngui_render_tab1(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_card(ctx, lo->rx, lo->top_y, lo->rcol_w, card_h, NG_CARD, NG_BORDER);
     ngui_pango_text(ctx, lo->rx + ip, lo->top_y + (compact_v ? 8 : 12),
                     ngui_tr(L, "2. 새 파일 이름 (작업 폴더에 생성)",
-                            "2. New Filename (created in workspace)",
+                            "2. New Filename (saved in workspace)",
                             "2. 新規ファイル名（作業フォルダに作成）"),
                     NG_FONT_CARD_H, NG_TEXT, rw);
 
@@ -3329,14 +3329,14 @@ static void ngui_render_tab1(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_draw_button(ctx, st, lo->rx + ip, btn1_y, rw, btn_h,
                      ngui_tr(L, "파일 생성 후 에디터로 열기",
                              "Create & Open in Editor",
-                             "ファイル作成してエディタで開く"),
+                             "作成してエディタで開く"),
                      compact_v ? NG_FONT_BTN : NG_FONT_BTN_LG,
                      NG_CRIMSON, NG_CRIMSON_HOV, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
                      NG_ACT_TPL_CREATE, 0);
     ngui_draw_button(ctx, st, lo->rx + ip, btn2_y, rw, btn_h,
-                     ngui_tr(L, "바로 빌드 & 실행 (Instant Build & Run)",
+                     ngui_tr(L, "바로 빌드 & 실행",
                              "Instant Build & Run",
-                             "今すぐビルド & 実行 (Build & Run)"),
+                             "今すぐビルド & 実行"),
                      NG_FONT_BTN,
                      NG_GREEN_TINT, NG_GREEN, NG_GREEN, NG_GREEN_HOV, NG_WHITE,
                      NG_ACT_TPL_QUICK_RUN, 0);
@@ -3386,8 +3386,10 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     pthread_mutex_lock(&st->mu);
     snprintf(seed_snap, sizeof(seed_snap), "%.64s", st->share_hex);
     pthread_mutex_unlock(&st->mu);
-    char seed_lbl[140];
-    snprintf(seed_lbl, sizeof(seed_lbl), "Active Forge Share (64-hex): %s", seed_snap);
+    char seed_lbl[160];
+    snprintf(seed_lbl, sizeof(seed_lbl), "%s: %s",
+             ngui_tr(L, "활성 Forge 시드", "Active Forge Share", "現在の Forge シード"),
+             seed_snap);
     ngui_pango_text_vcenter(ctx, lo->cx + 20, seed_y + bar_in_pad, bar_in_h, seed_lbl, NG_FONT_MONO_SM, NG_AMBER, cmd_w - 18);
     ngui_draw_button(ctx, st, lo->cx + lo->cw - btn_w - 10, seed_y + bar_in_pad, btn_w, bar_in_h,
                      ngui_tr(L, "새 시드 생성", "Regenerate Seed", "シード再生成"),
@@ -3445,7 +3447,7 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_pango_text_vcenter(ctx, c2_x, col_y, col_h, ngui_tr(L, "호스트", "HOST", "ホスト"),
                             NG_FONT_SMALL, NG_MUTED, c2_w);
     ngui_pango_text_vcenter(ctx, c3_x, col_y, col_h, "TTL", NG_FONT_SMALL, NG_MUTED, c3_w);
-    ngui_pango_text_vcenter(ctx, c4_x, col_y, col_h, ngui_tr(L, "처리", "DECISION", "操作"),
+    ngui_pango_text_vcenter(ctx, c4_x, col_y, col_h, ngui_tr(L, "처리", "ACTION", "操作"),
                             NG_FONT_SMALL, NG_MUTED, c4_w);
     ngui_hline(ctx, lo->cx + 1, col_y + col_h, lo->cw - 2, NG_BORDER);
 
@@ -3486,9 +3488,9 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
         int emp_h = (pend_y + pend_h - 4) - rows_y;
         if (emp_h > 14) {
             ngui_pango_text_centered(ctx, lo->cx + 16, rows_y, lo->cw - 32, emp_h,
-                                     ngui_tr(L, "대기 중인 요청이 없습니다. '테스트 요청 보내기'를 눌러 동작을 확인해 보세요.",
-                                             "No pending requests. Click 'Send Test Request' or run with --2fa-discord.",
-                                             "承認待ちのリクエストはありません。「テスト要求を送信」で確認できます。"),
+                                     ngui_tr(L, "대기 중인 승인 요청이 없습니다. '테스트 요청 보내기'로 바로 확인해 보세요.",
+                                             "No pending requests. Click 'Send Test Request' or build with --2fa-discord.",
+                                             "承認待ちのリクエストはありません。「テスト要求を送信」で動作を確認できます。"),
                                      short_v ? NG_FONT_SMALL : NG_FONT_BODY, NG_MUTED);
         }
     }
@@ -3496,7 +3498,7 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     /* Recent History Card */
     ngui_card(ctx, lo->cx, hist_y, lo->cw, hist_h, NG_CARD, NG_BORDER);
     ngui_pango_text_vcenter(ctx, lo->cx + 16, hist_y, chdr_h,
-                            ngui_tr(L, "최근 승인 기록", "Recent History", "最近の履歴"),
+                            ngui_tr(L, "최근 승인 기록", "Recent History", "最近の承認履歴"),
                             NG_FONT_CARD_H, NG_TEXT, lo->cw - 32);
     ngui_hline(ctx, lo->cx + 1, hist_y + chdr_h, lo->cw - 2, NG_BORDER);
 
@@ -3506,8 +3508,8 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
         if (hbody_h > 14) {
             ngui_pango_text_centered(ctx, lo->cx + 16, hbody_y, lo->cw - 32, hbody_h,
                                      ngui_tr(L, "아직 처리된 승인 기록이 없습니다.",
-                                             "No approval decisions recorded yet.",
-                                             "まだ処理された履歴はありません。"),
+                                             "No approval history yet.",
+                                             "承認履歴はまだありません。"),
                                      short_v ? NG_FONT_SMALL : NG_FONT_SUB, NG_MUTED);
         }
     } else {
@@ -3562,31 +3564,31 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
         ngui_card(ctx, lo->lx + ip, cy, lw, 32, NG_CODE_BG, NG_CODE_BORDER);
         ngui_fill_rect(ctx, lo->lx + ip, cy + 4, 3, 24, NG_CRIMSON);
         ngui_pango_text_vcenter(ctx, lo->lx + ip + 12, cy, 32,
-                                ngui_tr(L, "1. 입력·생성  |  2. 오른쪽 QR 스캔  |  3. 6자리 OTP 검증",
-                                        "1. Fill & Generate  |  2. Scan QR  |  3. Verify 6-digit OTP",
-                                        "1. 入力・生成  |  2. QR スキャン  |  3. 6桁 OTP 検証"),
+                                ngui_tr(L, "1. 키 생성  |  2. 오른쪽 QR 스캔  |  3. 6자리 OTP 검증",
+                                        "1. Generate Key  |  2. Scan QR  |  3. Verify 6-digit OTP",
+                                        "1. 鍵を生成  |  2. QR スキャン  |  3. 6桁 OTP 検証"),
                                 NG_FONT_SMALL, NG_TEXT_SEC, lw - 18);
         cy += 40;
     } else {
         ngui_card(ctx, lo->lx + ip, cy, lw, 92, NG_CODE_BG, NG_CODE_BORDER);
         ngui_fill_rect(ctx, lo->lx + ip, cy + 4, 3, 84, NG_CRIMSON);
         ngui_pango_text(ctx, lo->lx + ip + 14, cy + 8,
-                        ngui_tr(L, "TOTP 2FA 금고 설정 방법", "How to Set Up TOTP 2FA Vault", "TOTP 2FA ボールト設定手順"),
+                        ngui_tr(L, "OTP 2단계 인증 설정", "OTP 2FA Setup", "OTP 2段階認証の設定"),
                         NG_FONT_CARD_H, NG_TEXT, lw - 22);
         ngui_pango_text(ctx, lo->lx + ip + 14, cy + 30,
-                        ngui_tr(L, "1. 경로·라벨·PIN을 입력하고 '금고 및 QR 생성' 클릭",
-                                "1. Edit Path, Label & PIN, then click Generate Vault & QR",
-                                "1. パス・ラベル・PIN を入力し「生成」をクリック"),
+                        ngui_tr(L, "1. 경로·라벨·PIN을 입력하고 'OTP 키 & QR 생성' 클릭",
+                                "1. Set path, label, and PIN, then click Generate OTP Key & QR",
+                                "1. パス・ラベル・PIN を入力し「OTP 鍵 & QR を生成」をクリック"),
                         NG_FONT_SMALL, NG_TEXT_SEC, lw - 22);
         ngui_pango_text(ctx, lo->lx + ip + 14, cy + 49,
-                        ngui_tr(L, "2. Google/Authy 앱으로 오른쪽 QR 코드를 스캔",
-                                "2. Scan the QR code on the right with Authenticator app",
-                                "2. 右側の QR コードを認証アプリでスキャン"),
+                        ngui_tr(L, "2. Google Authenticator·Authy 앱으로 오른쪽 QR 스캔",
+                                "2. Scan the QR code on the right with your Authenticator app",
+                                "2. 認証アプリ（Google / Authy 等）で右側の QR をスキャン"),
                         NG_FONT_SMALL, NG_TEXT_SEC, lw - 22);
         ngui_pango_text(ctx, lo->lx + ip + 14, cy + 68,
-                        ngui_tr(L, "3. 앱의 6자리 OTP 코드를 입력해 즉시 검증하세요",
-                                "3. Enter the 6-digit OTP code on the right to verify",
-                                "3. アプリの 6 桁コードを入力して即時検証できます"),
+                        ngui_tr(L, "3. 앱에 표시된 6자리 OTP 코드를 입력해 즉시 검증",
+                                "3. Enter the 6-digit code from the app to verify",
+                                "3. アプリの 6 桁コードを入力してすぐに検証できます"),
                         NG_FONT_SMALL, NG_TEXT_SEC, lw - 22);
         cy += 104;
     }
@@ -3595,9 +3597,9 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     int inp_h = short_v ? 28 : 34;
     int inp_gap = short_v ? 8 : 10;
 
-    /* Editable Vault Path */
+    /* Editable Key File Path */
     ngui_pango_text(ctx, lo->lx + ip, cy,
-                    ngui_tr(L, "금고 저장 경로 (Vault Path)", "Vault Path (click to edit)", "ボールト保存パス"),
+                    ngui_tr(L, "키 파일 경로", "Key File Path", "鍵ファイルパス"),
                     NG_FONT_SMALL, NG_TEXT, lw);
     cy += lbl_h;
     ngui_draw_input_box(ctx, st, lo->lx + ip, cy, lw, inp_h,
@@ -3609,10 +3611,10 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     int half_w = (lw - half_g) / 2;
     int half_r = lw - half_w - half_g;
     ngui_pango_text(ctx, lo->lx + ip, cy,
-                    ngui_tr(L, "라벨 (Label)", "Label", "ラベル"),
+                    ngui_tr(L, "라벨", "Label", "ラベル"),
                     NG_FONT_SMALL, NG_TEXT, half_w);
     ngui_pango_text(ctx, lo->lx + ip + half_w + half_g, cy,
-                    ngui_tr(L, "금고 PIN", "Vault PIN", "ボールト PIN"),
+                    ngui_tr(L, "암호 PIN", "PIN", "PIN コード"),
                     NG_FONT_SMALL, NG_TEXT, half_r);
     cy += lbl_h;
     ngui_draw_input_box(ctx, st, lo->lx + ip, cy, half_w, inp_h,
@@ -3624,9 +3626,9 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     /* Generate Button */
     int gen_h = short_v ? 34 : 42;
     ngui_draw_button(ctx, st, lo->lx + ip, cy, lw, gen_h,
-                     ngui_tr(L, "금고 및 QR 생성 (Generate Vault & QR)",
-                             "Generate Vault & QR",
-                             "ボールト & QR 生成"),
+                     ngui_tr(L, "OTP 키 & QR 생성",
+                             "Generate OTP Key & QR",
+                             "OTP 鍵 & QR を生成"),
                      short_v ? NG_FONT_BTN : NG_FONT_BTN_LG,
                      NG_CRIMSON, NG_CRIMSON_HOV, NG_CRIMSON, NG_CRIMSON_HOV, NG_WHITE,
                      NG_ACT_VAULT_GEN, 0);
@@ -3638,15 +3640,15 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
         int st_hdr = short_v ? 24 : 32;
         ngui_card(ctx, lo->lx + ip, cy, lw, st_h, NG_CODE_BG, NG_CODE_BORDER);
         ngui_pango_text_vcenter(ctx, lo->lx + ip + 12, cy, st_hdr,
-                                ngui_tr(L, "금고 상태", "VAULT STATUS", "ボールト状態"),
+                                ngui_tr(L, "인증 키 상태", "KEY STATUS", "認証鍵の状態"),
                                 NG_FONT_SMALL, NG_MUTED, lw - 24);
         ngui_hline(ctx, lo->lx + ip + 1, cy + st_hdr, lw - 2, NG_CODE_BORDER);
         uint32_t scol = st->vault_ok > 0 ? NG_GREEN : (st->vault_ok < 0 ? NG_CRIMSON : NG_TEXT_SEC);
         const char *msg = st->vault_status[0]
             ? st->vault_status
-            : ngui_tr(L, "준비됨. '금고 및 QR 생성'을 눌러 초기화하세요.",
-                      "Ready. Click 'Generate Vault & QR' to initialize.",
-                      "準備完了。「ボールト & QR 生成」を押してください。");
+            : ngui_tr(L, "준비 완료 — 'OTP 키 & QR 생성'을 눌러 인증 키를 만드세요.",
+                      "Ready — click 'Generate OTP Key & QR' to initialize.",
+                      "準備完了 —「OTP 鍵 & QR を生成」を押して作成してください。");
         ngui_pango_text_wrap(ctx, lo->lx + ip + 12, cy + st_hdr + 6, lw - 24, st_h - st_hdr - 12,
                              msg, NG_FONT_MONO_SM, scol);
     }
@@ -3656,7 +3658,7 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_pango_text(ctx, lo->rx + ip, lo->top_y + (short_v ? 8 : 14),
                     ngui_tr(L, "인증 앱 QR 코드 (ISO/IEC 18004)",
                             "Authenticator QR Code (ISO/IEC 18004)",
-                            "認証アプリ QR コード (ISO/IEC 18004)"),
+                            "認証アプリ用 QR コード (ISO/IEC 18004)"),
                     NG_FONT_CARD_H, NG_TEXT, rw);
 
     /* Reserve bottom OTPAUTH URI + Verify TOTP Code first */
@@ -3678,9 +3680,9 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     if (st->qr.size <= 0) {
         ngui_card(ctx, qbox_x, qbox_y, qbox_s, qbox_s, NG_CODE_BG, NG_CODE_BORDER);
         ngui_pango_text_centered(ctx, qbox_x + 8, qbox_y, qbox_s - 16, qbox_s,
-                                 ngui_tr(L, "생성 버튼을 누르면 QR 표시",
-                                         "Click Generate to create QR",
-                                         "生成ボタンを押すと QR 表示"),
+                                 ngui_tr(L, "키를 생성하면 QR이 표시됩니다",
+                                         "Generate a key to display QR",
+                                         "鍵を生成すると QR を表示"),
                                  short_v ? NG_FONT_SMALL : NG_FONT_SUB, NG_MUTED);
     } else {
         int qsz = st->qr.size;
@@ -3704,15 +3706,15 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     /* 6-Digit OTP Test Box */
     ngui_card(ctx, lo->rx + ip, otp_y, rw, otp_h, NG_CODE_BG, NG_CODE_BORDER);
     ngui_pango_text(ctx, lo->rx + ip + 10, otp_y + (short_v ? 5 : 8),
-                    ngui_tr(L, "6자리 OTP 검증 (Verify TOTP Code)",
-                            "6-Digit OTP Test (Verify TOTP)",
-                            "6 桁 OTP コード検証"),
+                    ngui_tr(L, "6자리 OTP 코드 검증",
+                            "Verify 6-Digit OTP",
+                            "6桁 OTP コード検証"),
                     NG_FONT_SMALL, NG_TEXT, rw - 130);
 
     if (st->otp_verify_state != 0) {
         int ok = (st->otp_verify_state > 0);
-        const char *vlbl = ok ? ngui_tr(L, "인증 성공 (VALID)", "VALID", "認証成功 (VALID)")
-                              : ngui_tr(L, "불일치 (INVALID)", "INVALID", "不一致 (INVALID)");
+        const char *vlbl = ok ? ngui_tr(L, "인증 성공", "VALID", "認証成功")
+                              : ngui_tr(L, "코드 불일치", "INVALID", "不一致");
         int bw = 114;
         int bx = lo->rx + ip + rw - bw - 10;
         int bh = short_v ? 17 : 20;
@@ -3771,11 +3773,11 @@ static void ngui_render_sidebar(NguiCtx *ctx, NguiState *st, const NguiLayout *l
     if (compact) {
         ngui_draw_hex_emblem(ctx, 26.0, short_sb ? 32.0 : 42.0, short_sb ? 12.0 : 14.0);
         ngui_pango_text(ctx, 46, short_sb ? 14 : 25, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 52);
-        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.3.8 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
+        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.3.9 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
     } else {
         ngui_draw_hex_emblem(ctx, 34.0, short_sb ? 32.0 : 42.0, short_sb ? 14.0 : 17.0);
         ngui_pango_text(ctx, 60, short_sb ? 14 : 24, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 70);
-        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.3.8 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
+        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.3.9 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
     }
     ngui_hline(ctx, nav_x, div_y, nav_w, NG_DIVIDER);
 
@@ -4279,9 +4281,9 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     snprintf(st->pin, sizeof(st->pin), "1234");
     snprintf(st->console_out, sizeof(st->console_out), "%s",
              ngui_tr(st->has_cairo ? st->lang : NGUI_LANG_EN,
-                     "준비됨. 파일을 클릭해 편집하거나 '+ 새 파일'을 눌러 시작하세요. (Ctrl+S 저장, Ctrl+B 빌드, Ctrl+R 실행)",
-                     "Ready. Click a file to edit or '+ New' to create one. (Ctrl+S Save, Ctrl+B Build, Ctrl+R Run)",
-                     "準備完了。ファイルを選択するか「+ 新規」で作成してください。(Ctrl+S 保存, Ctrl+B ビルド, Ctrl+R 実行)"));
+                     "준비 완료 — 파일을 선택해 편집하거나 '+ 새 파일'로 시작하세요. (Ctrl+S 저장 · Ctrl+B 빌드 · Ctrl+R 실행)",
+                     "Ready — select a file to edit or click '+ New' to begin. (Ctrl+S Save · Ctrl+B Build · Ctrl+R Run)",
+                     "準備完了 — ファイルを選択して編集するか「+ 新規」で始めてください。(Ctrl+S 保存 · Ctrl+B ビルド · Ctrl+R 実行)"));
 
     if (share_arg && strlen(share_arg) >= 16) {
         snprintf(st->share_hex, sizeof(st->share_hex), "%.64s", share_arg);
@@ -4384,7 +4386,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     NguiWindow win = x11.XCreateSimpleWindow(dpy, root, 80, 60,
                                              (unsigned int)st->win_w, (unsigned int)st->win_h,
                                              0, black, black);
-    x11.XStoreName(dpy, win, "JUDECCA FIR v1.3.8 -- Native Studio");
+    x11.XStoreName(dpy, win, "JUDECCA FIR v1.3.9 -- Native Studio");
     x11.XSelectInput(dpy, win,
                      NG_EXPOSURE_MASK | NG_BUTTON_PRESS_MASK |
                      NG_POINTER_MOTION_MASK | NG_KEY_PRESS_MASK | NG_STRUCTURE_MASK);

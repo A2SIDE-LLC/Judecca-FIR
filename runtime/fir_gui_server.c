@@ -332,7 +332,7 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     "</style></head><body>",
 
     "<header>"
-    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.3.8 // CONTROL CENTER</span></div>"
+    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.3.9 // CONTROL CENTER</span></div>"
     "<div class=\"top-right\">"
     "<span class=\"status-ind\" id=\"connInd\">CONNECTING</span>"
     "<div class=\"lang-sw\">"
@@ -342,7 +342,7 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     "</div></div></header>"
     "<nav>"
     "<button type=\"button\" class=\"active\" data-tab=\"t1\" data-i18n=\"tab1\">01 // LIVE 2FA APPROVALS</button>"
-    "<button type=\"button\" data-tab=\"t2\" data-i18n=\"tab2\">02 // TOTP VAULT &amp; QR</button>"
+    "<button type=\"button\" data-tab=\"t2\" data-i18n=\"tab2\">02 // OTP AUTH &amp; QR</button>"
     "<button type=\"button\" data-tab=\"t3\" data-i18n=\"tab3\">03 // FORGE-BIND &amp; BUILD</button>"
     "</nav><main>"
     "<div class=\"auth-bar\" id=\"authBar\">"
@@ -374,19 +374,19 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
 
     "<section id=\"t2\" class=\"tab\">"
     "<div class=\"grid2\">"
-    "<div class=\"card\"><div class=\"card-h\"><span class=\"card-t\" data-i18n=\"totpCreate\">CREATE LOCAL TOTP VAULT</span></div>"
-    "<div class=\"field\"><label data-i18n=\"vaultPath\">VAULT FILE PATH</label><input type=\"text\" id=\"vPath\" value=\"/tmp/judecca.vault\"></div>"
+    "<div class=\"card\"><div class=\"card-h\"><span class=\"card-t\" data-i18n=\"totpCreate\">CREATE LOCAL OTP KEY</span></div>"
+    "<div class=\"field\"><label data-i18n=\"vaultPath\">KEY FILE PATH</label><input type=\"text\" id=\"vPath\" value=\"/tmp/judecca.vault\"></div>"
     "<div class=\"field\"><label data-i18n=\"vaultLabel\">LABEL</label><input type=\"text\" id=\"vLabel\" value=\"judecca-prod\"></div>"
-    "<div class=\"field\"><label data-i18n=\"vaultPin\">PIN / PASSPHRASE</label><input type=\"password\" id=\"vPin\" placeholder=\"Enter vault PIN\"></div>"
-    "<button type=\"button\" class=\"btn btn-red\" id=\"totpBtn\" data-i18n=\"initVault\">INITIALIZE VAULT &amp; GENERATE QR</button>"
+    "<div class=\"field\"><label data-i18n=\"vaultPin\">PIN</label><input type=\"password\" id=\"vPin\" placeholder=\"Enter PIN\"></div>"
+    "<button type=\"button\" class=\"btn btn-red\" id=\"totpBtn\" data-i18n=\"initVault\">GENERATE OTP KEY &amp; QR</button>"
     "<div id=\"totpErr\" style=\"color:var(--red2);margin-top:10px;font-size:12px;\"></div>"
     "</div>"
-    "<div class=\"card\"><div class=\"card-h\"><span class=\"card-t\" data-i18n=\"qrTitle\">OFFLINE SCANNABLE QR CODE</span></div>"
+    "<div class=\"card\"><div class=\"card-h\"><span class=\"card-t\" data-i18n=\"qrTitle\">AUTHENTICATOR QR CODE</span></div>"
     "<div class=\"qr-wrap\">"
     "<div class=\"qr-box\"><canvas id=\"qrCanvas\" width=\"220\" height=\"220\"></canvas></div>"
     "<div style=\"flex:1;min-width:220px;\">"
     "<div class=\"kv\"><span class=\"k\">OTPAUTH URI</span></div><div class=\"v\" id=\"qrUri\" style=\"margin-bottom:10px;\">-</div>"
-    "<div class=\"kv\"><span class=\"k\">VAULT SEED</span></div><div class=\"v\" id=\"qrSeed\">-</div>"
+    "<div class=\"kv\"><span class=\"k\">KEY SEED</span></div><div class=\"v\" id=\"qrSeed\">-</div>"
     "</div></div></div></div></section>",
 
     "<section id=\"t3\" class=\"tab\">"
@@ -461,9 +461,9 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     /* Application logic + JA/EN/KO i18n */
     "(function(){\n"
     "var I18N={\n"
-    "  en:{tab1:'01 // LIVE 2FA APPROVALS',tab2:'02 // TOTP VAULT & QR',tab3:'03 // FORGE-BIND & BUILD',authPrompt:'ADMIN TOKEN REQUIRED',apply:'APPLY',bridgeInfo:'2FA BRIDGE ENDPOINT',cliFlag:'CLI FLAG',ttlLbl:'REQUEST TTL',activeShare:'ACTIVE FORGE SHARE',copy:'COPY',pendingTitle:'PENDING BUILD APPROVALS',colId:'ID',colProj:'PROJECT',colHost:'HOST',colTtl:'TTL',colAct:'ACTION',histTitle:'RECENT APPROVAL LOG',colRes:'RESULT',colTime:'TIME',totpCreate:'CREATE LOCAL TOTP VAULT',vaultPath:'VAULT FILE PATH',vaultLabel:'LABEL',vaultPin:'PIN / PASSPHRASE',initVault:'INITIALIZE VAULT & GENERATE QR',qrTitle:'OFFLINE SCANNABLE QR CODE',forgeTitle:'FORGE-BIND & ONE-CLICK SHIELD BUILD',inPath:'INPUT SOURCE (.jud / .jds)',outPath:'OUTPUT PATH',seedLbl:'FORGE SEED (64-HEX)',runBind:'FORGE-BIND FILE',runBuild:'SHIELD BUILD',approve:'APPROVE',deny:'DENY',noPend:'NO PENDING REQUESTS',noHist:'NO HISTORY'},\n"
-    "  ja:{tab1:'01 // ライブ 2FA 承認',tab2:'02 // TOTP ボールト & QR',tab3:'03 // FORGE-BIND & ビルド',authPrompt:'管理トークンが必要です',apply:'適用',bridgeInfo:'2FA ブリッジ接続先',cliFlag:'CLI フラグ',ttlLbl:'有効期限 (TTL)',activeShare:'アクティブ FORGE シェア',copy:'コピー',pendingTitle:'承認待ちビルド要求',colId:'ID',colProj:'プロジェクト',colHost:'ホスト',colTtl:'残り時間',colAct:'操作',histTitle:'最近の承認履歴',colRes:'結果',colTime:'時刻',totpCreate:'ローカル TOTP ボールト作成',vaultPath:'ボールト保存パス',vaultLabel:'ラベル',vaultPin:'PIN / パスフレーズ',initVault:'ボールト作成 & QR 生成',qrTitle:'オフライン読み取り対応 QR',forgeTitle:'FORGE-BIND & ワンクリック SHIELD ビルド',inPath:'入力ソース (.jud / .jds)',outPath:'出力パス',seedLbl:'FORGE シード (64桁HEX)',runBind:'FORGE-BIND 実行',runBuild:'SHIELD ビルド実行',approve:'承認',deny:'拒否',noPend:'保留中の要求はありません',noHist:'履歴なし'},\n"
-    "  ko:{tab1:'01 // 실시간 2FA 승인',tab2:'02 // TOTP 볼트 & QR',tab3:'03 // FORGE-BIND & 빌드',authPrompt:'관리자 토큰 필요',apply:'적용',bridgeInfo:'2FA 브리지 엔드포인트',cliFlag:'CLI 플래그',ttlLbl:'요청 TTL',activeShare:'활성 FORGE 셰어',copy:'복사',pendingTitle:'승인 대기 중인 빌드 요청',colId:'ID',colProj:'프로젝트',colHost:'호스트',colTtl:'남은 시간',colAct:'작업',histTitle:'최근 승인 기록',colRes:'결과',colTime:'시각',totpCreate:'로컬 TOTP 볼트 생성',vaultPath:'볼트 파일 경로',vaultLabel:'라벨',vaultPin:'PIN / 암호',initVault:'볼트 초기화 & QR 생성',qrTitle:'오프라인 스캔 가능 QR 코드',forgeTitle:'FORGE-BIND & 원클릭 SHIELD 빌드',inPath:'입력 소스 (.jud / .jds)',outPath:'출력 경로',seedLbl:'FORGE 시드 (64자리 HEX)',runBind:'FORGE-BIND 실행',runBuild:'SHIELD 빌드 실행',approve:'승인',deny:'거부',noPend:'대기 중인 요청 없음',noHist:'기록 없음'}\n"
+    "  en:{tab1:'01 // LIVE 2FA APPROVALS',tab2:'02 // OTP AUTH & QR',tab3:'03 // FORGE-BIND & BUILD',authPrompt:'ADMIN TOKEN REQUIRED',apply:'APPLY',bridgeInfo:'2FA BRIDGE ENDPOINT',cliFlag:'CLI FLAG',ttlLbl:'REQUEST TTL',activeShare:'ACTIVE FORGE SHARE',copy:'COPY',pendingTitle:'PENDING BUILD APPROVALS',colId:'ID',colProj:'PROJECT',colHost:'HOST',colTtl:'TTL',colAct:'ACTION',histTitle:'RECENT APPROVAL LOG',colRes:'RESULT',colTime:'TIME',totpCreate:'CREATE LOCAL OTP KEY',vaultPath:'KEY FILE PATH',vaultLabel:'LABEL',vaultPin:'PIN',initVault:'GENERATE OTP KEY & QR',qrTitle:'AUTHENTICATOR QR CODE',forgeTitle:'FORGE-BIND & SHIELD BUILD',inPath:'INPUT SOURCE (.jud / .jds)',outPath:'OUTPUT PATH',seedLbl:'FORGE SEED (64-HEX)',runBind:'FORGE-BIND FILE',runBuild:'SHIELD BUILD',approve:'APPROVE',deny:'DENY',noPend:'No pending requests',noHist:'No approval history yet'},\n"
+    "  ja:{tab1:'01 // リアルタイム 2FA 承認',tab2:'02 // OTP 認証 & QR',tab3:'03 // FORGE-BIND & ビルド',authPrompt:'管理トークンが必要です',apply:'適用',bridgeInfo:'2FA ブリッジ接続先',cliFlag:'CLI フラグ',ttlLbl:'有効期限 (TTL)',activeShare:'現在の Forge シード',copy:'コピー',pendingTitle:'承認待ちビルド要求',colId:'ID',colProj:'プロジェクト',colHost:'ホスト',colTtl:'残り時間',colAct:'操作',histTitle:'最近の承認履歴',colRes:'結果',colTime:'時刻',totpCreate:'ローカル OTP 鍵を作成',vaultPath:'鍵ファイルパス',vaultLabel:'ラベル',vaultPin:'PIN コード',initVault:'OTP 鍵 & QR を生成',qrTitle:'認証アプリ用 QR コード',forgeTitle:'FORGE-BIND & SHIELD ビルド',inPath:'入力ソース (.jud / .jds)',outPath:'出力パス',seedLbl:'Forge シード (64桁HEX)',runBind:'FORGE-BIND 実行',runBuild:'SHIELD ビルド実行',approve:'承認',deny:'拒否',noPend:'承認待ちのリクエストはありません',noHist:'承認履歴はまだありません'},\n"
+    "  ko:{tab1:'01 // 실시간 2FA 승인',tab2:'02 // OTP 인증 & QR',tab3:'03 // FORGE-BIND & 빌드',authPrompt:'관리자 토큰 필요',apply:'적용',bridgeInfo:'2FA 브리지 주소',cliFlag:'CLI 플래그',ttlLbl:'요청 TTL',activeShare:'활성 Forge 시드',copy:'복사',pendingTitle:'대기 중인 빌드 승인 요청',colId:'ID',colProj:'프로젝트',colHost:'호스트',colTtl:'남은 시간',colAct:'처리',histTitle:'최근 승인 기록',colRes:'결과',colTime:'시각',totpCreate:'로컬 OTP 키 생성',vaultPath:'키 파일 경로',vaultLabel:'라벨',vaultPin:'암호 PIN',initVault:'OTP 키 & QR 생성',qrTitle:'인증 앱 QR 코드',forgeTitle:'FORGE-BIND & 보안 빌드',inPath:'입력 소스 (.jud / .jds)',outPath:'출력 경로',seedLbl:'Forge 시드 (64자리 HEX)',runBind:'소스 바인딩 실행',runBuild:'보안 빌드 실행',approve:'승인',deny:'거부',noPend:'대기 중인 요청이 없습니다',noHist:'승인 기록이 없습니다'}\n"
     "};\n"
     "var LANG='en',TOKEN='',ACTIVE_SHARE='';\n"
     "function readHashToken(){var h=location.hash||'';var m=h.match(/token=([A-Za-z0-9_-]+)/);if(m){TOKEN=m[1];try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}}}\n"
@@ -504,7 +504,7 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     "  var errEl=document.getElementById('totpErr');errEl.textContent='';\n"
     "  api('POST','/api/totp-init',{vault:document.getElementById('vPath').value,label:document.getElementById('vLabel').value,pin:document.getElementById('vPin').value})\n"
     "  .then(function(r){return r.json();}).then(function(d){\n"
-    "    if(!d.ok){errEl.textContent=d.error||'Vault init failed';return;}\n"
+    "    if(!d.ok){errEl.textContent=d.error||'OTP key init failed';return;}\n"
     "    document.getElementById('qrUri').textContent=d.uri;\n"
     "    document.getElementById('qrSeed').textContent=d.seed;\n"
     "    window.renderQR(document.getElementById('qrCanvas'),d.uri);\n"
@@ -667,7 +667,7 @@ static void fir_gui_handle_api_status(int fd, FirGuiState *st) {
     }
     size_t pos = 0;
     pos += (size_t)snprintf(buf + pos, cap - pos,
-                            "{\"version\":\"1.3.8\",\"share\":\"%s\",\"bind\":\"%s\","
+                            "{\"version\":\"1.3.9\",\"share\":\"%s\",\"bind\":\"%s\","
                             "\"port\":%d,\"ttl\":%d,\"pending\":[",
                             st->share_hex, st->bind_ip, st->port, st->ttl);
 
