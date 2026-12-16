@@ -1,0 +1,80 @@
+word u64;
+
+// JUDECCA FIR OpenGL 3D Runtime Showcase
+// Demonstrates:
+//  - Configurable vertical FOV (gl3d_fov) + look-at camera (gl3d_look_at)
+//  - Atmospheric distance fog (gl3d_fog) + 3D ground reference grid (gl3d_grid)
+//  - Procedural textures + UV mapping + gl3d_tex_bind()
+//  - Wavefront .obj 3D mesh loader (examples/octahedron.obj)
+//  - UV-mapped lit cylinder + sphere + alpha blending + 5x7 HUD text & FPS counter
+
+fn main() -> word {
+    let ok = gl3d_open(1024, 640);
+    if ok == 0 {
+        return 1;
+    }
+
+    let mesh = gl3d_mesh_load("examples/octahedron.obj");
+    let tex_mesh = gl3d_tex_checker(128, 16777215, 3845119);
+    let tex_ground = gl3d_tex_checker(128, 2897476, 1712168);
+
+    // Camera FOV, directional light, and distance fog
+    gl3d_fov(65);
+    gl3d_light(700, 1000, 600);
+    gl3d_fog(1, 5000, 22000, 1054242);
+
+    let mut frame = 0;
+    while gl3d_begin(1054242) != 0 {
+        gl3d_look_at(0, 2400, 6800, 0, 400, 0);
+
+        // UV-tiled textured ground plane + 3D reference grid
+        gl3d_tex_bind(tex_ground);
+        gl3d_plane(0, 0 - 1400, 0, 14000, 14000, 6, 14540253);
+        gl3d_grid(7000, 1000, 0 - 1380, 4087424);
+
+        // Spinning textured Wavefront .obj octahedron
+        if mesh != 0 {
+            gl3d_tex_bind(tex_mesh);
+            let ry = (frame * 2) % 360;
+            let rx = frame % 360;
+            gl3d_mesh_draw(mesh, 0, 800, 0, rx, ry, 0, 1400, 16777215);
+        }
+
+        // Lit UV-mapped cylinder pedestal beneath the octahedron
+        gl3d_tex_bind(tex_mesh);
+        gl3d_cylinder(0, 0 - 900, 0, 950, 900, 24, 10207711);
+
+        // Lit UV-mapped sphere on the left
+        gl3d_tex_bind(tex_mesh);
+        gl3d_sphere(0 - 2600, 400, 0, 850, 24, 16766287);
+
+        // Alpha-blended translucent sphere on the right
+        gl3d_tex_bind(0);
+        gl3d_blend(1);
+        gl3d_sphere(2600, 400, 0, 850, 24, 4259763);
+        gl3d_blend(0);
+
+        // 2D HUD overlay: title text + live FPS + window width
+        let fps = gl3d_fps();
+        let w = gl3d_width();
+        gl3d_hud_rect(14, 14, 340, 56, 1976635);
+        gl3d_hud_rect(16, 16, 336, 52, 988970);
+        gl3d_hud_rect(16, 16, 4, 52, 3718648);
+        gl3d_hud_text(28, 22, "JUDECCA GL3D V1.4", 2, 16777215);
+        gl3d_hud_text(28, 44, "FPS:", 2, 65535);
+        gl3d_hud_num(82, 44, fps, 65535);
+        gl3d_hud_text(168, 44, "W:", 2, 16766287);
+        gl3d_hud_num(196, 44, w, 16766287);
+
+        if gl3d_present() != 0 {
+            break;
+        }
+        frame = frame + 1;
+    }
+
+    if tex_mesh != 0 { gl3d_tex_free(tex_mesh); }
+    if tex_ground != 0 { gl3d_tex_free(tex_ground); }
+    if mesh != 0 { gl3d_mesh_free(mesh); }
+    gl3d_close();
+    0
+}

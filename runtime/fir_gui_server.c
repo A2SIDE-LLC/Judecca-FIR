@@ -7,15 +7,22 @@
  */
 
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 
-#define FIR_GUI_MAX_PENDING 64
-#define FIR_GUI_MAX_HISTORY 20
-#define FIR_GUI_MAX_BODY    65536
-#define FIR_GUI_MAX_REQ_BUF 81920
-#define FIR_GUI_IO_TIMEOUT  5
+#define FIR_GUI_MAX_PENDING      64
+#define FIR_GUI_MAX_HISTORY      20
+#define FIR_GUI_MAX_HDR          8192
+#define FIR_GUI_MAX_BODY         65536
+#define FIR_GUI_MAX_REQ_BUF      81920
+#define FIR_GUI_IO_TIMEOUT       5
+#define FIR_GUI_BUILD_TIMEOUT_MS 60000
 
 typedef struct {
     int used;
@@ -62,11 +69,108 @@ static int fir_gui_ct_eq_str(const char *a, const char *b) {
     return fir_2fa_ct_eq((const uint8_t *)a, (const uint8_t *)b, la);
 }
 
+static void fir_gui_set_cloexec(int fd) {
+    if (fd < 0) return;
+    int fl = fcntl(fd, F_GETFD);
+    if (fl >= 0) (void)fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+}
+
+static int fir_gui_strncasecmp(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)tolower((unsigned char)a[i]);
+        unsigned char cb = (unsigned char)tolower((unsigned char)b[i]);
+        if (ca != cb) return (int)ca - (int)cb;
+        if (ca == '\0') return 0;
+    }
+    return 0;
+}
+
+static int fir_gui_strcasecmp(const char *a, const char *b) {
+    for (;;) {
+        unsigned char ca = (unsigned char)tolower((unsigned char)*a);
+        unsigned char cb = (unsigned char)tolower((unsigned char)*b);
+        if (ca != cb) return (int)ca - (int)cb;
+        if (ca == '\0') return 0;
+        a++;
+        b++;
+    }
+}
+
+static void fir_gui_buf_advance(size_t *pos, size_t cap, int n) {
+    if (n <= 0 || *pos >= cap || cap == 0) return;
+    size_t rem = (cap - 1u) - *pos;
+    if ((size_t)n > rem) *pos += rem;
+    else *pos += (size_t)n;
+}
+
+static int fir_gui_validate_path(const char *p) {
+    if (!p || p[0] == '\0' || p[0] == '-') return 0;
+    const char *seg = p;
+    for (const char *q = p; ; q++) {
+        unsigned char c = (unsigned char)*q;
+        if (c == '\0' || c == '/' || c == '\\') {
+            size_t slen = (size_t)(q - seg);
+            if (slen == 2u && seg[0] == '.' && seg[1] == '.') return 0;
+            if (c == '\0') break;
+            seg = q + 1;
+        } else if (c < 0x20u || c == 0x7fu) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int fir_gui_get_header(const char *headers, const char *hdr_end,
+                              const char *name, char *out, size_t out_cap) {
+    if (!headers || !hdr_end || !name || !out || out_cap == 0) return 0;
+    out[0] = '\0';
+    size_t nlen = strlen(name);
+    const char *p = headers;
+    while (p < hdr_end) {
+        const char *le = strstr(p, "\r\n");
+        if (!le || le > hdr_end) le = hdr_end;
+        size_t ll = (size_t)(le - p);
+        if (ll == 0) break;
+        if (ll > nlen && fir_gui_strncasecmp(p, name, nlen) == 0 && p[nlen] == ':') {
+            const char *v = p + nlen + 1;
+            const char *end = p + ll;
+            while (v < end && (*v == ' ' || *v == '\t')) v++;
+            while (end > v && (end[-1] == ' ' || end[-1] == '\t')) end--;
+            size_t vlen = (size_t)(end - v);
+            if (vlen >= out_cap) return -2;
+            memcpy(out, v, vlen);
+            out[vlen] = '\0';
+            return 1;
+        }
+        if (le >= hdr_end) break;
+        p = le + 2;
+    }
+    return 0;
+}
+
+static int fir_gui_host_allowed(const char *host, const FirGuiState *st) {
+    if (!host || !host[0] || !st) return 0;
+    char allowed[4][96];
+    snprintf(allowed[0], sizeof(allowed[0]), "127.0.0.1:%d", st->port);
+    snprintf(allowed[1], sizeof(allowed[1]), "localhost:%d", st->port);
+    snprintf(allowed[2], sizeof(allowed[2]), "[::1]:%d", st->port);
+    snprintf(allowed[3], sizeof(allowed[3]), "%s:%d", st->bind_ip, st->port);
+    for (int i = 0; i < 4; i++) {
+        if (fir_gui_strcasecmp(host, allowed[i]) == 0) return 1;
+    }
+    return 0;
+}
+
 static int fir_gui_send_all(int fd, const void *buf, size_t len) {
     const uint8_t *p = (const uint8_t *)buf;
     size_t sent = 0;
+#ifdef MSG_NOSIGNAL
+    int sflags = MSG_NOSIGNAL;
+#else
+    int sflags = 0;
+#endif
     while (sent < len) {
-        ssize_t n = send(fd, p + sent, len - sent, 0);
+        ssize_t n = send(fd, p + sent, len - sent, sflags);
         if (n < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -332,7 +436,7 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     "</style></head><body>",
 
     "<header>"
-    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.3.9 // CONTROL CENTER</span></div>"
+    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.4.0 // CONTROL CENTER</span></div>"
     "<div class=\"top-right\">"
     "<span class=\"status-ind\" id=\"connInd\">CONNECTING</span>"
     "<div class=\"lang-sw\">"
@@ -612,7 +716,7 @@ static void fir_gui_handle_poll_2fa(int fd, FirGuiState *st, const char *query) 
     }
     for (int i = 0; i < FIR_GUI_MAX_PENDING; i++) {
         FirGuiPending *p = &st->pending[i];
-        if (p->used && strcmp(p->id, id) == 0) {
+        if (p->used && fir_gui_ct_eq_str(p->id, id)) {
             if (p->state == 0) {
                 fir_gui_send_json(fd, 202, "Accepted", "{\"status\":\"pending\"}");
                 return;
@@ -642,7 +746,7 @@ static void fir_gui_handle_decide_2fa(int fd, FirGuiState *st, const char *query
     }
     for (int i = 0; i < FIR_GUI_MAX_PENDING; i++) {
         FirGuiPending *p = &st->pending[i];
-        if (p->used && p->state == 0 && strcmp(p->id, id) == 0) {
+        if (p->used && p->state == 0 && fir_gui_ct_eq_str(p->id, id)) {
             p->state = approve ? 1 : 2;
             const char *act = approve ? "approved" : "denied";
             fir_gui_push_history(st, p->id, p->project, p->host, act);
@@ -666,10 +770,11 @@ static void fir_gui_handle_api_status(int fd, FirGuiState *st) {
         return;
     }
     size_t pos = 0;
-    pos += (size_t)snprintf(buf + pos, cap - pos,
-                            "{\"version\":\"1.3.9\",\"share\":\"%s\",\"bind\":\"%s\","
-                            "\"port\":%d,\"ttl\":%d,\"pending\":[",
-                            st->share_hex, st->bind_ip, st->port, st->ttl);
+    int wn = snprintf(buf + pos, cap - pos,
+                      "{\"version\":\"1.4.0\",\"share\":\"%s\",\"bind\":\"%s\","
+                      "\"port\":%d,\"ttl\":%d,\"pending\":[",
+                      st->share_hex, st->bind_ip, st->port, st->ttl);
+    fir_gui_buf_advance(&pos, cap, wn);
 
     int first = 1;
     for (int i = 0; i < FIR_GUI_MAX_PENDING && pos + 1024 < cap; i++) {
@@ -680,28 +785,32 @@ static void fir_gui_handle_api_status(int fd, FirGuiState *st) {
             fir_gui_json_escape_ml(p->host, eh, sizeof(eh));
             long left = (long)(p->expires - now);
             if (left < 0) left = 0;
-            pos += (size_t)snprintf(buf + pos, cap - pos,
-                                    "%s{\"id\":\"%s\",\"project\":\"%s\",\"host\":\"%s\",\"ttl_left\":%ld}",
-                                    first ? "" : ",", p->id, ep, eh, left);
+            wn = snprintf(buf + pos, cap - pos,
+                          "%s{\"id\":\"%s\",\"project\":\"%s\",\"host\":\"%s\",\"ttl_left\":%ld}",
+                          first ? "" : ",", p->id, ep, eh, left);
+            fir_gui_buf_advance(&pos, cap, wn);
             first = 0;
         }
     }
-    pos += (size_t)snprintf(buf + pos, cap - pos, "],\"history\":[");
+    wn = snprintf(buf + pos, cap - pos, "],\"history\":[");
+    fir_gui_buf_advance(&pos, cap, wn);
     first = 1;
     for (int i = 0; i < st->history_count && pos + 1024 < cap; i++) {
         FirGuiHistory *h = &st->history[i];
         char ep[256], eh[256];
         fir_gui_json_escape_ml(h->project, ep, sizeof(ep));
         fir_gui_json_escape_ml(h->host, eh, sizeof(eh));
-        pos += (size_t)snprintf(buf + pos, cap - pos,
-                                "%s{\"id\":\"%s\",\"project\":\"%s\",\"host\":\"%s\","
-                                "\"action\":\"%s\",\"ts\":%lld}",
-                                first ? "" : ",", h->id, ep, eh, h->action, (long long)h->ts);
+        wn = snprintf(buf + pos, cap - pos,
+                      "%s{\"id\":\"%s\",\"project\":\"%s\",\"host\":\"%s\","
+                      "\"action\":\"%s\",\"ts\":%lld}",
+                      first ? "" : ",", h->id, ep, eh, h->action, (long long)h->ts);
+        fir_gui_buf_advance(&pos, cap, wn);
         first = 0;
     }
-    pos += (size_t)snprintf(buf + pos, cap - pos, "]}");
+    wn = snprintf(buf + pos, cap - pos, "]}");
+    fir_gui_buf_advance(&pos, cap, wn);
     fir_gui_send_response(fd, 200, "OK", "application/json; charset=utf-8", NULL, buf, pos);
-    fir_2fa_memzero(buf, pos);
+    fir_2fa_memzero(buf, cap);
     free(buf);
 }
 
@@ -716,6 +825,17 @@ static void fir_gui_handle_totp_init(int fd, const char *body) {
         fir_2fa_json_get_string(body, "pin", pin, sizeof(pin)) != 0 || !pin[0]) {
         fir_2fa_memzero(pin, sizeof(pin));
         fir_gui_send_json(fd, 400, "Bad Request", "{\"ok\":false,\"error\":\"vault and pin required\"}");
+        return;
+    }
+    if (!fir_gui_validate_path(vpath)) {
+        fir_2fa_memzero(pin, sizeof(pin));
+        fir_gui_send_json(fd, 400, "Bad Request", "{\"ok\":false,\"error\":\"invalid vault path\"}");
+        return;
+    }
+    struct stat sb;
+    if (lstat(vpath, &sb) == 0) {
+        fir_2fa_memzero(pin, sizeof(pin));
+        fir_gui_send_json(fd, 409, "Conflict", "{\"ok\":false,\"error\":\"vault already exists\"}");
         return;
     }
     if (fir_2fa_json_get_string(body, "label", label, sizeof(label)) != 0 || !label[0]) {
@@ -749,11 +869,25 @@ static void fir_gui_handle_totp_init(int fd, const char *body) {
 
 static void fir_gui_handle_forge_bind(int fd, const char *body) {
     char in_p[512], out_p[512], seed[128];
+    memset(in_p, 0, sizeof(in_p));
+    memset(out_p, 0, sizeof(out_p));
+    memset(seed, 0, sizeof(seed));
     if (!body ||
         fir_2fa_json_get_string(body, "in", in_p, sizeof(in_p)) != 0 || !in_p[0] ||
         fir_2fa_json_get_string(body, "out", out_p, sizeof(out_p)) != 0 || !out_p[0] ||
         fir_2fa_json_get_string(body, "seed", seed, sizeof(seed)) != 0 || !seed[0]) {
+        fir_2fa_memzero(seed, sizeof(seed));
         fir_gui_send_json(fd, 400, "Bad Request", "{\"ok\":false,\"error\":\"in, out, and seed required\"}");
+        return;
+    }
+    if (!fir_gui_validate_path(in_p) || !fir_gui_validate_path(out_p)) {
+        fir_2fa_memzero(seed, sizeof(seed));
+        fir_gui_send_json(fd, 400, "Bad Request", "{\"ok\":false,\"error\":\"invalid path\"}");
+        return;
+    }
+    if (!fir_2fa_is_valid_hex64(seed)) {
+        fir_2fa_memzero(seed, sizeof(seed));
+        fir_gui_send_json(fd, 400, "Bad Request", "{\"ok\":false,\"error\":\"seed must be 64 hex characters\"}");
         return;
     }
     uint64_t fp = fir_forge_derive_fp(seed);
@@ -776,10 +910,21 @@ static void fir_gui_handle_build(int fd, FirGuiState *st, const char *body) {
     if (!body ||
         fir_2fa_json_get_string(body, "in", in_p, sizeof(in_p)) != 0 || !in_p[0] ||
         fir_2fa_json_get_string(body, "out", out_p, sizeof(out_p)) != 0 || !out_p[0]) {
+        fir_2fa_memzero(seed, sizeof(seed));
         fir_gui_send_json(fd, 400, "Bad Request", "{\"ok\":false,\"rc\":2,\"output\":\"in and out required\"}");
         return;
     }
+    if (!fir_gui_validate_path(in_p) || !fir_gui_validate_path(out_p)) {
+        fir_2fa_memzero(seed, sizeof(seed));
+        fir_gui_send_json(fd, 400, "Bad Request", "{\"ok\":false,\"rc\":2,\"output\":\"invalid path\"}");
+        return;
+    }
     (void)fir_2fa_json_get_string(body, "seed", seed, sizeof(seed));
+    if (seed[0] && !fir_2fa_is_valid_hex64(seed)) {
+        fir_2fa_memzero(seed, sizeof(seed));
+        fir_gui_send_json(fd, 400, "Bad Request", "{\"ok\":false,\"rc\":2,\"output\":\"seed must be 64 hex characters\"}");
+        return;
+    }
     int shield_max = fir_gui_json_get_bool(body, "shield_max", 0);
     int enc_strings = fir_gui_json_get_bool(body, "enc_strings", 0);
     int print_result = fir_gui_json_get_bool(body, "print_result", 0);
@@ -791,10 +936,6 @@ static void fir_gui_handle_build(int fd, FirGuiState *st, const char *body) {
     argv[ac++] = in_p;
     argv[ac++] = "-o";
     argv[ac++] = out_p;
-    if (seed[0]) {
-        argv[ac++] = "--seed";
-        argv[ac++] = seed;
-    }
     if (shield_max) argv[ac++] = "--shield=max";
     if (enc_strings) argv[ac++] = "--enc-strings";
     if (print_result) argv[ac++] = "--print-result";
@@ -806,6 +947,8 @@ static void fir_gui_handle_build(int fd, FirGuiState *st, const char *body) {
         fir_gui_send_json(fd, 500, "Internal Server Error", "{\"ok\":false,\"rc\":1,\"output\":\"pipe failed\"}");
         return;
     }
+    fir_gui_set_cloexec(pfd[0]);
+    fir_gui_set_cloexec(pfd[1]);
 
     pid_t pid = fork();
     if (pid < 0) {
@@ -816,24 +959,63 @@ static void fir_gui_handle_build(int fd, FirGuiState *st, const char *body) {
         return;
     }
     if (pid == 0) {
-        close(pfd[0]);
+        (void)setpgid(0, 0);
         (void)dup2(pfd[1], STDOUT_FILENO);
         (void)dup2(pfd[1], STDERR_FILENO);
-        close(pfd[1]);
+        long maxfd = sysconf(_SC_OPEN_MAX);
+        if (maxfd < 3 || maxfd > 4096) maxfd = 1024;
+        for (int f = 3; f < (int)maxfd; f++) close(f);
+        if (seed[0]) {
+            (void)setenv("JUDECCA_FORGE_SEED", seed, 1);
+            fir_2fa_memzero(seed, sizeof(seed));
+        } else {
+            (void)unsetenv("JUDECCA_FORGE_SEED");
+        }
         execv(st->self_exe, argv);
         _exit(127);
     }
 
+    (void)setpgid(pid, pid);
     close(pfd[1]);
     fir_2fa_memzero(seed, sizeof(seed));
+
+    struct timespec t_start;
+    clock_gettime(CLOCK_MONOTONIC, &t_start);
+    int timed_out = 0;
 
     char *raw = (char *)malloc(32768);
     size_t raw_len = 0;
     if (raw) {
         for (;;) {
+            struct timespec t_now;
+            clock_gettime(CLOCK_MONOTONIC, &t_now);
+            long elapsed_ms = (t_now.tv_sec - t_start.tv_sec) * 1000L +
+                              (t_now.tv_nsec - t_start.tv_nsec) / 1000000L;
+            long rem_ms = FIR_GUI_BUILD_TIMEOUT_MS - elapsed_ms;
+            if (rem_ms <= 0) {
+                timed_out = 1;
+                (void)kill(-pid, SIGKILL);
+                break;
+            }
+            struct pollfd pf;
+            pf.fd = pfd[0];
+            pf.events = POLLIN;
+            pf.revents = 0;
+            int pr = poll(&pf, 1, (int)rem_ms);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (pr == 0) {
+                timed_out = 1;
+                (void)kill(-pid, SIGKILL);
+                break;
+            }
             if (raw_len + 1 >= 32768) {
                 char drain[512];
-                if (read(pfd[0], drain, sizeof(drain)) <= 0) break;
+                ssize_t dn = read(pfd[0], drain, sizeof(drain));
+                if (dn < 0 && errno == EINTR) continue;
+                if (dn <= 0) break;
                 continue;
             }
             ssize_t n = read(pfd[0], raw + raw_len, 32767 - raw_len);
@@ -844,13 +1026,19 @@ static void fir_gui_handle_build(int fd, FirGuiState *st, const char *body) {
             if (n == 0) break;
             raw_len += (size_t)n;
         }
+        if (timed_out && raw_len + 32 < 32768) {
+            int tn = snprintf(raw + raw_len, 32768 - raw_len, "\n[build timed out after 60s]");
+            fir_gui_buf_advance(&raw_len, 32768, tn);
+        }
         raw[raw_len] = '\0';
+    } else {
+        (void)kill(-pid, SIGKILL);
     }
     close(pfd[0]);
 
     int wstatus = 0;
     while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
-    int rc = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : 128;
+    int rc = timed_out ? 124 : (WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : 128);
 
     char *esc = (char *)malloc(65536);
     char *resp = (char *)malloc(66000);
@@ -859,7 +1047,8 @@ static void fir_gui_handle_build(int fd, FirGuiState *st, const char *body) {
         int rn = snprintf(resp, 66000, "{\"ok\":%s,\"rc\":%d,\"output\":\"%s\"}",
                           rc == 0 ? "true" : "false", rc, esc);
         if (rn > 0) {
-            fir_gui_send_response(fd, 200, "OK", "application/json; charset=utf-8", NULL, resp, (size_t)rn);
+            size_t rlen = ((size_t)rn >= 66000u) ? 65999u : (size_t)rn;
+            fir_gui_send_response(fd, 200, "OK", "application/json; charset=utf-8", NULL, resp, rlen);
         }
     } else {
         fir_gui_send_json(fd, 500, "Internal Server Error", "{\"ok\":false,\"rc\":1,\"output\":\"oom\"}");
@@ -882,69 +1071,142 @@ static void fir_gui_handle_client(int cfd, FirGuiState *st) {
 
     char *buf = (char *)malloc(FIR_GUI_MAX_REQ_BUF + 1);
     if (!buf) return;
+    buf[0] = '\0';
     size_t len = 0;
     char *hdr_end = NULL;
     size_t content_len = 0;
+    size_t hdr_bytes = 0;
+
+    struct timespec t_start;
+    clock_gettime(CLOCK_MONOTONIC, &t_start);
 
     while (len < FIR_GUI_MAX_REQ_BUF) {
+        struct timespec t_now;
+        clock_gettime(CLOCK_MONOTONIC, &t_now);
+        long elapsed_ms = (t_now.tv_sec - t_start.tv_sec) * 1000L +
+                          (t_now.tv_nsec - t_start.tv_nsec) / 1000000L;
+        long rem_ms = (long)FIR_GUI_IO_TIMEOUT * 1000L - elapsed_ms;
+        if (rem_ms <= 0) {
+            fir_gui_send_json(cfd, 408, "Request Timeout", "{\"error\":\"timeout\"}");
+            goto cleanup;
+        }
+        struct pollfd pfd;
+        pfd.fd = cfd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, (int)rem_ms);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            goto cleanup;
+        }
+        if (pr == 0) {
+            fir_gui_send_json(cfd, 408, "Request Timeout", "{\"error\":\"timeout\"}");
+            goto cleanup;
+        }
+
         ssize_t n = recv(cfd, buf + len, FIR_GUI_MAX_REQ_BUF - len, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
-            free(buf);
-            return;
+            goto cleanup;
         }
         if (n == 0) break;
+        if (memchr(buf + len, '\0', (size_t)n) != NULL) {
+            fir_gui_send_json(cfd, 400, "Bad Request", "{\"error\":\"nul_in_request\"}");
+            goto cleanup;
+        }
         len += (size_t)n;
         buf[len] = '\0';
 
         if (!hdr_end) {
             hdr_end = strstr(buf, "\r\n\r\n");
-            if (hdr_end) {
-                /* Parse Content-Length case-insensitively */
+            if (!hdr_end) {
+                if (len > FIR_GUI_MAX_HDR) {
+                    fir_gui_send_json(cfd, 431, "Request Header Fields Too Large",
+                                      "{\"error\":\"headers_too_large\"}");
+                    goto cleanup;
+                }
+            } else {
+                hdr_bytes = (size_t)((hdr_end + 4) - buf);
+                if (hdr_bytes > FIR_GUI_MAX_HDR) {
+                    fir_gui_send_json(cfd, 431, "Request Header Fields Too Large",
+                                      "{\"error\":\"headers_too_large\"}");
+                    goto cleanup;
+                }
+                /* Strict Content-Length parsing (digits only, ERANGE, no duplicates) */
+                int seen_cl = 0;
                 const char *p = buf;
                 while (p < hdr_end) {
                     const char *le = strstr(p, "\r\n");
-                    if (!le || le > hdr_end) break;
+                    if (!le || le > hdr_end) le = hdr_end;
                     size_t ll = (size_t)(le - p);
-                    if (ll > 15 &&
-                        (p[0] == 'C' || p[0] == 'c') &&
-                        (p[1] == 'o' || p[1] == 'O') &&
-                        (p[2] == 'n' || p[2] == 'N') &&
-                        (p[3] == 't' || p[3] == 'T') &&
-                        (p[4] == 'e' || p[4] == 'E') &&
-                        (p[5] == 'n' || p[5] == 'N') &&
-                        (p[6] == 't' || p[6] == 'T') &&
-                        p[7] == '-' &&
-                        (p[8] == 'L' || p[8] == 'l') &&
-                        (p[9] == 'e' || p[9] == 'E') &&
-                        (p[10] == 'n' || p[10] == 'N') &&
-                        (p[11] == 'g' || p[11] == 'G') &&
-                        (p[12] == 't' || p[12] == 'T') &&
-                        (p[13] == 'h' || p[13] == 'H') &&
-                        p[14] == ':') {
-                        long cl = strtol(p + 15, NULL, 10);
-                        if (cl < 0 || cl > FIR_GUI_MAX_BODY) {
-                            fir_gui_send_json(cfd, 413, "Payload Too Large", "{\"error\":\"payload_too_large\"}");
-                            free(buf);
-                            return;
+                    if (ll > 15 && fir_gui_strncasecmp(p, "Content-Length:", 15) == 0) {
+                        if (seen_cl) {
+                            fir_gui_send_json(cfd, 400, "Bad Request",
+                                              "{\"error\":\"duplicate_content_length\"}");
+                            goto cleanup;
+                        }
+                        const char *v = p + 15;
+                        const char *ve = p + ll;
+                        while (v < ve && (*v == ' ' || *v == '\t')) v++;
+                        while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+                        if (v >= ve) {
+                            fir_gui_send_json(cfd, 400, "Bad Request",
+                                              "{\"error\":\"invalid_content_length\"}");
+                            goto cleanup;
+                        }
+                        for (const char *d = v; d < ve; d++) {
+                            if (!isdigit((unsigned char)*d)) {
+                                fir_gui_send_json(cfd, 400, "Bad Request",
+                                                  "{\"error\":\"invalid_content_length\"}");
+                                goto cleanup;
+                            }
+                        }
+                        char cl_tmp[32];
+                        size_t cl_len = (size_t)(ve - v);
+                        if (cl_len >= sizeof(cl_tmp)) {
+                            fir_gui_send_json(cfd, 413, "Payload Too Large",
+                                              "{\"error\":\"payload_too_large\"}");
+                            goto cleanup;
+                        }
+                        memcpy(cl_tmp, v, cl_len);
+                        cl_tmp[cl_len] = '\0';
+                        errno = 0;
+                        char *endp = NULL;
+                        unsigned long cl = strtoul(cl_tmp, &endp, 10);
+                        if (errno == ERANGE || !endp || *endp != '\0') {
+                            fir_gui_send_json(cfd, 400, "Bad Request",
+                                              "{\"error\":\"invalid_content_length\"}");
+                            goto cleanup;
+                        }
+                        if (cl > FIR_GUI_MAX_BODY || hdr_bytes + cl > FIR_GUI_MAX_REQ_BUF) {
+                            fir_gui_send_json(cfd, 413, "Payload Too Large",
+                                              "{\"error\":\"payload_too_large\"}");
+                            goto cleanup;
                         }
                         content_len = (size_t)cl;
-                        break;
+                        seen_cl = 1;
                     }
+                    if (le >= hdr_end) break;
                     p = le + 2;
                 }
             }
         }
         if (hdr_end) {
-            size_t hdr_bytes = (size_t)((hdr_end + 4) - buf);
             if (len >= hdr_bytes + content_len) break;
         }
     }
 
     if (!hdr_end) {
         fir_gui_send_json(cfd, 400, "Bad Request", "{\"error\":\"malformed_http\"}");
-        free(buf);
-        return;
+        goto cleanup;
+    }
+    if (len < hdr_bytes + content_len) {
+        fir_gui_send_json(cfd, 400, "Bad Request", "{\"error\":\"truncated_body\"}");
+        goto cleanup;
+    }
+    if (memchr(buf, '\0', len) != NULL) {
+        fir_gui_send_json(cfd, 400, "Bad Request", "{\"error\":\"nul_in_request\"}");
+        goto cleanup;
     }
 
     char method[16], raw_target[512];
@@ -952,8 +1214,7 @@ static void fir_gui_handle_client(int cfd, FirGuiState *st) {
     memset(raw_target, 0, sizeof(raw_target));
     if (sscanf(buf, "%15s %511s", method, raw_target) != 2) {
         fir_gui_send_json(cfd, 400, "Bad Request", "{\"error\":\"bad_request_line\"}");
-        free(buf);
-        return;
+        goto cleanup;
     }
 
     char *qmark = strchr(raw_target, '?');
@@ -966,26 +1227,64 @@ static void fir_gui_handle_client(int cfd, FirGuiState *st) {
     const char *first_crlf = strstr(buf, "\r\n");
     const char *headers = first_crlf ? (first_crlf + 2) : "";
     char *body = hdr_end + 4;
-    size_t hdr_bytes = (size_t)(body - buf);
-    if (hdr_bytes + content_len <= len) {
-        body[content_len] = '\0';
+    body[content_len] = '\0';
+
+    /* Strict Host, Origin, and Sec-Fetch-Site protection (DNS rebinding & CSRF) */
+    char host_hdr[128];
+    int has_host = fir_gui_get_header(headers, hdr_end, "Host", host_hdr, sizeof(host_hdr));
+    if (has_host != 1 || !fir_gui_host_allowed(host_hdr, st)) {
+        fir_gui_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_host\"}");
+        goto cleanup;
+    }
+
+    char origin_hdr[256];
+    int has_origin = fir_gui_get_header(headers, hdr_end, "Origin", origin_hdr, sizeof(origin_hdr));
+    if (has_origin == -2 ||
+        (has_origin == 1 &&
+         (fir_gui_strncasecmp(origin_hdr, "http://", 7) != 0 ||
+          !fir_gui_host_allowed(origin_hdr + 7, st)))) {
+        fir_gui_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_origin\"}");
+        goto cleanup;
+    }
+
+    char sfs_hdr[64];
+    int has_sfs = fir_gui_get_header(headers, hdr_end, "Sec-Fetch-Site", sfs_hdr, sizeof(sfs_hdr));
+    if (has_sfs == -2 ||
+        (has_sfs == 1 &&
+         fir_gui_strcasecmp(sfs_hdr, "same-origin") != 0 &&
+         fir_gui_strcasecmp(sfs_hdr, "none") != 0)) {
+        fir_gui_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_fetch_site\"}");
+        goto cleanup;
+    }
+
+    /* Require Content-Type: application/json on POST /request and POST /api/ routes */
+    if (strcmp(method, "POST") == 0 &&
+        (strcmp(path, "/request") == 0 || strncmp(path, "/api/", 5) == 0)) {
+        char ct_hdr[128];
+        int has_ct = fir_gui_get_header(headers, hdr_end, "Content-Type", ct_hdr, sizeof(ct_hdr));
+        int ct_ok = (has_ct == 1 &&
+                     fir_gui_strncasecmp(ct_hdr, "application/json", 16) == 0 &&
+                     (ct_hdr[16] == '\0' || ct_hdr[16] == ';' ||
+                      ct_hdr[16] == ' ' || ct_hdr[16] == '\t'));
+        if (!ct_ok) {
+            fir_gui_send_json(cfd, 415, "Unsupported Media Type",
+                              "{\"error\":\"content_type_must_be_json\"}");
+            goto cleanup;
+        }
     }
 
     /* Public endpoints */
     if (strcmp(method, "GET") == 0 && strcmp(path, "/") == 0) {
         fir_gui_serve_index(cfd);
-        free(buf);
-        return;
+        goto cleanup;
     }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/request") == 0) {
         fir_gui_handle_request_2fa(cfd, st, body);
-        free(buf);
-        return;
+        goto cleanup;
     }
     if (strcmp(method, "GET") == 0 && strcmp(path, "/poll") == 0) {
         fir_gui_handle_poll_2fa(cfd, st, query);
-        free(buf);
-        return;
+        goto cleanup;
     }
 
     /* Authenticated admin endpoints */
@@ -999,14 +1298,12 @@ static void fir_gui_handle_client(int cfd, FirGuiState *st) {
 
     if (!is_admin_route) {
         fir_gui_send_json(cfd, 404, "Not Found", "{\"error\":\"not_found\"}");
-        free(buf);
-        return;
+        goto cleanup;
     }
 
     if (!fir_gui_check_auth(headers, st->admin_token)) {
         fir_gui_send_json(cfd, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
-        free(buf);
-        return;
+        goto cleanup;
     }
 
     if (strcmp(path, "/approve") == 0) {
@@ -1023,7 +1320,8 @@ static void fir_gui_handle_client(int cfd, FirGuiState *st) {
         fir_gui_handle_build(cfd, st, body);
     }
 
-    fir_2fa_memzero(buf, len);
+cleanup:
+    fir_2fa_memzero(buf, FIR_GUI_MAX_REQ_BUF);
     free(buf);
 }
 
@@ -1061,8 +1359,12 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
             share_arg = argv[++i];
         } else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
             st.ttl = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--web") == 0) {
+            /* already in web GUI mode; accept as defense-in-depth */
+        } else if (strcmp(argv[i], "--lang") == 0 && i + 1 < argc) {
+            ++i;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("usage: %s gui [--bind 127.0.0.1:19455] [--port 19455] [--share-hex <64-hex>] [--ttl 300]\n",
+            printf("usage: %s gui [--web] [--bind 127.0.0.1:19455] [--port 19455] [--share-hex <64-hex>] [--ttl 300] [--lang ko|en|ja]\n",
                    self_exe ? self_exe : "judeccaFIR");
             return 0;
         } else {
@@ -1121,12 +1423,17 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
         fir_2fa_memzero(tbytes, sizeof(tbytes));
     }
 
+#ifdef SOCK_CLOEXEC
+    int sfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
+#endif
     if (sfd < 0) {
         perror("socket");
         fir_2fa_memzero(&st, sizeof(st));
         return 1;
     }
+    fir_gui_set_cloexec(sfd);
     int one = 1;
     (void)setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 
@@ -1175,6 +1482,7 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
             if (errno == EINTR) continue;
             break;
         }
+        fir_gui_set_cloexec(cfd);
         fir_gui_handle_client(cfd, &st);
         close(cfd);
     }

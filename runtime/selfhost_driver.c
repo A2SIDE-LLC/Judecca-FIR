@@ -1389,9 +1389,12 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s transpile <in> <jud|j9|ghost> <out>\n"
         "  %s forge-seal <real> <decoy> <seed64hex> <out.j9>\n"
         "  %s forge-unseal <sealed.j9> <seed64hex> <out>\n"
-        "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>] -o <out>\n"
-        "  %s build <in> -o <out> --fir [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n"
-        "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>]\n"
+        "  %s forge-bind <in> <out> --seed <64-hex>\n"
+        "  %s forge-unbind <in> <out> --seed <64-hex>\n"
+        "  %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n"
+        "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] -o <out>\n"
+        "  %s build <in> -o <out> --fir [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--fir-lease <host:port> --fir-key-hex <64-hex>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
+        "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>]\n"
         "  %s stdlib-table <seed-hex>\n"
         "  %s firl-serve --bind <addr:port> --key-hex <64-hex> [--max-requests N]\n"
         "  %s check <file> [--json]\n"
@@ -1405,22 +1408,23 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s --help | -h | help\n"
         "  %s --version\n",
         prog, prog, prog, prog, prog, prog, prog, prog,
-        prog, prog, prog, prog, prog,
+        prog, prog, prog, prog, prog, prog, prog, prog,
         prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
+    const char *prog = (argc > 0 && argv && argv[0]) ? argv[0] : "judeccaFIR";
     if (argc < 2) {
         if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
-            return fir_cmd_wizard(argv[0]);
+            return fir_cmd_wizard(prog);
         }
-        print_usage(stderr, argv[0]);
+        print_usage(stderr, prog);
         return 2;
     }
     if (strcmp(argv[1], "--help") == 0 ||
         strcmp(argv[1], "-h") == 0 ||
         strcmp(argv[1], "help") == 0) {
-        print_usage(stdout, argv[0]);
+        print_usage(stdout, prog);
         return 0;
     }
     if (strcmp(argv[1], "styx") == 0 || strcmp(argv[1], "pkg") == 0) {
@@ -1501,10 +1505,13 @@ int main(int argc, char **argv) {
             } else if (strcmp(argv[i], "--2fa-timeout") == 0 && i + 1 < argc) {
                 tfa_timeout = atoi(argv[++i]);
                 if (tfa_timeout < 5) tfa_timeout = 5;
-            } else {
-                if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
-                    seed_str_opt = argv[i + 1];
+            } else if (strcmp(argv[i], "--seed") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "error: --seed requires a 64-hex argument\n");
+                    return 2;
                 }
+                seed_str_opt = argv[++i];
+            } else {
                 if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
                     embed_out_path = argv[i + 1];
                     filtered_argv[fa++] = argv[i++];
@@ -1516,7 +1523,7 @@ int main(int argc, char **argv) {
                     filtered_argv[fa++] = argv[i];
                     continue;
                 } else if ((strcmp(argv[i], "--target") == 0 || strcmp(argv[i], "--function") == 0 ||
-                            strcmp(argv[i], "--seed") == 0 || strcmp(argv[i], "--fir-lease") == 0 ||
+                            strcmp(argv[i], "--fir-lease") == 0 ||
                             strcmp(argv[i], "--fir-key-hex") == 0) && i + 1 < argc) {
                     filtered_argv[fa++] = argv[i++];
                     filtered_argv[fa++] = argv[i];
@@ -1525,6 +1532,20 @@ int main(int argc, char **argv) {
                 if (argv[i][0] != '-' && input_arg_idx < 0) input_arg_idx = fa;
                 filtered_argv[fa++] = argv[i];
             }
+        }
+        if (tfa_vault && tfa_discord) {
+            fprintf(stderr, "error: --2fa-local and --2fa-discord cannot be used together\n");
+            return 2;
+        }
+        if (!seed_str_opt && !tfa_vault && !tfa_discord) {
+            const char *env_seed = getenv("JUDECCA_FORGE_SEED");
+            if (env_seed && env_seed[0]) {
+                seed_str_opt = env_seed;
+            }
+        }
+        if (seed_str_opt && !fir_2fa_is_valid_hex64(seed_str_opt)) {
+            fprintf(stderr, "error: --seed / JUDECCA_FORGE_SEED must be 64 hex characters\n");
+            return 2;
         }
         if (tfa_vault) {
             if (!tfa_pin || !tfa_pin[0]) {
@@ -1645,10 +1666,22 @@ int main(int argc, char **argv) {
     if ((strcmp(argv[1], "forge-bind") == 0 || strcmp(argv[1], "forge-unbind") == 0) && argc >= 4) {
         int do_unbind = (strcmp(argv[1], "forge-unbind") == 0);
         const char *in_p = argv[2], *out_p = argv[3], *seed_hex = NULL;
+        if (!in_p || !in_p[0] || in_p[0] == '-' || !out_p || !out_p[0] || out_p[0] == '-') {
+            fprintf(stderr, "error: invalid file path (must not start with '-')\n");
+            return 2;
+        }
         for (int i = 4; i + 1 < argc; i++) {
             if (strcmp(argv[i], "--seed") == 0) seed_hex = argv[++i];
         }
-        if (!seed_hex) { fprintf(stderr, "usage: %s %s <in> <out> --seed <hex>\n", argv[0], argv[1]); return 2; }
+        if (!seed_hex || !seed_hex[0]) {
+            const char *env_seed = getenv("JUDECCA_FORGE_SEED");
+            if (env_seed && env_seed[0]) seed_hex = env_seed;
+        }
+        if (!seed_hex) { fprintf(stderr, "usage: %s %s <in> <out> --seed <64-hex>\n", prog, argv[1]); return 2; }
+        if (!fir_2fa_is_valid_hex64(seed_hex)) {
+            fprintf(stderr, "error: --seed must be 64 hex characters\n");
+            return 2;
+        }
         uint64_t fp = fir_forge_derive_fp(seed_hex);
         int rc = do_unbind ? fir_forge_unbind_file(in_p, out_p, fp) : fir_forge_bind_file(in_p, out_p, fp);
         if (rc != 0) { fprintf(stderr, "%s failed\n", argv[1]); return 1; }
@@ -1657,12 +1690,16 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "forge-2fa-init") == 0 && argc >= 3) {
         const char *vpath = argv[2], *pin = NULL, *label = "judecca";
+        if (!vpath || !vpath[0] || vpath[0] == '-') {
+            fprintf(stderr, "error: invalid vault path (must not start with '-')\n");
+            return 2;
+        }
         for (int i = 3; i + 1 < argc; i++) {
             if (strcmp(argv[i], "--pin") == 0) pin = argv[++i];
             else if (strcmp(argv[i], "--label") == 0) label = argv[++i];
         }
         if (!pin || !pin[0]) pin = getenv("JUDECCA_2FA_PIN");
-        if (!pin || !pin[0]) { fprintf(stderr, "usage: %s forge-2fa-init <vault_path> --pin <pin> [--label <name>] (or JUDECCA_2FA_PIN)\n", argv[0]); return 2; }
+        if (!pin || !pin[0]) { fprintf(stderr, "usage: %s forge-2fa-init <vault_path> --pin <pin> [--label <name>] (or JUDECCA_2FA_PIN)\n", prog); return 2; }
         char uri[512], seed_hex[128];
         if (fir_2fa_init_vault(vpath, label, pin, uri, sizeof(uri), seed_hex, sizeof(seed_hex)) != 0) {
             fir_2fa_memzero(uri, sizeof(uri));
@@ -1676,10 +1713,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(argv[1], "gui") == 0) {
-        return fir_cmd_native_gui(argc, argv, argv[0]);
+        return fir_cmd_native_gui(argc, argv, prog);
     }
     if (strcmp(argv[1], "wizard") == 0 || strcmp(argv[1], "tui") == 0) {
-        return fir_cmd_wizard(argv[0]);
+        return fir_cmd_wizard(prog);
     }
     if (strcmp(argv[1], "bindgen") == 0 && argc >= 4) {
         const char *hdr = argv[2], *lib = argv[3], *out_p = NULL;
@@ -1729,6 +1766,10 @@ int main(int argc, char **argv) {
                 fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
                 return 2;
             }
+        }
+        if (!has_explicit_seed && seed_str_opt && seed_str_opt[0]) {
+            explicit_seed = strtoull(seed_str_opt, NULL, 16);
+            has_explicit_seed = 1;
         }
         if (!in_path || (!do_run && !out_path)) {
             fprintf(stderr, "build/run requires input path (and -o <out> for build)\n");

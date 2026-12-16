@@ -7,7 +7,7 @@
  * Emits 100% W3C WebAssembly 1.0 spec-compliant .wasm binaries with:
  *   - Personal Forge (FIRF1) 2-step ARX/XOR key-bound constant obfuscation & fir_forge_id()
  *   - Silent domain-bound decoy gate: fir_entry(domain_hash), fir_decoy_guard(expected), fir_protect_mix(x)
- *   - Canvas 2D / Optional WebGL2 / Input Host Bridge: web_clear, web_rect, web_log, web_domain_hash, web_text
+ *   - Canvas 2D / Optional WebGL2 / Input Host Bridge: web_clear, web_rect, web_log, web_domain_hash, web_text, web_circle, web_line, web_tri, web_alpha
  *   - Safe linear memory & typed array helpers: web_mem_set/get, web_arr_set/get, web_slot_add
  *   - Optional --web-out <dir> minimal HTML + JS loader bundle (with optional fir_frame rAF loop)
  *   - W3C Custom Section appender: fir_wasm_append_custom_section()
@@ -535,32 +535,40 @@ static int wlex_expect(WLexer *lx, WTokKind k, const char *what) {
  *   2: env.web_log(i64)
  *   3: env.web_domain_hash() -> i64
  *   4: env.web_text(i32, i32, i64, i32)
- *   5: internal $fir_get_domain_hash() -> i64
- *   6: export fir_forge_id() -> i64
- *   7: internal $fir_mem_get(i64) -> i64
- *   8: internal $fir_mem_set(i64, i64) -> i64
- *   9: internal $fir_protect_mix(i64) -> i64
- *   10: internal $fir_arr_get(i64) -> i64
- *   11: internal $fir_arr_set(i64, i64) -> i64
- *   12: internal $fir_slot_add(i64, i64) -> i64
- *   13 .. 13+n-1: user functions
- *   13+n: export fir_entry(i64) -> i64
+ *   5: env.web_circle(i32, i32, i32, i32)
+ *   6: env.web_line(i32, i32, i32, i32, i32, i32)
+ *   7: env.web_tri(i32, i32, i32, i32, i32, i32, i32)
+ *   8: env.web_alpha(i32)
+ *   9: internal $fir_get_domain_hash() -> i64
+ *   10: export fir_forge_id() -> i64
+ *   11: internal $fir_mem_get(i64) -> i64
+ *   12: internal $fir_mem_set(i64, i64) -> i64
+ *   13: internal $fir_protect_mix(i64) -> i64
+ *   14: internal $fir_arr_get(i64) -> i64
+ *   15: internal $fir_arr_set(i64, i64) -> i64
+ *   16: internal $fir_slot_add(i64, i64) -> i64
+ *   17 .. 17+n-1: user functions
+ *   17+n: export fir_entry(i64) -> i64
  */
 #define WASM_FN_WEB_CLEAR       0u
 #define WASM_FN_WEB_RECT        1u
 #define WASM_FN_WEB_LOG         2u
 #define WASM_FN_ENV_DOMAIN_HASH 3u
 #define WASM_FN_WEB_TEXT        4u
-#define WASM_FN_GET_DOMAIN_HASH 5u
-#define WASM_FN_FORGE_ID        6u
-#define WASM_FN_MEM_GET         7u
-#define WASM_FN_MEM_SET         8u
-#define WASM_FN_PROTECT_MIX     9u
-#define WASM_FN_ARR_GET         10u
-#define WASM_FN_ARR_SET         11u
-#define WASM_FN_SLOT_ADD        12u
-#define WASM_FN_USER_BASE       13u
-#define WASM_TYPE_I64_BASE      4u
+#define WASM_FN_WEB_CIRCLE      5u
+#define WASM_FN_WEB_LINE        6u
+#define WASM_FN_WEB_TRI         7u
+#define WASM_FN_WEB_ALPHA       8u
+#define WASM_FN_GET_DOMAIN_HASH 9u
+#define WASM_FN_FORGE_ID        10u
+#define WASM_FN_MEM_GET         11u
+#define WASM_FN_MEM_SET         12u
+#define WASM_FN_PROTECT_MIX     13u
+#define WASM_FN_ARR_GET         14u
+#define WASM_FN_ARR_SET         15u
+#define WASM_FN_SLOT_ADD        16u
+#define WASM_FN_USER_BASE       17u
+#define WASM_TYPE_I64_BASE      7u
 
 typedef struct {
     char name[128];
@@ -813,6 +821,63 @@ static void wparse_primary_inner(WCompiler *c, WLexer *lx, WasmBuf *code) {
                 wlex_expect(lx, WTOK_RPAREN, "')'");
                 wasm_buf_push(code, 0x10); /* call */
                 wasm_buf_uleb32(code, WASM_FN_WEB_TEXT);
+                wasm_buf_push(code, 0x42); /* i64.const 0 */
+                wasm_buf_sleb64(code, 0);
+                return;
+            }
+
+            /* Built-in: web_circle(x, y, r, rgb) */
+            if (strcmp(name, "web_circle") == 0) {
+                for (int a = 0; a < 4; a++) {
+                    if (a > 0) wlex_expect(lx, WTOK_COMMA, "','");
+                    wparse_expr(c, lx, code);
+                    wasm_buf_push(code, 0xa7); /* i32.wrap_i64 */
+                }
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_WEB_CIRCLE);
+                wasm_buf_push(code, 0x42); /* i64.const 0 */
+                wasm_buf_sleb64(code, 0);
+                return;
+            }
+
+            /* Built-in: web_line(x1, y1, x2, y2, w, rgb) */
+            if (strcmp(name, "web_line") == 0) {
+                for (int a = 0; a < 6; a++) {
+                    if (a > 0) wlex_expect(lx, WTOK_COMMA, "','");
+                    wparse_expr(c, lx, code);
+                    wasm_buf_push(code, 0xa7); /* i32.wrap_i64 */
+                }
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_WEB_LINE);
+                wasm_buf_push(code, 0x42); /* i64.const 0 */
+                wasm_buf_sleb64(code, 0);
+                return;
+            }
+
+            /* Built-in: web_tri(x1, y1, x2, y2, x3, y3, rgb) */
+            if (strcmp(name, "web_tri") == 0) {
+                for (int a = 0; a < 7; a++) {
+                    if (a > 0) wlex_expect(lx, WTOK_COMMA, "','");
+                    wparse_expr(c, lx, code);
+                    wasm_buf_push(code, 0xa7); /* i32.wrap_i64 */
+                }
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_WEB_TRI);
+                wasm_buf_push(code, 0x42); /* i64.const 0 */
+                wasm_buf_sleb64(code, 0);
+                return;
+            }
+
+            /* Built-in: web_alpha(a_255) */
+            if (strcmp(name, "web_alpha") == 0) {
+                wparse_expr(c, lx, code);
+                wasm_buf_push(code, 0xa7); /* i32.wrap_i64 */
+                wlex_expect(lx, WTOK_RPAREN, "')'");
+                wasm_buf_push(code, 0x10); /* call */
+                wasm_buf_uleb32(code, WASM_FN_WEB_ALPHA);
                 wasm_buf_push(code, 0x42); /* i64.const 0 */
                 wasm_buf_sleb64(code, 0);
                 return;
@@ -1753,7 +1818,25 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
         wasm_buf_push(&sec, 0x7f);
         wasm_buf_uleb32(&sec, 0);
 
-        /* Types 4..4+max_arity: (i64 x arity) -> (i64) */
+        /* Type 4: (i32, i32, i32, i32) -> ()  [env.web_circle] */
+        wasm_buf_push(&sec, 0x60);
+        wasm_buf_uleb32(&sec, 4);
+        for (int k = 0; k < 4; k++) wasm_buf_push(&sec, 0x7f);
+        wasm_buf_uleb32(&sec, 0);
+
+        /* Type 5: (i32, i32, i32, i32, i32, i32) -> ()  [env.web_line] */
+        wasm_buf_push(&sec, 0x60);
+        wasm_buf_uleb32(&sec, 6);
+        for (int k = 0; k < 6; k++) wasm_buf_push(&sec, 0x7f);
+        wasm_buf_uleb32(&sec, 0);
+
+        /* Type 6: (i32, i32, i32, i32, i32, i32, i32) -> ()  [env.web_tri] */
+        wasm_buf_push(&sec, 0x60);
+        wasm_buf_uleb32(&sec, 7);
+        for (int k = 0; k < 7; k++) wasm_buf_push(&sec, 0x7f);
+        wasm_buf_uleb32(&sec, 0);
+
+        /* Types 7..7+max_arity: (i64 x arity) -> (i64) */
         for (uint32_t ar = 0; ar <= max_arity; ar++) {
             wasm_buf_push(&sec, 0x60);
             wasm_buf_uleb32(&sec, ar);
@@ -1765,11 +1848,11 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
         wasm_buf_free(&sec);
     }
 
-    /* Section 2: Import (5 functions from "env") */
+    /* Section 2: Import (9 functions from "env") */
     {
         WasmBuf sec;
         wasm_buf_init(&sec);
-        wasm_buf_uleb32(&sec, 5);
+        wasm_buf_uleb32(&sec, 9);
 
         wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_clear");
         wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 0);
@@ -1785,6 +1868,18 @@ static int fir_compile_to_wasm_ex(const char *src, size_t src_len, WasmBuf *out_
 
         wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_text");
         wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 3);
+
+        wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_circle");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 4);
+
+        wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_line");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 5);
+
+        wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_tri");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 6);
+
+        wasm_buf_str(&sec, "env"); wasm_buf_str(&sec, "web_alpha");
+        wasm_buf_push(&sec, 0x00); wasm_buf_uleb32(&sec, 0);
 
         wasm_emit_section(out_wasm, 2, &sec);
         wasm_buf_free(&sec);
@@ -2520,6 +2615,36 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "        ctx.textBaseline = 'top';\n"
             "        ctx.fillText(val.toString(), x, y);\n"
             "      },\n"
+            "      web_circle(x, y, r, rgb) {\n"
+            "        if (!ctx || r <= 0) return;\n"
+            "        ctx.beginPath();\n"
+            "        ctx.arc(x, y, r, 0, Math.PI * 2);\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.fill();\n"
+            "      },\n"
+            "      web_line(x1, y1, x2, y2, w, rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.beginPath();\n"
+            "        ctx.moveTo(x1, y1);\n"
+            "        ctx.lineTo(x2, y2);\n"
+            "        ctx.lineWidth = w > 0 ? w : 1;\n"
+            "        ctx.strokeStyle = rgbHex(rgb);\n"
+            "        ctx.stroke();\n"
+            "      },\n"
+            "      web_tri(x1, y1, x2, y2, x3, y3, rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.beginPath();\n"
+            "        ctx.moveTo(x1, y1);\n"
+            "        ctx.lineTo(x2, y2);\n"
+            "        ctx.lineTo(x3, y3);\n"
+            "        ctx.closePath();\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.fill();\n"
+            "      },\n"
+            "      web_alpha(a) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.globalAlpha = Math.max(0, Math.min(255, a)) / 255;\n"
+            "      },\n"
             "      web_domain_hash() {\n"
             "        return domainHash;\n"
             "      }\n"
@@ -2649,6 +2774,36 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "        ctx.font = 'bold 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';\n"
             "        ctx.textBaseline = 'top';\n"
             "        ctx.fillText(val.toString(), x, y);\n"
+            "      },\n"
+            "      web_circle(x, y, r, rgb) {\n"
+            "        if (!ctx || r <= 0) return;\n"
+            "        ctx.beginPath();\n"
+            "        ctx.arc(x, y, r, 0, Math.PI * 2);\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.fill();\n"
+            "      },\n"
+            "      web_line(x1, y1, x2, y2, w, rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.beginPath();\n"
+            "        ctx.moveTo(x1, y1);\n"
+            "        ctx.lineTo(x2, y2);\n"
+            "        ctx.lineWidth = w > 0 ? w : 1;\n"
+            "        ctx.strokeStyle = rgbHex(rgb);\n"
+            "        ctx.stroke();\n"
+            "      },\n"
+            "      web_tri(x1, y1, x2, y2, x3, y3, rgb) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.beginPath();\n"
+            "        ctx.moveTo(x1, y1);\n"
+            "        ctx.lineTo(x2, y2);\n"
+            "        ctx.lineTo(x3, y3);\n"
+            "        ctx.closePath();\n"
+            "        ctx.fillStyle = rgbHex(rgb);\n"
+            "        ctx.fill();\n"
+            "      },\n"
+            "      web_alpha(a) {\n"
+            "        if (!ctx) return;\n"
+            "        ctx.globalAlpha = Math.max(0, Math.min(255, a)) / 255;\n"
             "      },\n"
             "      web_domain_hash() {\n"
             "        return domainHash;\n"

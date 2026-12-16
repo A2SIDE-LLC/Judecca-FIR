@@ -1,6 +1,6 @@
 /*
  * fir_tui_wizard.c — Beginner-friendly, zero-dependency, pure-C99 Interactive
- * Terminal Wizard (TUI) for JUDECCA FIR v1.3.9 (`judeccaFIR` / `judeccaFIR wizard`).
+ * Terminal Wizard (TUI) for JUDECCA FIR v1.4.0 (`judeccaFIR` / `judeccaFIR wizard`).
  *
  * Designed to be included directly into runtime/selfhost_driver.c or compiled
  * standalone. Uses only POSIX fork()/execv() — zero system() or popen() calls.
@@ -14,13 +14,26 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+
+#ifndef FIR_2FA_C_INCLUDED
+static void fir_2fa_memzero(void *ptr, size_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    while (len--) {
+        *p++ = 0;
+    }
+}
+#endif
 
 extern int fir_cmd_native_gui(int argc, char **argv, const char *self_exe);
 
@@ -33,7 +46,7 @@ extern int fir_cmd_native_gui(int argc, char **argv, const char *self_exe);
 #define FIR_WIZ_BOLD    "\033[1m"
 #define FIR_WIZ_RESET   "\033[0m"
 
-#define FIR_WIZ_VERSION   "v1.3.9"
+#define FIR_WIZ_VERSION   "v1.4.0"
 #define FIR_WIZ_MAX_FILES 64
 #define FIR_WIZ_PATH_MAX  256
 
@@ -158,7 +171,7 @@ static const FirWizStrings k_fir_wiz_str[3] = {
         "보호 수준 선택 [1-3, 기본 1]",
         "실행한 CLI 명령",
         "빌드 성공!",
-        "빌드 실패 (종료 코드",
+        "빌드 실패",
         "지금 빌드된 바이너리를 실행할까요? [Y/n]",
         "실행 결과:",
         "프로그램 종료 코드",
@@ -228,7 +241,7 @@ static const FirWizStrings k_fir_wiz_str[3] = {
         "Protection level [1-3, default 1]",
         "Exact CLI command",
         "Build succeeded!",
-        "Build failed (exit code",
+        "Build failed",
         "Run the compiled binary now? [Y/n]",
         "Program output:",
         "Program exit code",
@@ -298,7 +311,7 @@ static const FirWizStrings k_fir_wiz_str[3] = {
         "保護レベル [1-3, 既定 1]",
         "実行した CLI コマンド",
         "ビルド成功！",
-        "ビルド失敗 (終了コード",
+        "ビルド失敗",
         "今すぐビルドしたバイナリを実行しますか？ [Y/n]",
         "実行結果:",
         "プログラム終了コード",
@@ -330,13 +343,6 @@ static const FirWizStrings k_fir_wiz_str[3] = {
         "CLI ヘルプ (--help)"
     }
 };
-
-static void fir_wiz_memzero(void *ptr, size_t n) {
-    volatile unsigned char *p = (volatile unsigned char *)ptr;
-    while (n--) {
-        *p++ = 0;
-    }
-}
 
 static int fir_wiz_contains_ci(const char *haystack, const char *needle) {
     size_t nlen;
@@ -403,11 +409,11 @@ static int fir_wiz_pause(FirWizLang lang) {
     return fir_wiz_read_line(dummy, sizeof(dummy)) >= 0;
 }
 
-/* Reject empty, leading '-', '..', control chars, or overly long paths. */
+/* Reject empty, leading '-', leading '/', '..', control chars, or overly long paths. */
 static int fir_wiz_valid_path(const char *path) {
     size_t len;
     if (!path || !path[0]) return 0;
-    if (path[0] == '-') return 0;
+    if (path[0] == '-' || path[0] == '/') return 0;
     if (strstr(path, "..") != NULL) return 0;
     len = strlen(path);
     if (len >= FIR_WIZ_PATH_MAX - 24) return 0;
@@ -440,12 +446,12 @@ static int fir_wiz_gen_seed64(char out[65]) {
         if (r < 0) {
             if (errno == EINTR) continue;
             close(fd);
-            fir_wiz_memzero(raw, sizeof(raw));
+            fir_2fa_memzero(raw, sizeof(raw));
             return -1;
         }
         if (r == 0) {
             close(fd);
-            fir_wiz_memzero(raw, sizeof(raw));
+            fir_2fa_memzero(raw, sizeof(raw));
             return -1;
         }
         got += (size_t)r;
@@ -456,7 +462,7 @@ static int fir_wiz_gen_seed64(char out[65]) {
         out[i * 2 + 1] = hex[raw[i] & 0x0f];
     }
     out[64] = '\0';
-    fir_wiz_memzero(raw, sizeof(raw));
+    fir_2fa_memzero(raw, sizeof(raw));
     return 0;
 }
 
@@ -479,9 +485,11 @@ static int fir_wiz_scan_sources(char files[][FIR_WIZ_PATH_MAX], int max_files) {
     if (!dir) return 0;
     while ((ent = readdir(dir)) != NULL && count < max_files) {
         const char *name = ent->d_name;
+        struct stat sb;
         if (name[0] == '.' || name[0] == '-') continue;
         if (!fir_wiz_has_jds_ext(name)) continue;
         if (!fir_wiz_valid_path(name)) continue;
+        if (lstat(name, &sb) != 0 || !S_ISREG(sb.st_mode)) continue;
         snprintf(files[count], FIR_WIZ_PATH_MAX, "%s", name);
         count++;
     }
@@ -527,10 +535,19 @@ static void fir_wiz_print_cmd(FirWizLang lang, char *const argv[]) {
     fflush(stdout);
 }
 
+static int64_t fir_wiz_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+#define FIR_WIZ_EXEC_TIMEOUT_MS 30000
+
 /* Execute a child process strictly with fork() + execv() — zero system()/popen(). */
 static int fir_wiz_run_exec(const char *exe, char *const argv[]) {
     pid_t pid;
     int status = 0;
+    int64_t deadline;
     fflush(stdout);
     fflush(stderr);
     pid = fork();
@@ -539,13 +556,34 @@ static int fir_wiz_run_exec(const char *exe, char *const argv[]) {
         return 127;
     }
     if (pid == 0) {
+        (void)setpgid(0, 0);
+        for (int fd = 3; fd < 1024; fd++) {
+            close(fd);
+        }
         execv(exe, argv);
         perror("execv");
         _exit(127);
     }
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno == EINTR) continue;
-        return 127;
+    (void)setpgid(pid, pid);
+    deadline = fir_wiz_now_ms() + FIR_WIZ_EXEC_TIMEOUT_MS;
+    for (;;) {
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return 127;
+        }
+        if (w == pid) break;
+        if (fir_wiz_now_ms() >= deadline) {
+            (void)kill(-pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            return 124;
+        }
+        {
+            struct timespec slp;
+            slp.tv_sec = 0;
+            slp.tv_nsec = 20000000L; /* 20ms */
+            nanosleep(&slp, NULL);
+        }
     }
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
@@ -554,17 +592,22 @@ static int fir_wiz_run_exec(const char *exe, char *const argv[]) {
 
 /* Execute via pipe() + fork() + execv() and capture stdout into out_buf. */
 static int fir_wiz_run_exec_capture(const char *exe, char *const argv[],
+                                    const char *env_key, const char *env_val,
                                     char *out_buf, size_t out_cap) {
     int pfd[2];
     pid_t pid;
     int status = 0;
     size_t used = 0;
+    int64_t deadline;
+    int timed_out = 0;
 
     if (out_buf && out_cap > 0) out_buf[0] = '\0';
     if (pipe(pfd) != 0) {
         perror("pipe");
         return 127;
     }
+    (void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
     fflush(stdout);
     fflush(stderr);
     pid = fork();
@@ -575,36 +618,83 @@ static int fir_wiz_run_exec_capture(const char *exe, char *const argv[],
         return 127;
     }
     if (pid == 0) {
-        close(pfd[0]);
+        (void)setpgid(0, 0);
         if (dup2(pfd[1], STDOUT_FILENO) < 0) {
             _exit(127);
         }
-        close(pfd[1]);
+        for (int fd = 3; fd < 1024; fd++) {
+            close(fd);
+        }
+        if (env_key && env_key[0] && env_val) {
+            if (setenv(env_key, env_val, 1) != 0) {
+                _exit(127);
+            }
+        }
         execv(exe, argv);
         perror("execv");
         _exit(127);
     }
     close(pfd[1]);
+    (void)setpgid(pid, pid);
+    deadline = fir_wiz_now_ms() + FIR_WIZ_EXEC_TIMEOUT_MS;
     for (;;) {
-        char tmp[512];
-        ssize_t r = read(pfd[0], tmp, sizeof(tmp));
-        if (r < 0) {
+        int64_t rem = deadline - fir_wiz_now_ms();
+        struct pollfd pf;
+        int pr;
+        if (rem <= 0) {
+            timed_out = 1;
+            break;
+        }
+        pf.fd = pfd[0];
+        pf.events = POLLIN;
+        pf.revents = 0;
+        pr = poll(&pf, 1, (int)(rem > 500 ? 500 : rem));
+        if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (r == 0) break;
-        if (out_buf && out_cap > 1 && used + 1 < out_cap) {
-            size_t avail = out_cap - 1 - used;
-            size_t take = (size_t)r < avail ? (size_t)r : avail;
-            memcpy(out_buf + used, tmp, take);
-            used += take;
-            out_buf[used] = '\0';
+        if (pr == 0) continue;
+        if (pf.revents & (POLLIN | POLLHUP | POLLERR)) {
+            char tmp[512];
+            ssize_t r = read(pfd[0], tmp, sizeof(tmp));
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (r == 0) break;
+            if (out_buf && out_cap > 1 && used + 1 < out_cap) {
+                size_t avail = out_cap - 1 - used;
+                size_t take = (size_t)r < avail ? (size_t)r : avail;
+                memcpy(out_buf + used, tmp, take);
+                used += take;
+                out_buf[used] = '\0';
+            }
         }
     }
     close(pfd[0]);
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno == EINTR) continue;
-        return 127;
+    if (timed_out) {
+        (void)kill(-pid, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        return 124;
+    }
+    for (;;) {
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return 127;
+        }
+        if (w == pid) break;
+        if (fir_wiz_now_ms() >= deadline) {
+            (void)kill(-pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            return 124;
+        }
+        {
+            struct timespec slp;
+            slp.tv_sec = 0;
+            slp.tv_nsec = 20000000L;
+            nanosleep(&slp, NULL);
+        }
     }
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
@@ -705,21 +795,31 @@ static int fir_wiz_action_quick_start(FirWizLang lang, const char *self_exe) {
     snprintf(exe_buf, sizeof(exe_buf), "%s", self_exe);
 
     printf("  " FIR_WIZ_GREEN "1." FIR_WIZ_RESET " %s: %s\n", s->qs_creating, sample_src);
-    fp = fopen(sample_src, "w");
-    if (!fp) {
+    {
+        int sfd = open(sample_src, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+        if (sfd < 0) {
+            printf("  " FIR_WIZ_CRIMSON "%s (%s)" FIR_WIZ_RESET "\n", s->qs_write_err, strerror(errno));
+            return fir_wiz_pause(lang) ? 0 : -1;
+        }
+        fp = fdopen(sfd, "w");
+        if (!fp) {
+            int saved = errno;
+            close(sfd);
+            printf("  " FIR_WIZ_CRIMSON "%s (%s)" FIR_WIZ_RESET "\n", s->qs_write_err, strerror(saved));
+            return fir_wiz_pause(lang) ? 0 : -1;
+        }
+    }
+    if (fputs("// JUDECCA FIR Quick Start Sample\n"
+              "fn add(a: u64, b: u64) -> u64 {\n"
+              "    return a + b;\n"
+              "}\n"
+              "\n"
+              "fn main() -> u64 {\n"
+              "    return add(19, 23);\n"
+              "}\n", fp) == EOF || fclose(fp) != 0) {
         printf("  " FIR_WIZ_CRIMSON "%s (%s)" FIR_WIZ_RESET "\n", s->qs_write_err, strerror(errno));
         return fir_wiz_pause(lang) ? 0 : -1;
     }
-    fprintf(fp,
-            "// JUDECCA FIR Quick Start Sample\n"
-            "fn add(a: u64, b: u64) -> u64 {\n"
-            "    return a + b;\n"
-            "}\n"
-            "\n"
-            "fn main() -> u64 {\n"
-            "    return add(19, 23);\n"
-            "}\n");
-    fclose(fp);
 
     printf("  " FIR_WIZ_GREEN "2." FIR_WIZ_RESET " %s\n", s->qs_building);
     {
@@ -808,7 +908,7 @@ static int fir_wiz_action_build(FirWizLang lang, const char *self_exe) {
             rc = fir_wiz_run_exec(exe_buf, fargv);
         }
         if (rc != 0) {
-            fir_wiz_memzero(seed_hex, sizeof(seed_hex));
+            fir_2fa_memzero(seed_hex, sizeof(seed_hex));
             printf("  " FIR_WIZ_CRIMSON "%s (%d)" FIR_WIZ_RESET "\n", s->bind_fail, rc);
             return fir_wiz_pause(lang) ? 0 : -1;
         }
@@ -846,11 +946,11 @@ static int fir_wiz_action_build(FirWizLang lang, const char *self_exe) {
     }
 
     if (preset >= 2) {
-        fir_wiz_memzero(seed_hex, sizeof(seed_hex));
+        fir_2fa_memzero(seed_hex, sizeof(seed_hex));
     }
 
     if (rc != 0) {
-        printf("\n  " FIR_WIZ_CRIMSON "%s: %d)" FIR_WIZ_RESET "\n", s->build_fail, rc);
+        printf("\n  " FIR_WIZ_CRIMSON "%s (%s: %d)" FIR_WIZ_RESET "\n", s->build_fail, s->exit_code_fmt, rc);
         return fir_wiz_pause(lang) ? 0 : -1;
     }
 
@@ -894,7 +994,10 @@ static int fir_wiz_action_forge_bind(FirWizLang lang, const char *self_exe) {
     for (;;) {
         printf("\n  %s: ", s->bind_seed_prompt);
         fflush(stdout);
-        if (fir_wiz_read_line(seed_hex, sizeof(seed_hex)) < 0) return -1;
+        if (fir_wiz_read_line(seed_hex, sizeof(seed_hex)) < 0) {
+            fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+            return -1;
+        }
         if (seed_hex[0] == '\0') {
             char gen[65];
             if (fir_wiz_gen_seed64(gen) != 0) {
@@ -902,7 +1005,7 @@ static int fir_wiz_action_forge_bind(FirWizLang lang, const char *self_exe) {
                 return fir_wiz_pause(lang) ? 0 : -1;
             }
             snprintf(seed_hex, sizeof(seed_hex), "%s", gen);
-            fir_wiz_memzero(gen, sizeof(gen));
+            fir_2fa_memzero(gen, sizeof(gen));
             printf("  " FIR_WIZ_YELLOW "%s:" FIR_WIZ_RESET " %s\n", s->bind_seed_auto, seed_hex);
             break;
         }
@@ -926,7 +1029,7 @@ static int fir_wiz_action_forge_bind(FirWizLang lang, const char *self_exe) {
     }
 
     if (rc != 0) {
-        fir_wiz_memzero(seed_hex, sizeof(seed_hex));
+        fir_2fa_memzero(seed_hex, sizeof(seed_hex));
         printf("\n  " FIR_WIZ_CRIMSON "%s (%d)" FIR_WIZ_RESET "\n", s->bind_fail, rc);
         return fir_wiz_pause(lang) ? 0 : -1;
     }
@@ -934,7 +1037,7 @@ static int fir_wiz_action_forge_bind(FirWizLang lang, const char *self_exe) {
     printf("\n  " FIR_WIZ_GREEN FIR_WIZ_BOLD "✓ %s" FIR_WIZ_RESET " -> %s\n", s->bind_ok, out_path);
     printf("  " FIR_WIZ_YELLOW FIR_WIZ_BOLD "%s" FIR_WIZ_RESET "\n", s->bind_save_seed);
     printf("    " FIR_WIZ_BOLD "%s" FIR_WIZ_RESET "\n", seed_hex);
-    fir_wiz_memzero(seed_hex, sizeof(seed_hex));
+    fir_2fa_memzero(seed_hex, sizeof(seed_hex));
 
     return fir_wiz_pause(lang) ? 0 : -1;
 }
@@ -977,11 +1080,16 @@ static int fir_wiz_action_2fa(FirWizLang lang, const char *self_exe) {
             break;
         }
 
+        memset(pin, 0, sizeof(pin));
         for (;;) {
             printf("  %s: ", s->tfa_pin_prompt);
             fflush(stdout);
-            if (fir_wiz_read_line(pin, sizeof(pin)) < 0) return -1;
+            if (fir_wiz_read_line(pin, sizeof(pin)) < 0) {
+                fir_2fa_memzero(pin, sizeof(pin));
+                return -1;
+            }
             if (pin[0] == '\0' || pin[0] == '-') {
+                fir_2fa_memzero(pin, sizeof(pin));
                 printf("  " FIR_WIZ_CRIMSON "%s" FIR_WIZ_RESET "\n", s->tfa_pin_invalid);
                 continue;
             }
@@ -991,18 +1099,15 @@ static int fir_wiz_action_2fa(FirWizLang lang, const char *self_exe) {
         printf("\n");
         {
             char arg_cmd[] = "forge-2fa-init";
-            char arg_pin[] = "--pin";
-            char *targv[]  = { exe_buf, arg_cmd, vault_path, arg_pin, pin, NULL };
-            /* Print command with masked PIN */
-            char arg_mask[] = "****";
-            char *pargv[]   = { exe_buf, arg_cmd, vault_path, arg_pin, arg_mask, NULL };
-            fir_wiz_print_cmd(lang, pargv);
-            rc = fir_wiz_run_exec_capture(exe_buf, targv, out_buf, sizeof(out_buf));
+            char *targv[]  = { exe_buf, arg_cmd, vault_path, NULL };
+            fir_wiz_print_cmd(lang, targv);
+            rc = fir_wiz_run_exec_capture(exe_buf, targv, "JUDECCA_2FA_PIN", pin,
+                                          out_buf, sizeof(out_buf));
         }
-        fir_wiz_memzero(pin, sizeof(pin));
+        fir_2fa_memzero(pin, sizeof(pin));
 
         if (rc != 0) {
-            fir_wiz_memzero(out_buf, sizeof(out_buf));
+            fir_2fa_memzero(out_buf, sizeof(out_buf));
             printf("\n  " FIR_WIZ_CRIMSON "%s (%d)" FIR_WIZ_RESET "\n", s->tfa_fail, rc);
             return fir_wiz_pause(lang) ? 0 : -1;
         }
@@ -1018,7 +1123,7 @@ static int fir_wiz_action_2fa(FirWizLang lang, const char *self_exe) {
             }
             printf(FIR_WIZ_DIM "%s" FIR_WIZ_RESET "\n", out_buf);
         }
-        fir_wiz_memzero(out_buf, sizeof(out_buf));
+        fir_2fa_memzero(out_buf, sizeof(out_buf));
         return fir_wiz_pause(lang) ? 0 : -1;
     }
 

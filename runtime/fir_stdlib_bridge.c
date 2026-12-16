@@ -651,6 +651,58 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_gl3d_key(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "gl3d_close")) {
                 sb_append_cstr(out, "    { FIR_PUSH(fir_gl3d_close()); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_width")) {
+                sb_append_cstr(out, "    { FIR_PUSH(fir_gl3d_width()); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_height")) {
+                sb_append_cstr(out, "    { FIR_PUSH(fir_gl3d_height()); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_key_down")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_key_down((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_mouse_x")) {
+                sb_append_cstr(out, "    { FIR_PUSH((uint64_t)fir_gl3d_mouse_x()); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_mouse_y")) {
+                sb_append_cstr(out, "    { FIR_PUSH((uint64_t)fir_gl3d_mouse_y()); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_mouse_btn")) {
+                sb_append_cstr(out, "    { FIR_PUSH((uint64_t)fir_gl3d_mouse_btn()); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_tex_checker")) {
+                sb_append_cstr(out, "    { uint64_t _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_tex_checker((int64_t)_a0, (int64_t)_a1, (int64_t)_a2)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_tex_load")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_tex_load((const char *)(uintptr_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_tex_bind")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_tex_bind((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_tex_free")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_tex_free((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_light")) {
+                sb_append_cstr(out, "    { uint64_t _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_light((int64_t)_a0, (int64_t)_a1, (int64_t)_a2)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_blend")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_blend((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_tri")) {
+                sb_append_cstr(out, "    { uint64_t _a9=FIR_POP(),_a8=FIR_POP(),_a7=FIR_POP(),_a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_tri((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6,(int64_t)_a7,(int64_t)_a8,(int64_t)_a9)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_sphere")) {
+                sb_append_cstr(out, "    { uint64_t _a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_sphere((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_plane")) {
+                sb_append_cstr(out, "    { uint64_t _a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_plane((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_mesh_load")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_mesh_load((const char *)(uintptr_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_mesh_draw")) {
+                sb_append_cstr(out, "    { uint64_t _a8=FIR_POP(),_a7=FIR_POP(),_a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_mesh_draw((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6,(int64_t)_a7,(int64_t)_a8)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_mesh_free")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_mesh_free((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_hud_text")) {
+                sb_append_cstr(out, "    { uint64_t _a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_hud_text((int64_t)_a0,(int64_t)_a1,(const char *)(uintptr_t)_a2,(int64_t)_a3,(int64_t)_a4)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_fov")) {
+                sb_append_cstr(out, "    { uint64_t _a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_fov((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_look_at")) {
+                sb_append_cstr(out, "    { uint64_t _a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_look_at((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_fog")) {
+                sb_append_cstr(out, "    { uint64_t _a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_fog((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_cylinder")) {
+                sb_append_cstr(out, "    { uint64_t _a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_cylinder((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_line")) {
+                sb_append_cstr(out, "    { uint64_t _a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_line((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_grid")) {
+                sb_append_cstr(out, "    { uint64_t _a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_grid((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "gl3d_wireframe")) {
+                sb_append_cstr(out, "    { uint64_t _a0=FIR_POP(); FIR_PUSH((uint64_t)fir_gl3d_wireframe((int64_t)_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_init")) {
                 sb_append_cstr(out, "    { FIR_PUSH(fir_vk_init()); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk_device_count")) {
@@ -701,6 +753,56 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { uint64_t _a9=FIR_POP(),_a8=FIR_POP(),_a7=FIR_POP(),_a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_tri((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6,(int64_t)_a7,(int64_t)_a8,(int64_t)_a9)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_load_spirv")) {
                 sb_append_cstr(out, "    { uint64_t _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_load_spirv((const char *)(uintptr_t)_a0, (const char *)(uintptr_t)_a1)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_width")) {
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk3d_width()); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_height")) {
+                sb_append_cstr(out, "    { FIR_PUSH(fir_vk3d_height()); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_tex_checker")) {
+                sb_append_cstr(out, "    { uint64_t _a2 = FIR_POP(), _a1 = FIR_POP(), _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_tex_checker((int64_t)_a0, (int64_t)_a1, (int64_t)_a2)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_tex_load")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_tex_load((const char *)(uintptr_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_tex_bind")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_tex_bind((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_tex_free")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_tex_free((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_mesh_load")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_mesh_load((const char *)(uintptr_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_mesh_draw")) {
+                sb_append_cstr(out, "    { uint64_t _a8=FIR_POP(),_a7=FIR_POP(),_a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_mesh_draw((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6,(int64_t)_a7,(int64_t)_a8)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_mesh_free")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_mesh_free((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_light_set")) {
+                sb_append_cstr(out, "    { uint64_t _a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_light_set((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_blend")) {
+                sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_blend((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_fog")) {
+                sb_append_cstr(out, "    { uint64_t _a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_fog((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_material")) {
+                sb_append_cstr(out, "    { uint64_t _a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_material((int64_t)_a0,(int64_t)_a1,(int64_t)_a2)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_sphere")) {
+                sb_append_cstr(out, "    { uint64_t _a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_sphere((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_plane")) {
+                sb_append_cstr(out, "    { uint64_t _a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_plane((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_cylinder")) {
+                sb_append_cstr(out, "    { uint64_t _a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_cylinder((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_line")) {
+                sb_append_cstr(out, "    { uint64_t _a6=FIR_POP(),_a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_line((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5,(int64_t)_a6)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_hud_text")) {
+                sb_append_cstr(out, "    { uint64_t _a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_hud_text((int64_t)_a0,(int64_t)_a1,(const char *)(uintptr_t)_a2,(int64_t)_a3,(int64_t)_a4)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_hud_sprite")) {
+                sb_append_cstr(out, "    { uint64_t _a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_hud_sprite((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_fov")) {
+                sb_append_cstr(out, "    { uint64_t _a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_fov((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_look_at")) {
+                sb_append_cstr(out, "    { uint64_t _a5=FIR_POP(),_a4=FIR_POP(),_a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_look_at((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3,(int64_t)_a4,(int64_t)_a5)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_sky")) {
+                sb_append_cstr(out, "    { uint64_t _a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_sky((int64_t)_a0,(int64_t)_a1,(int64_t)_a2)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_grid")) {
+                sb_append_cstr(out, "    { uint64_t _a3=FIR_POP(),_a2=FIR_POP(),_a1=FIR_POP(),_a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_grid((int64_t)_a0,(int64_t)_a1,(int64_t)_a2,(int64_t)_a3)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_wireframe")) {
+                sb_append_cstr(out, "    { uint64_t _a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_wireframe((int64_t)_a0)); }\n");
+            } else if (with_stdlib && jtok_eq(t, "vk3d_cull")) {
+                sb_append_cstr(out, "    { uint64_t _a0=FIR_POP(); FIR_PUSH((uint64_t)fir_vk3d_cull((int64_t)_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "vk3d_close")) {
                 sb_append_cstr(out, "    { FIR_PUSH(fir_vk3d_close()); }\n");
             } else if (with_stdlib && jtok_eq(t, "json_valid")) {

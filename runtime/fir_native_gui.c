@@ -15,6 +15,9 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
+#endif
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -29,6 +32,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+extern char *realpath(const char *path, char *resolved_path);
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -51,6 +55,24 @@ static int fir_2fa_unlock_local(const char *vault_path, const char *pin,
     if (out_seed_hex && seed_cap > 0) out_seed_hex[0] = '\0';
     return -1;
 }
+#endif
+
+#ifndef FIR_2FA_C_INCLUDED
+static void fir_2fa_memzero(void *ptr, size_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    while (len--) {
+        *p++ = 0;
+    }
+}
+#ifndef FIR_NATIVE_GUI_STANDALONE
+int fir_2fa_unlock_local(const char *vault_path, const char *pin,
+                         uint32_t totp_code, uint64_t now,
+                         char *out_seed_hex, size_t seed_cap);
+#endif
+#endif
+
+#if !defined(FIR_GUI_MAX_PENDING) && !defined(FIR_NATIVE_GUI_STANDALONE)
+extern int fir_cmd_gui(int argc, char **argv, const char *self_exe);
 #endif
 
 /* =========================================================================
@@ -229,6 +251,40 @@ typedef union {
     long pad[24];
 } NguiXEvent;
 
+typedef struct NguiXImage {
+    int width, height;
+    int xoffset;
+    int format;
+    char *data;
+    int byte_order;
+    int bitmap_unit;
+    int bitmap_bit_order;
+    int bitmap_pad;
+    int depth;
+    int bytes_per_line;
+    int bits_per_pixel;
+    unsigned long red_mask;
+    unsigned long green_mask;
+    unsigned long blue_mask;
+    void *obdata;
+    struct {
+        struct NguiXImage *(*create_image)(void);
+        int (*destroy_image)(struct NguiXImage *);
+        unsigned long (*get_pixel)(struct NguiXImage *, int, int);
+        int (*put_pixel)(struct NguiXImage *, int, int, unsigned long);
+        struct NguiXImage *(*sub_image)(struct NguiXImage *, int, int, unsigned int, unsigned int);
+        int (*add_pixel)(struct NguiXImage *, long);
+    } f;
+} NguiXImage;
+
+static void ngui_destroy_ximage(NguiXImage *ximg) {
+    if (!ximg) return;
+    ximg->data = NULL;
+    if (ximg->f.destroy_image) {
+        (void)ximg->f.destroy_image(ximg);
+    }
+}
+
 typedef struct {
     void *handle;
     NguiDisplay *(*XOpenDisplay)(const char *);
@@ -246,9 +302,9 @@ typedef struct {
     NguiGC (*XDefaultGC)(NguiDisplay *, int);
     NguiVisual *(*XDefaultVisual)(NguiDisplay *, int);
     int (*XDefaultDepth)(NguiDisplay *, int);
-    void *(*XCreateImage)(NguiDisplay *, NguiVisual *, unsigned int, int, int,
-                          char *, unsigned int, unsigned int, int, int);
-    int (*XPutImage)(NguiDisplay *, NguiDrawable, NguiGC, void *,
+    NguiXImage *(*XCreateImage)(NguiDisplay *, NguiVisual *, unsigned int, int, int,
+                                char *, unsigned int, unsigned int, int, int);
+    int (*XPutImage)(NguiDisplay *, NguiDrawable, NguiGC, NguiXImage *,
                      int, int, int, int, unsigned int, unsigned int);
     int (*XNextEvent)(NguiDisplay *, NguiXEvent *);
     int (*XPending)(NguiDisplay *);
@@ -588,14 +644,24 @@ static void ngui_fb_text_clipped(uint32_t *fb, int fb_w, int fb_h,
 }
 
 static int ngui_write_ppm(const uint32_t *fb, int w, int h, const char *path) {
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
+    if (!path || !path[0] || path[0] == '-') return -1;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        return -1;
+    }
     uint8_t *row = (uint8_t *)malloc((size_t)w * 3);
     if (!row) {
         fclose(f);
         return -1;
     }
-    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    if (fprintf(f, "P6\n%d %d\n255\n", w, h) < 0) {
+        free(row);
+        fclose(f);
+        return -1;
+    }
     for (int y = 0; y < h; y++) {
         const uint32_t *src = fb + (size_t)y * (size_t)w;
         for (int x = 0; x < w; x++) {
@@ -611,7 +677,7 @@ static int ngui_write_ppm(const uint32_t *fb, int w, int h, const char *path) {
         }
     }
     free(row);
-    fclose(f);
+    if (fclose(f) != 0) return -1;
     return 0;
 }
 
@@ -1069,6 +1135,7 @@ typedef struct {
     char out_path[256];
     char last_built_bin[256];
     int last_built_target;
+    int build_dirty;
 
     /* Scrollable Console Output (Tabs 0 & 1) */
     char cmd_line[512];
@@ -1188,6 +1255,37 @@ static void ngui_sleep_ms(int ms) {
     nanosleep(&ts, NULL);
 }
 
+static int64_t ngui_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+static void ngui_mark_dirty(NguiState *st) {
+    pthread_mutex_lock(&st->mu);
+    st->dirty = 1;
+    pthread_mutex_unlock(&st->mu);
+}
+
+static int ngui_should_stop(NguiState *st) {
+    pthread_mutex_lock(&st->mu);
+    int s = st->stop_server;
+    pthread_mutex_unlock(&st->mu);
+    return s;
+}
+
+static void ngui_set_stop(NguiState *st, int val) {
+    pthread_mutex_lock(&st->mu);
+    st->stop_server = val;
+    pthread_mutex_unlock(&st->mu);
+}
+
+static void ngui_copy_share(NguiState *st, char *dst, size_t cap) {
+    pthread_mutex_lock(&st->mu);
+    snprintf(dst, cap, "%.64s", st->share_hex);
+    pthread_mutex_unlock(&st->mu);
+}
+
 static int ngui_rand_hex(char *out, size_t nbytes) {
     static const char hex[] = "0123456789abcdef";
     uint8_t buf[64];
@@ -1200,6 +1298,7 @@ static int ngui_rand_hex(char *out, size_t nbytes) {
         if (r <= 0) {
             if (r < 0 && errno == EINTR) continue;
             close(fd);
+            fir_2fa_memzero(buf, sizeof(buf));
             return -1;
         }
         got += (size_t)r;
@@ -1210,6 +1309,7 @@ static int ngui_rand_hex(char *out, size_t nbytes) {
         out[i * 2 + 1] = hex[buf[i] & 0xFU];
     }
     out[nbytes * 2] = '\0';
+    fir_2fa_memzero(buf, sizeof(buf));
     return 0;
 }
 
@@ -1221,6 +1321,8 @@ static int ngui_run_proc(const char *exe, char *const argv[], const char *env_ke
         if (out && out_cap > 0) snprintf(out, out_cap, "pipe() failed: %s", strerror(errno));
         return -1;
     }
+    (void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
     pid_t pid = fork();
     if (pid < 0) {
         close(pfd[0]);
@@ -1229,10 +1331,19 @@ static int ngui_run_proc(const char *exe, char *const argv[], const char *env_ke
         return -1;
     }
     if (pid == 0) {
-        close(pfd[0]);
+        (void)setpgid(0, 0);
+        {
+            int devnull = open("/dev/null", O_RDONLY);
+            if (devnull >= 0) {
+                (void)dup2(devnull, STDIN_FILENO);
+                if (devnull > 2) close(devnull);
+            }
+        }
         (void)dup2(pfd[1], STDOUT_FILENO);
         (void)dup2(pfd[1], STDERR_FILENO);
-        close(pfd[1]);
+        for (int fd = 3; fd < 1024; fd++) {
+            close(fd);
+        }
         if (env_key && env_val) {
             (void)setenv(env_key, env_val, 1);
         }
@@ -1240,12 +1351,13 @@ static int ngui_run_proc(const char *exe, char *const argv[], const char *env_ke
         _exit(127);
     }
     close(pfd[1]);
+    (void)setpgid(pid, pid);
 
     int flags = fcntl(pfd[0], F_GETFL, 0);
     if (flags >= 0) (void)fcntl(pfd[0], F_SETFL, flags | O_NONBLOCK);
 
     size_t len = 0;
-    time_t start = time(NULL);
+    int64_t deadline = (timeout_sec > 0) ? (ngui_now_ms() + (int64_t)timeout_sec * 1000) : 0;
     int timed_out = 0;
     int eof = 0;
 
@@ -1272,23 +1384,41 @@ static int ngui_run_proc(const char *exe, char *const argv[], const char *env_ke
                 eof = 1;
             }
         }
-        if (timeout_sec > 0 && (int)(time(NULL) - start) >= timeout_sec) {
+        if (timeout_sec > 0 && ngui_now_ms() >= deadline) {
             timed_out = 1;
-            kill(pid, SIGKILL);
+            (void)kill(-pid, SIGKILL);
             break;
         }
     }
     close(pfd[0]);
 
     int wstatus = 0;
-    while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
     if (timed_out) {
+        while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
         if (out && out_cap > len + 32) {
             snprintf(out + len, out_cap - len, "\n[TIMEOUT after %ds]", timeout_sec);
         }
         return 124;
     }
+    for (;;) {
+        pid_t w = waitpid(pid, &wstatus, WNOHANG);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return 128;
+        }
+        if (w == pid) break;
+        if (timeout_sec > 0 && ngui_now_ms() >= deadline) {
+            (void)kill(-pid, SIGKILL);
+            while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
+            if (out && out_cap > len + 32) {
+                snprintf(out + len, out_cap - len, "\n[TIMEOUT after %ds]", timeout_sec);
+            }
+            return 124;
+        }
+        ngui_sleep_ms(10);
+    }
     if (WIFEXITED(wstatus)) return WEXITSTATUS(wstatus);
+    if (WIFSIGNALED(wstatus)) return 128 + WTERMSIG(wstatus);
     return 128;
 }
 
@@ -1395,9 +1525,17 @@ static void ngui_scan_files(NguiState *st) {
  * 6b. Real Code Editor Buffer Operations
  * ========================================================================= */
 
+static void ngui_ed_clamp_cursor(NguiState *st) {
+    if (st->ed_len < 0) st->ed_len = 0;
+    if (st->ed_len >= NGUI_ED_CAP) st->ed_len = NGUI_ED_CAP - 1;
+    if (st->ed_cursor < 0) st->ed_cursor = 0;
+    if (st->ed_cursor > st->ed_len) st->ed_cursor = st->ed_len;
+}
+
 static void ngui_ed_get_line_col(const NguiState *st, int *out_line, int *out_col) {
     int ln = 0, col = 0;
     int lim = st->ed_cursor;
+    if (lim < 0) lim = 0;
     if (lim > st->ed_len) lim = st->ed_len;
     for (int i = 0; i < lim; i++) {
         if (st->ed_buf[i] == '\n') {
@@ -1420,6 +1558,7 @@ static int ngui_ed_total_lines(const NguiState *st) {
 }
 
 static void ngui_ed_ensure_visible(NguiState *st) {
+    ngui_ed_clamp_cursor(st);
     int vis = st->ed_vis_lines > 0 ? st->ed_vis_lines : 16;
     int ln = 0;
     ngui_ed_get_line_col(st, &ln, NULL);
@@ -1429,6 +1568,7 @@ static void ngui_ed_ensure_visible(NguiState *st) {
 }
 
 static void ngui_ed_set_line_col(NguiState *st, int target_ln, int target_col) {
+    ngui_ed_clamp_cursor(st);
     if (target_ln < 0) target_ln = 0;
     if (target_col < 0) target_col = 0;
     int ln = 0, i = 0;
@@ -1446,6 +1586,7 @@ static void ngui_ed_set_line_col(NguiState *st, int target_ln, int target_col) {
 }
 
 static void ngui_ed_insert_bytes(NguiState *st, const char *s, int n) {
+    ngui_ed_clamp_cursor(st);
     if (!s || n <= 0) return;
     if (st->ed_len + n >= NGUI_ED_CAP) return;
     memmove(st->ed_buf + st->ed_cursor + n,
@@ -1456,10 +1597,12 @@ static void ngui_ed_insert_bytes(NguiState *st, const char *s, int n) {
     st->ed_cursor += n;
     st->ed_buf[st->ed_len] = '\0';
     st->ed_dirty = 1;
+    st->build_dirty = 1;
     ngui_ed_ensure_visible(st);
 }
 
 static void ngui_ed_backspace(NguiState *st) {
+    ngui_ed_clamp_cursor(st);
     if (st->ed_cursor <= 0) return;
     memmove(st->ed_buf + st->ed_cursor - 1,
             st->ed_buf + st->ed_cursor,
@@ -1468,10 +1611,12 @@ static void ngui_ed_backspace(NguiState *st) {
     st->ed_cursor--;
     st->ed_buf[st->ed_len] = '\0';
     st->ed_dirty = 1;
+    st->build_dirty = 1;
     ngui_ed_ensure_visible(st);
 }
 
 static void ngui_ed_delete(NguiState *st) {
+    ngui_ed_clamp_cursor(st);
     if (st->ed_cursor >= st->ed_len) return;
     memmove(st->ed_buf + st->ed_cursor,
             st->ed_buf + st->ed_cursor + 1,
@@ -1479,9 +1624,11 @@ static void ngui_ed_delete(NguiState *st) {
     st->ed_len--;
     st->ed_buf[st->ed_len] = '\0';
     st->ed_dirty = 1;
+    st->build_dirty = 1;
 }
 
 static void ngui_ed_newline_indent(NguiState *st) {
+    ngui_ed_clamp_cursor(st);
     int ls = st->ed_cursor;
     while (ls > 0 && st->ed_buf[ls - 1] != '\n') ls--;
     int spaces = 0;
@@ -1495,18 +1642,36 @@ static void ngui_ed_newline_indent(NguiState *st) {
 }
 
 static void ngui_ed_home(NguiState *st) {
+    ngui_ed_clamp_cursor(st);
     while (st->ed_cursor > 0 && st->ed_buf[st->ed_cursor - 1] != '\n') {
         st->ed_cursor--;
     }
 }
 
 static void ngui_ed_end(NguiState *st) {
+    ngui_ed_clamp_cursor(st);
     while (st->ed_cursor < st->ed_len && st->ed_buf[st->ed_cursor] != '\n') {
         st->ed_cursor++;
     }
 }
 
 static int ngui_ed_load_file(NguiState *st, const char *path) {
+    if (!path || !path[0] || path[0] == '-') {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Invalid file path (empty or starts with '-')");
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
+    struct stat sb;
+    if (stat(path, &sb) == 0 && sb.st_size > (off_t)(NGUI_ED_CAP - 1)) {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Refused to open %s: file too large (%lld bytes > %d max editor capacity)",
+                 path, (long long)sb.st_size, NGUI_ED_CAP - 1);
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
     FILE *f = fopen(path, "rb");
     if (!f) {
         snprintf(st->console_out, sizeof(st->console_out),
@@ -1521,25 +1686,47 @@ static int ngui_ed_load_file(NguiState *st, const char *path) {
         return -1;
     }
     size_t n = fread(raw, 1, NGUI_ED_CAP - 1, f);
+    int more = (n == (size_t)(NGUI_ED_CAP - 1) && fgetc(f) != EOF);
     fclose(f);
+    if (more) {
+        free(raw);
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Refused to open %s: exceeds %d-byte editor limit (would truncate)",
+                 path, NGUI_ED_CAP - 1);
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
 
     int out_n = 0;
-    for (size_t i = 0; i < n && out_n + 1 < NGUI_ED_CAP; i++) {
-        if (raw[i] == '\r') continue;
+    int truncated = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (raw[i] == '\r' || raw[i] == '\0') continue;
         if (raw[i] == '\t') {
-            for (int t = 0; t < 4 && out_n + 1 < NGUI_ED_CAP; t++) {
+            if (out_n + 4 >= NGUI_ED_CAP) { truncated = 1; break; }
+            for (int t = 0; t < 4; t++) {
                 st->ed_buf[out_n++] = ' ';
             }
         } else {
+            if (out_n + 1 >= NGUI_ED_CAP) { truncated = 1; break; }
             st->ed_buf[out_n++] = raw[i];
         }
     }
     free(raw);
+    if (truncated) {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Refused to open %s: expanded tabs exceed %d-byte editor limit",
+                 path, NGUI_ED_CAP - 1);
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
     st->ed_buf[out_n] = '\0';
     st->ed_len = out_n;
     st->ed_cursor = 0;
     st->ed_scroll = 0;
     st->ed_dirty = 0;
+    st->build_dirty = 1;
     snprintf(st->active_file, sizeof(st->active_file), "%.255s", path);
     ngui_sync_out_path_from_file(st, path);
     return 0;
@@ -1550,19 +1737,46 @@ static int ngui_ed_save_file(NguiState *st) {
         snprintf(st->active_file, sizeof(st->active_file), "untitled.jds");
         ngui_sync_out_path_from_file(st, st->active_file);
     }
-    FILE *f = fopen(st->active_file, "wb");
-    if (!f) {
+    if (st->active_file[0] == '-') {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "SAVE FAILED: invalid filename starting with '-'");
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
+    int fd = open(st->active_file, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
         snprintf(st->console_out, sizeof(st->console_out),
                  "SAVE FAILED (%s): %s", st->active_file, strerror(errno));
         st->console_status = -1;
         st->con_scroll = 0;
         return -1;
     }
-    if (st->ed_len > 0) {
-        (void)fwrite(st->ed_buf, 1, (size_t)st->ed_len, f);
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        int saved = errno;
+        close(fd);
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "SAVE FAILED (%s): %s", st->active_file, strerror(saved));
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
     }
-    fclose(f);
+    int write_err = 0;
+    if (st->ed_len > 0) {
+        if (fwrite(st->ed_buf, 1, (size_t)st->ed_len, f) != (size_t)st->ed_len) {
+            write_err = 1;
+        }
+    }
+    if (fclose(f) != 0 || write_err) {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "SAVE FAILED (%s): write error", st->active_file);
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
     st->ed_dirty = 0;
+    st->build_dirty = 1;
     snprintf(st->cmd_line, sizeof(st->cmd_line), "save %s (%d bytes)", st->active_file, st->ed_len);
     snprintf(st->console_out, sizeof(st->console_out), "Saved %s (%d bytes)", st->active_file, st->ed_len);
     st->console_status = 1;
@@ -1575,23 +1789,40 @@ static void ngui_action_new_file(NguiState *st) {
     char name[128];
     struct stat sb;
     snprintf(name, sizeof(name), "untitled.jds");
-    for (int n = 2; stat(name, &sb) == 0 && n < 1000; n++) {
+    for (int n = 2; lstat(name, &sb) == 0 && n < 1000; n++) {
         snprintf(name, sizeof(name), "untitled_%d.jds", n);
     }
     static const char *starter =
         "fn main() -> u64 {\n"
         "    return 0;\n"
         "}\n";
-    FILE *f = fopen(name, "wb");
-    if (!f) {
+    int fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) {
         snprintf(st->console_out, sizeof(st->console_out),
                  "Failed to create %s: %s", name, strerror(errno));
         st->console_status = -1;
         st->con_scroll = 0;
         return;
     }
-    fwrite(starter, 1, strlen(starter), f);
-    fclose(f);
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        int saved = errno;
+        close(fd);
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Failed to create %s: %s", name, strerror(saved));
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return;
+    }
+    size_t slen = strlen(starter);
+    int werr = (fwrite(starter, 1, slen, f) != slen);
+    if (fclose(f) != 0 || werr) {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Failed to write %s", name);
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return;
+    }
     ngui_scan_files(st);
     ngui_ed_load_file(st, name);
     st->focus_id = NG_FOCUS_EDITOR;
@@ -1638,23 +1869,139 @@ static void ngui_prune_expired_locked(NguiState *st) {
     }
 }
 
-static int ngui_json_get_str(const char *json, const char *key, char *out, size_t cap) {
-    if (!json || !key || !out || cap == 0) return -1;
-    char pat[64];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *p = strstr(json, pat);
-    if (!p) return -1;
-    p += strlen(pat);
-    while (*p == ' ' || *p == '\t' || *p == ':') p++;
+static int ngui_strcasecmp_n(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)tolower((unsigned char)a[i]);
+        unsigned char cb = (unsigned char)tolower((unsigned char)b[i]);
+        if (ca != cb) return (int)ca - (int)cb;
+        if (ca == 0) return 0;
+    }
+    return 0;
+}
+
+static int ngui_strcasecmp(const char *a, const char *b) {
+    while (*a && *b) {
+        int ca = tolower((unsigned char)*a++);
+        int cb = tolower((unsigned char)*b++);
+        if (ca != cb) return ca - cb;
+    }
+    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
+}
+
+static const char *ngui_json_skip_ws(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return p;
+}
+
+static const char *ngui_json_skip_string(const char *p) {
+    if (*p != '"') return NULL;
+    p++;
+    while (*p) {
+        if (*p == '\\') {
+            p++;
+            if (!*p) return NULL;
+            p++;
+            continue;
+        }
+        if (*p == '"') return p + 1;
+        p++;
+    }
+    return NULL;
+}
+
+static const char *ngui_json_skip_value(const char *p, int depth) {
+    if (!p || depth > 16) return NULL;
+    p = ngui_json_skip_ws(p);
+    if (*p == '"') return ngui_json_skip_string(p);
+    if (*p == '{') {
+        p = ngui_json_skip_ws(p + 1);
+        if (*p == '}') return p + 1;
+        for (;;) {
+            p = ngui_json_skip_string(p);
+            if (!p) return NULL;
+            p = ngui_json_skip_ws(p);
+            if (*p != ':') return NULL;
+            p = ngui_json_skip_value(p + 1, depth + 1);
+            if (!p) return NULL;
+            p = ngui_json_skip_ws(p);
+            if (*p == ',') { p = ngui_json_skip_ws(p + 1); continue; }
+            if (*p == '}') return p + 1;
+            return NULL;
+        }
+    }
+    if (*p == '[') {
+        p = ngui_json_skip_ws(p + 1);
+        if (*p == ']') return p + 1;
+        for (;;) {
+            p = ngui_json_skip_value(p, depth + 1);
+            if (!p) return NULL;
+            p = ngui_json_skip_ws(p);
+            if (*p == ',') { p = ngui_json_skip_ws(p + 1); continue; }
+            if (*p == ']') return p + 1;
+            return NULL;
+        }
+    }
+    while (*p && *p != ',' && *p != '}' && *p != ']' &&
+           *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+        p++;
+    }
+    return p;
+}
+
+static int ngui_json_parse_string(const char **pp, char *out, size_t cap) {
+    const char *p = *pp;
     if (*p != '"') return -1;
     p++;
     size_t i = 0;
-    while (*p && *p != '"' && i + 1 < cap) {
-        if (*p == '\\' && p[1]) p++;
-        out[i++] = *p++;
+    while (*p && *p != '"') {
+        char ch = *p++;
+        if (ch == '\\') {
+            if (!*p) return -1;
+            char esc = *p++;
+            if (esc == '"' || esc == '\\' || esc == '/') ch = esc;
+            else if (esc == 'n') ch = '\n';
+            else if (esc == 'r') ch = '\r';
+            else if (esc == 't') ch = '\t';
+            else ch = esc;
+        }
+        if (out && cap > 0 && i + 1 < cap) {
+            out[i++] = ch;
+        }
     }
-    out[i] = '\0';
+    if (*p != '"') return -1;
+    if (out && cap > 0) out[i] = '\0';
+    *pp = p + 1;
     return 0;
+}
+
+static int ngui_json_get_str(const char *json, const char *key, char *out, size_t cap) {
+    if (!json || !key || !out || cap == 0) return -1;
+    out[0] = '\0';
+    const char *p = ngui_json_skip_ws(json);
+    if (*p != '{') return -1;
+    p = ngui_json_skip_ws(p + 1);
+    if (*p == '}') return -1;
+    for (;;) {
+        char kbuf[64];
+        if (*p != '"') return -1;
+        if (ngui_json_parse_string(&p, kbuf, sizeof(kbuf)) != 0) return -1;
+        p = ngui_json_skip_ws(p);
+        if (*p != ':') return -1;
+        p = ngui_json_skip_ws(p + 1);
+        if (strcmp(kbuf, key) == 0) {
+            if (*p != '"') return -1;
+            return ngui_json_parse_string(&p, out, cap);
+        }
+        p = ngui_json_skip_value(p, 0);
+        if (!p) return -1;
+        p = ngui_json_skip_ws(p);
+        if (*p == ',') {
+            p = ngui_json_skip_ws(p + 1);
+            continue;
+        }
+        break;
+    }
+    return -1;
 }
 
 static int ngui_query_get(const char *query, const char *key, char *out, size_t cap) {
@@ -1678,19 +2025,84 @@ static int ngui_query_get(const char *query, const char *key, char *out, size_t 
     return -1;
 }
 
+static int ngui_is_lower_hex(const char *s) {
+    if (!s || !s[0]) return 0;
+    for (size_t i = 0; s[i]; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+    }
+    return 1;
+}
+
+static int ngui_send_all(int fd, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    size_t sent = 0;
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL;
+#endif
+    while (sent < len) {
+        ssize_t n = send(fd, p + sent, len - sent, flags);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
 static void ngui_http_send_json(int fd, int code, const char *reason, const char *body) {
-    char hdr[256];
+    char hdr[384];
     size_t blen = strlen(body);
     int hlen = snprintf(hdr, sizeof(hdr),
                         "HTTP/1.1 %d %s\r\n"
                         "Content-Type: application/json\r\n"
+                        "Cache-Control: no-store\r\n"
+                        "X-Content-Type-Options: nosniff\r\n"
                         "Content-Length: %zu\r\n"
                         "Connection: close\r\n\r\n",
                         code, reason, blen);
-    if (hlen > 0) {
-        (void)send(fd, hdr, (size_t)hlen, 0);
-        (void)send(fd, body, blen, 0);
+    if (hlen > 0 && (size_t)hlen < sizeof(hdr)) {
+        if (ngui_send_all(fd, hdr, (size_t)hlen) == 0) {
+            (void)ngui_send_all(fd, body, blen);
+        }
     }
+}
+
+/* Case-insensitive HTTP header lookup over [hdrs, hdrs + hdr_len). Returns 1 if found. */
+static int ngui_http_get_header(const char *hdrs, size_t hdr_len, const char *name,
+                                char *out, size_t out_cap) {
+    size_t nlen = strlen(name);
+    const char *p = hdrs;
+    const char *end = hdrs + hdr_len;
+    /* Skip request line */
+    const char *nl = strstr(p, "\r\n");
+    if (!nl || nl >= end) return 0;
+    p = nl + 2;
+    while (p < end) {
+        const char *line_end = strstr(p, "\r\n");
+        if (!line_end || line_end > end) line_end = end;
+        if (line_end == p) break;
+        if ((size_t)(line_end - p) > nlen &&
+            ngui_strcasecmp_n(p, name, nlen) == 0 &&
+            p[nlen] == ':') {
+            const char *v = p + nlen + 1;
+            while (v < line_end && (*v == ' ' || *v == '\t')) v++;
+            const char *ve = line_end;
+            while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+            if (out && out_cap > 0) {
+                size_t vlen = (size_t)(ve - v);
+                if (vlen >= out_cap) vlen = out_cap - 1;
+                memcpy(out, v, vlen);
+                out[vlen] = '\0';
+            }
+            return 1;
+        }
+        p = line_end + 2;
+    }
+    return 0;
 }
 
 static void ngui_add_pending_locked(NguiState *st, const char *proj, const char *host,
@@ -1707,7 +2119,8 @@ static void ngui_add_pending_locked(NguiState *st, const char *proj, const char 
     NguiPending *p = &st->pending[slot];
     memset(p, 0, sizeof(*p));
     if (ngui_rand_hex(p->id, 8) != 0) {
-        snprintf(p->id, sizeof(p->id), "%08lx%04x", (unsigned long)time(NULL), slot);
+        if (out_id && out_id_cap > 0) out_id[0] = '\0';
+        return;
     }
     snprintf(p->project, sizeof(p->project), "%s", (proj && proj[0]) ? proj : "judecca");
     snprintf(p->host, sizeof(p->host), "%s", (host && host[0]) ? host : "localhost");
@@ -1728,27 +2141,116 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
     (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
+    int64_t deadline = ngui_now_ms() + 3000;
     char buf[NGUI_HTTP_BUF];
     size_t len = 0;
     char *hdr_end = NULL;
     size_t content_len = 0;
+    int has_content_len = 0;
 
     while (len + 1 < sizeof(buf)) {
+        int64_t rem = deadline - ngui_now_ms();
+        if (rem <= 0) return;
+        struct pollfd pf;
+        pf.fd = cfd;
+        pf.events = POLLIN;
+        pf.revents = 0;
+        int pr = poll(&pf, 1, (int)rem);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return;
+        }
+        if (pr == 0) return; /* Slowloris wall-clock deadline expired */
         ssize_t n = recv(cfd, buf + len, sizeof(buf) - 1 - len, 0);
-        if (n <= 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        if (memchr(buf + len, '\0', (size_t)n) != NULL) {
+            ngui_http_send_json(cfd, 400, "Bad Request", "{\"error\":\"bad_request\"}");
+            return;
+        }
         len += (size_t)n;
         buf[len] = '\0';
         if (!hdr_end) {
             hdr_end = strstr(buf, "\r\n\r\n");
             if (hdr_end) {
-                const char *cl = strstr(buf, "Content-Length:");
-                if (!cl) cl = strstr(buf, "content-length:");
-                if (cl && cl < hdr_end) content_len = (size_t)strtoul(cl + 15, NULL, 10);
+                char cl_val[64];
+                if (ngui_http_get_header(buf, (size_t)(hdr_end - buf + 2),
+                                         "Content-Length", cl_val, sizeof(cl_val))) {
+                    if (!cl_val[0]) {
+                        ngui_http_send_json(cfd, 400, "Bad Request", "{\"error\":\"bad_content_length\"}");
+                        return;
+                    }
+                    for (size_t ci = 0; cl_val[ci]; ci++) {
+                        if (cl_val[ci] < '0' || cl_val[ci] > '9') {
+                            ngui_http_send_json(cfd, 400, "Bad Request", "{\"error\":\"bad_content_length\"}");
+                            return;
+                        }
+                    }
+                    errno = 0;
+                    unsigned long parsed_cl = strtoul(cl_val, NULL, 10);
+                    if (errno == ERANGE || parsed_cl > sizeof(buf) - 256) {
+                        ngui_http_send_json(cfd, 413, "Payload Too Large", "{\"error\":\"payload_too_large\"}");
+                        return;
+                    }
+                    content_len = (size_t)parsed_cl;
+                    has_content_len = 1;
+                }
             }
         }
-        if (hdr_end && (len - (size_t)(hdr_end + 4 - buf)) >= content_len) break;
+        if (hdr_end) {
+            size_t body_got = len - (size_t)(hdr_end + 4 - buf);
+            if (body_got >= content_len) break;
+        }
     }
     if (len == 0) return;
+    if (!hdr_end) {
+        if (len + 1 >= sizeof(buf)) {
+            ngui_http_send_json(cfd, 413, "Payload Too Large", "{\"error\":\"payload_too_large\"}");
+        } else {
+            ngui_http_send_json(cfd, 400, "Bad Request", "{\"error\":\"bad_request\"}");
+        }
+        return;
+    }
+    {
+        size_t body_got = len - (size_t)(hdr_end + 4 - buf);
+        if (has_content_len && body_got < content_len) {
+            ngui_http_send_json(cfd, 400, "Bad Request", "{\"error\":\"truncated_body\"}");
+            return;
+        }
+    }
+
+    size_t hdr_len = (size_t)(hdr_end - buf + 2);
+
+    /* Strict Host validation against 127.0.0.1:<port> or localhost:<port> */
+    {
+        char host_hdr[128];
+        char exp1[64], exp2[64];
+        snprintf(exp1, sizeof(exp1), "127.0.0.1:%d", st->port);
+        snprintf(exp2, sizeof(exp2), "localhost:%d", st->port);
+        if (!ngui_http_get_header(buf, hdr_len, "Host", host_hdr, sizeof(host_hdr)) ||
+            (ngui_strcasecmp(host_hdr, exp1) != 0 && ngui_strcasecmp(host_hdr, exp2) != 0)) {
+            ngui_http_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_host\"}");
+            return;
+        }
+    }
+
+    /* Block browser cross-origin / CSRF requests */
+    if (ngui_http_get_header(buf, hdr_len, "Origin", NULL, 0)) {
+        ngui_http_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_origin\"}");
+        return;
+    }
+    {
+        char sfs[64];
+        if (ngui_http_get_header(buf, hdr_len, "Sec-Fetch-Site", sfs, sizeof(sfs))) {
+            if (ngui_strcasecmp(sfs, "none") != 0 && ngui_strcasecmp(sfs, "same-origin") != 0) {
+                ngui_http_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_fetch_site\"}");
+                return;
+            }
+        }
+    }
 
     char method[16] = {0}, target[256] = {0};
     if (sscanf(buf, "%15s %255s", method, target) != 2) {
@@ -1758,9 +2260,22 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
     char *qmark = strchr(target, '?');
     const char *query = "";
     if (qmark) { *qmark = '\0'; query = qmark + 1; }
-    const char *body = hdr_end ? (hdr_end + 4) : "";
+    const char *body = hdr_end + 4;
+
+    /* Approvals and denials happen strictly via local GUI button clicks */
+    if (strcmp(target, "/approve") == 0 || strcmp(target, "/deny") == 0) {
+        ngui_http_send_json(cfd, 403, "Forbidden", "{\"error\":\"gui_only_approval\"}");
+        return;
+    }
 
     if (strcmp(method, "POST") == 0 && strcmp(target, "/request") == 0) {
+        char ct[128];
+        if (!ngui_http_get_header(buf, hdr_len, "Content-Type", ct, sizeof(ct)) ||
+            ngui_strcasecmp_n(ct, "application/json", 16) != 0 ||
+            (ct[16] != '\0' && ct[16] != ';' && ct[16] != ' ' && ct[16] != '\t')) {
+            ngui_http_send_json(cfd, 415, "Unsupported Media Type", "{\"error\":\"unsupported_media_type\"}");
+            return;
+        }
         char proj[64] = {0}, host[64] = {0}, id[32] = {0};
         (void)ngui_json_get_str(body, "project", proj, sizeof(proj));
         (void)ngui_json_get_str(body, "host", host, sizeof(host));
@@ -1779,7 +2294,7 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
 
     if (strcmp(method, "GET") == 0 && strcmp(target, "/poll") == 0) {
         char id[64] = {0};
-        if (ngui_query_get(query, "id", id, sizeof(id)) != 0) {
+        if (ngui_query_get(query, "id", id, sizeof(id)) != 0 || !ngui_is_lower_hex(id)) {
             ngui_http_send_json(cfd, 400, "Bad Request", "{\"status\":\"bad_request\"}");
             return;
         }
@@ -1798,7 +2313,7 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
                     snprintf(resp, sizeof(resp), "{\"status\":\"pending\"}");
                 } else if (p->state == 1) {
                     code = 200; reason = "OK";
-                    snprintf(resp, sizeof(resp), "{\"status\":\"approved\",\"share\":\"%s\"}", st->share_hex);
+                    snprintf(resp, sizeof(resp), "{\"status\":\"approved\",\"share\":\"%.64s\"}", st->share_hex);
                     memset(p, 0, sizeof(*p));
                     st->dirty = 1;
                 } else {
@@ -1812,40 +2327,7 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
         }
         pthread_mutex_unlock(&st->mu);
         ngui_http_send_json(cfd, code, reason, resp);
-        return;
-    }
-
-    if (strcmp(method, "POST") == 0 &&
-        (strcmp(target, "/approve") == 0 || strcmp(target, "/deny") == 0)) {
-        int approve = (strcmp(target, "/approve") == 0);
-        char id[64] = {0};
-        if (ngui_query_get(query, "id", id, sizeof(id)) != 0) {
-            ngui_http_send_json(cfd, 400, "Bad Request", "{\"error\":\"missing_id\"}");
-            return;
-        }
-        int found = 0;
-        pthread_mutex_lock(&st->mu);
-        ngui_prune_expired_locked(st);
-        for (int i = 0; i < NGUI_MAX_PENDING; i++) {
-            NguiPending *p = &st->pending[i];
-            if (p->used && p->state == 0 && strcmp(p->id, id) == 0) {
-                p->state = approve ? 1 : 2;
-                ngui_push_history_locked(st, p->id, p->project, p->host,
-                                         approve ? "APPROVED" : "DENIED");
-                st->dirty = 1;
-                found = 1;
-                break;
-            }
-        }
-        pthread_mutex_unlock(&st->mu);
-        if (found) {
-            char resp[128];
-            snprintf(resp, sizeof(resp), "{\"ok\":true,\"status\":\"%s\",\"id\":\"%s\"}",
-                     approve ? "approved" : "denied", id);
-            ngui_http_send_json(cfd, 200, "OK", resp);
-        } else {
-            ngui_http_send_json(cfd, 404, "Not Found", "{\"error\":\"not_found\"}");
-        }
+        fir_2fa_memzero(resp, sizeof(resp));
         return;
     }
 
@@ -1854,7 +2336,7 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
 
 static void *ngui_2fa_thread(void *arg) {
     NguiState *st = (NguiState *)arg;
-    while (!st->stop_server) {
+    while (!ngui_should_stop(st)) {
         struct pollfd pf;
         pf.fd = st->server_fd;
         pf.events = POLLIN;
@@ -1863,6 +2345,7 @@ static void *ngui_2fa_thread(void *arg) {
         if (r > 0 && (pf.revents & POLLIN)) {
             int cfd = accept(st->server_fd, NULL, NULL);
             if (cfd >= 0) {
+                (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
                 ngui_handle_http_client(cfd, st);
                 close(cfd);
             }
@@ -1872,8 +2355,13 @@ static void *ngui_2fa_thread(void *arg) {
 }
 
 static int ngui_start_2fa_server(NguiState *st) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int sock_type = SOCK_STREAM;
+#ifdef SOCK_CLOEXEC
+    sock_type |= SOCK_CLOEXEC;
+#endif
+    int fd = socket(AF_INET, sock_type, 0);
     if (fd < 0) return -1;
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     struct sockaddr_in addr;
@@ -1909,11 +2397,19 @@ static void ngui_apply_preset(NguiState *st, int preset) {
         st->opt_enc_strings = 1;
         st->opt_shield_max = 1;
     }
+    st->build_dirty = 1;
 }
 
 static void ngui_action_check(NguiState *st) {
     if (st->ed_dirty || !st->active_file[0]) {
         if (ngui_ed_save_file(st) != 0) return;
+    }
+    if (st->active_file[0] == '-') {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "CHECK FAILED: invalid filename starting with '-'");
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return;
     }
     char *argv[] = { st->self_exe, (char *)"check", st->active_file, NULL };
     snprintf(st->cmd_line, sizeof(st->cmd_line), "%.120s check %.200s",
@@ -1933,15 +2429,34 @@ static int ngui_exec_build(NguiState *st, const char *in_file, const char *out_b
     const char *tgt_id = ngui_target_ids[tgt_idx];
     const char *safe_out = (out_bin && out_bin[0]) ? out_bin : "./out";
 
+    if (!in_file || !in_file[0] || in_file[0] == '-') {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "BUILD FAILED: invalid input filename (empty or starts with '-')");
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
+    if (safe_out[0] == '-') {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "BUILD FAILED: invalid output path (starts with '-')");
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
+
+    char share_copy[72];
+    ngui_copy_share(st, share_copy, sizeof(share_copy));
+
     if (st->opt_forge_bind) {
         snprintf(bound_path, sizeof(bound_path), "%s.bound.jds", in_file);
         char *bargv[] = {
             st->self_exe, (char *)"forge-bind", (char *)in_file,
-            bound_path, (char *)"--seed", st->share_hex, NULL
+            bound_path, (char *)"--seed", share_copy, NULL
         };
         char bout[1024];
         int brc = ngui_run_proc(st->self_exe, bargv, NULL, NULL, 10, bout, sizeof(bout));
         if (brc != 0) {
+            fir_2fa_memzero(share_copy, sizeof(share_copy));
             snprintf(st->cmd_line, sizeof(st->cmd_line),
                      "%.100s forge-bind %.120s %.120s --seed <64hex>",
                      st->self_exe, in_file, bound_path);
@@ -1954,20 +2469,25 @@ static int ngui_exec_build(NguiState *st, const char *in_file, const char *out_b
         compile_in = bound_path;
     }
 
+    int use_fir_target = (tgt_idx != 0 || st->opt_fir);
+    int use_print_result = (st->opt_print_result && !use_fir_target);
+    int need_seed = (st->opt_forge_bind || st->opt_enc_strings || st->opt_shield_max);
+
     char *argv[20];
     int ac = 0;
     argv[ac++] = st->self_exe;
     argv[ac++] = (char *)"build";
     argv[ac++] = (char *)compile_in;
-    argv[ac++] = (char *)"--target";
-    argv[ac++] = (char *)tgt_id;
+    if (use_fir_target) {
+        argv[ac++] = (char *)"--target";
+        argv[ac++] = (char *)tgt_id;
+    }
     if (st->opt_fir) {
         argv[ac++] = (char *)"--fir";
     }
-    int need_seed = (st->opt_forge_bind || st->opt_enc_strings || st->opt_shield_max);
     if (need_seed) {
         argv[ac++] = (char *)"--seed";
-        argv[ac++] = st->share_hex;
+        argv[ac++] = share_copy;
     }
     if (st->opt_enc_strings) {
         argv[ac++] = (char *)"--enc-strings";
@@ -1975,7 +2495,7 @@ static int ngui_exec_build(NguiState *st, const char *in_file, const char *out_b
     if (st->opt_shield_max) {
         argv[ac++] = (char *)"--shield=max";
     }
-    if (st->opt_print_result) {
+    if (use_print_result) {
         argv[ac++] = (char *)"--print-result";
     }
     argv[ac++] = (char *)"-o";
@@ -1983,17 +2503,20 @@ static int ngui_exec_build(NguiState *st, const char *in_file, const char *out_b
     argv[ac] = NULL;
 
     snprintf(st->cmd_line, sizeof(st->cmd_line),
-             "%.80s build %.100s --target %s%s%s%s%s%s -o %.100s",
-             st->self_exe, compile_in, tgt_id,
+             "%.80s build %.100s%s%s%s%s%s%s%s -o %.100s",
+             st->self_exe, compile_in,
+             use_fir_target ? " --target " : "",
+             use_fir_target ? tgt_id : "",
              st->opt_fir ? " --fir" : "",
              need_seed ? " --seed <64hex>" : "",
              st->opt_enc_strings ? " --enc-strings" : "",
              st->opt_shield_max ? " --shield=max" : "",
-             st->opt_print_result ? " --print-result" : "",
+             use_print_result ? " --print-result" : "",
              safe_out);
 
     char build_out[4096];
     int rc = ngui_run_proc(st->self_exe, argv, NULL, NULL, 30, build_out, sizeof(build_out));
+    fir_2fa_memzero(share_copy, sizeof(share_copy));
     if (rc != 0) {
         snprintf(st->console_out, sizeof(st->console_out),
                  "BUILD FAILED (rc=%d):\n%s", rc, build_out);
@@ -2041,7 +2564,7 @@ static int ngui_exec_build(NguiState *st, const char *in_file, const char *out_b
              "BUILD OK -> %s (%lld bytes)\nRUN EXIT=%d:\n%s",
              safe_out, fsize >= 0 ? fsize : 0LL, rrc,
              run_out[0] ? run_out : "(no stdout)");
-    st->console_status = (rrc == 0 || rrc == 42) ? 1 : -1;
+    st->console_status = (rrc >= 0 && rrc < 128 && rrc != 127 && rrc != 124) ? 1 : -1;
     st->con_scroll = 0;
     return 0;
 }
@@ -2050,14 +2573,24 @@ static void ngui_action_ed_build(NguiState *st, int do_run) {
     if (st->ed_dirty || !st->active_file[0]) {
         if (ngui_ed_save_file(st) != 0) return;
     }
-    (void)ngui_exec_build(st, st->active_file, st->out_path, st->target_idx, do_run);
+    if (ngui_exec_build(st, st->active_file, st->out_path, st->target_idx, do_run) == 0) {
+        st->build_dirty = 0;
+    }
 }
 
 static void ngui_action_ed_run(NguiState *st) {
     const char *bin = st->out_path[0] ? st->out_path : st->last_built_bin;
     struct stat sb;
-    if (st->ed_dirty || !bin[0] || stat(bin, &sb) != 0) {
+    if (st->ed_dirty || st->build_dirty || !bin[0] ||
+        st->last_built_target != st->target_idx || stat(bin, &sb) != 0) {
         ngui_action_ed_build(st, 1);
+        return;
+    }
+    if (bin[0] == '-') {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "RUN FAILED: invalid binary path starting with '-'");
+        st->console_status = -1;
+        st->con_scroll = 0;
         return;
     }
     if (st->target_idx != 0) {
@@ -2080,29 +2613,54 @@ static void ngui_action_ed_run(NguiState *st) {
     snprintf(st->console_out, sizeof(st->console_out),
              "RUN %s -> EXIT=%d:\n%s",
              bin, rrc, run_out[0] ? run_out : "(no stdout)");
-    st->console_status = (rrc == 0 || rrc == 42) ? 1 : -1;
+    st->console_status = (rrc >= 0 && rrc < 128 && rrc != 127 && rrc != 124) ? 1 : -1;
     st->con_scroll = 0;
 }
 
 static void ngui_action_tpl_create(NguiState *st) {
     const char *fname = st->tpl_filename[0] ? st->tpl_filename : ngui_tpl_def_names[st->tpl_idx % 4];
-    FILE *f = fopen(fname, "wb");
-    if (!f) {
+    if (fname[0] == '-') {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Failed to write %s: invalid filename starting with '-'", fname);
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return;
+    }
+    int fd = open(fname, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
         snprintf(st->console_out, sizeof(st->console_out),
                  "Failed to write %s: %s", fname, strerror(errno));
         st->console_status = -1;
         st->con_scroll = 0;
         return;
     }
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        int saved = errno;
+        close(fd);
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Failed to write %s: %s", fname, strerror(saved));
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return;
+    }
     const char *code = ngui_tpl_code[st->tpl_idx % 4];
-    fwrite(code, 1, strlen(code), f);
-    fclose(f);
+    size_t clen = strlen(code);
+    int werr = (fwrite(code, 1, clen, f) != clen);
+    if (fclose(f) != 0 || werr) {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Failed to write %s: write error", fname);
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return;
+    }
     ngui_scan_files(st);
     ngui_ed_load_file(st, fname);
     if (st->tpl_idx == 3) {
         st->target_idx = 4; /* wasm32 */
         ngui_sync_out_path_from_file(st, fname);
     }
+    st->build_dirty = 1;
     st->tab = 0;
     st->focus_id = NG_FOCUS_EDITOR;
     snprintf(st->cmd_line, sizeof(st->cmd_line), "create %s", fname);
@@ -2113,20 +2671,67 @@ static void ngui_action_tpl_create(NguiState *st) {
 }
 
 static void ngui_action_tpl_quick_run(NguiState *st) {
-    const char *src_path = (st->tpl_idx == 3) ? "/tmp/judecca_quick.jjs" : "/tmp/judecca_quick.jds";
-    const char *bin_path = "/tmp/judecca_quick_bin";
-    FILE *f = fopen(src_path, "wb");
-    if (!f) {
+    char tmpdir[] = "/tmp/judecca_quick_XXXXXX";
+    if (!mkdtemp(tmpdir)) {
         snprintf(st->console_out, sizeof(st->console_out),
-                 "Failed to write %s: %s", src_path, strerror(errno));
+                 "Failed to create temp directory: %s", strerror(errno));
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return;
+    }
+    int is_wasm = (st->tpl_idx == 3);
+    char src_path[128];
+    char bound_path[160];
+    char bin_path[128];
+    snprintf(src_path, sizeof(src_path), "%s/%s", tmpdir, is_wasm ? "quick.jjs" : "quick.jds");
+    snprintf(bound_path, sizeof(bound_path), "%s.bound.jds", src_path);
+    snprintf(bin_path, sizeof(bin_path), "%s/%s", tmpdir, is_wasm ? "quick.wasm" : "quick_bin");
+
+    int fd = open(src_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Failed to create %s: %s", src_path, strerror(errno));
+        st->console_status = -1;
+        st->con_scroll = 0;
+        (void)rmdir(tmpdir);
+        return;
+    }
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        int saved = errno;
+        close(fd);
+        (void)unlink(src_path);
+        (void)rmdir(tmpdir);
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Failed to write %s: %s", src_path, strerror(saved));
         st->console_status = -1;
         st->con_scroll = 0;
         return;
     }
     const char *code = ngui_tpl_code[st->tpl_idx % 4];
-    fwrite(code, 1, strlen(code), f);
-    fclose(f);
-    (void)ngui_exec_build(st, src_path, bin_path, 0, 1);
+    size_t clen = strlen(code);
+    int werr = (fwrite(code, 1, clen, f) != clen);
+    if (fclose(f) != 0 || werr) {
+        (void)unlink(src_path);
+        (void)rmdir(tmpdir);
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Failed to write %s: write error", src_path);
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return;
+    }
+
+    int saved_tgt = st->last_built_target;
+    char saved_bin[256];
+    snprintf(saved_bin, sizeof(saved_bin), "%.255s", st->last_built_bin);
+    (void)ngui_exec_build(st, src_path, bin_path, is_wasm ? 4 : 0, is_wasm ? 0 : 1);
+    st->last_built_target = saved_tgt;
+    snprintf(st->last_built_bin, sizeof(st->last_built_bin), "%.255s", saved_bin);
+
+    (void)unlink(src_path);
+    (void)unlink(bound_path);
+    (void)unlink(bin_path);
+    (void)rmdir(tmpdir);
 }
 
 static void ngui_action_regen_seed(NguiState *st) {
@@ -2137,11 +2742,12 @@ static void ngui_action_regen_seed(NguiState *st) {
         st->dirty = 1;
         pthread_mutex_unlock(&st->mu);
     }
+    fir_2fa_memzero(fresh, sizeof(fresh));
 }
 
 static void ngui_action_vault_gen(NguiState *st) {
-    if (!st->pin[0]) {
-        snprintf(st->vault_status, sizeof(st->vault_status), "ERROR: PIN cannot be empty");
+    if (!st->pin[0] || st->pin[0] == '-') {
+        snprintf(st->vault_status, sizeof(st->vault_status), "ERROR: PIN cannot be empty or start with '-'");
         st->vault_ok = -1;
         return;
     }
@@ -2150,6 +2756,11 @@ static void ngui_action_vault_gen(NguiState *st) {
     }
     if (!st->vault_label[0]) {
         snprintf(st->vault_label, sizeof(st->vault_label), "judecca-prod");
+    }
+    if (st->vault_path[0] == '-' || st->vault_label[0] == '-') {
+        snprintf(st->vault_status, sizeof(st->vault_status), "ERROR: path/label cannot start with '-'");
+        st->vault_ok = -1;
+        return;
     }
     char *argv[] = {
         st->self_exe, (char *)"forge-2fa-init", st->vault_path,
@@ -2160,11 +2771,13 @@ static void ngui_action_vault_gen(NguiState *st) {
     if (rc != 0) {
         snprintf(st->vault_status, sizeof(st->vault_status),
                  "forge-2fa-init failed (rc=%d): %.120s", rc, out);
+        fir_2fa_memzero(out, sizeof(out));
         st->vault_ok = -1;
         return;
     }
     const char *u = strstr(out, "uri=");
     if (!u) {
+        fir_2fa_memzero(out, sizeof(out));
         snprintf(st->vault_status, sizeof(st->vault_status), "OTP key created, but uri= not found");
         st->vault_ok = -1;
         return;
@@ -2176,13 +2789,14 @@ static void ngui_action_vault_gen(NguiState *st) {
         i++;
     }
     st->otp_uri[i] = '\0';
+    fir_2fa_memzero(out, sizeof(out));
 
     st->otp_verify_state = 0;
     st->otp_verify_msg[0] = '\0';
 
     if (ngui_qr_encode(st->otp_uri, &st->qr) == 0) {
         snprintf(st->vault_status, sizeof(st->vault_status),
-                 "OK: OTP key saved to %s (label=%s, QR %dx%d)",
+                 "OK: OTP key saved to %.128s (label=%.48s, QR %dx%d)",
                  st->vault_path, st->vault_label, st->qr.size, st->qr.size);
         st->vault_ok = 1;
     } else {
@@ -2193,6 +2807,11 @@ static void ngui_action_vault_gen(NguiState *st) {
 }
 
 static void ngui_action_otp_verify(NguiState *st) {
+    if (!st->vault_path[0] || st->vault_path[0] == '-') {
+        st->otp_verify_state = -1;
+        snprintf(st->otp_verify_msg, sizeof(st->otp_verify_msg), "INVALID vault path");
+        return;
+    }
     if (strlen(st->otp_code) != 6) {
         st->otp_verify_state = -1;
         snprintf(st->otp_verify_msg, sizeof(st->otp_verify_msg), "INVALID (enter 6 digits)");
@@ -2202,6 +2821,7 @@ static void ngui_action_otp_verify(NguiState *st) {
     char unlocked[72];
     int rc = fir_2fa_unlock_local(st->vault_path, st->pin, code, (uint64_t)time(NULL),
                                   unlocked, sizeof(unlocked));
+    fir_2fa_memzero(unlocked, sizeof(unlocked));
     if (rc == 0) {
         st->otp_verify_state = 1;
         snprintf(st->otp_verify_msg, sizeof(st->otp_verify_msg), "VALID");
@@ -3383,14 +4003,14 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     ngui_card(ctx, lo->cx, seed_y, lo->cw, bar_h, NG_CARD, NG_BORDER);
     ngui_card(ctx, lo->cx + 10, seed_y + bar_in_pad, cmd_w, bar_in_h, NG_CODE_BG, NG_CODE_BORDER);
     char seed_snap[72];
-    pthread_mutex_lock(&st->mu);
-    snprintf(seed_snap, sizeof(seed_snap), "%.64s", st->share_hex);
-    pthread_mutex_unlock(&st->mu);
+    ngui_copy_share(st, seed_snap, sizeof(seed_snap));
     char seed_lbl[160];
     snprintf(seed_lbl, sizeof(seed_lbl), "%s: %s",
              ngui_tr(L, "활성 Forge 시드", "Active Forge Share", "現在の Forge シード"),
              seed_snap);
+    fir_2fa_memzero(seed_snap, sizeof(seed_snap));
     ngui_pango_text_vcenter(ctx, lo->cx + 20, seed_y + bar_in_pad, bar_in_h, seed_lbl, NG_FONT_MONO_SM, NG_AMBER, cmd_w - 18);
+    fir_2fa_memzero(seed_lbl, sizeof(seed_lbl));
     ngui_draw_button(ctx, st, lo->cx + lo->cw - btn_w - 10, seed_y + bar_in_pad, btn_w, bar_in_h,
                      ngui_tr(L, "새 시드 생성", "Regenerate Seed", "シード再生成"),
                      short_v ? NG_FONT_SMALL : NG_FONT_BTN,
@@ -3619,8 +4239,16 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
     cy += lbl_h;
     ngui_draw_input_box(ctx, st, lo->lx + ip, cy, half_w, inp_h,
                         st->vault_label, "judecca-prod", NG_FONT_MONO, NG_FOCUS_VAULT_LABEL);
-    ngui_draw_input_box(ctx, st, lo->lx + ip + half_w + half_g, cy, half_r, inp_h,
-                        st->pin, "1234", NG_FONT_MONO, NG_FOCUS_VAULT_PIN);
+    {
+        char masked_pin[40];
+        size_t plen = strlen(st->pin);
+        if (plen >= sizeof(masked_pin)) plen = sizeof(masked_pin) - 1;
+        memset(masked_pin, '*', plen);
+        masked_pin[plen] = '\0';
+        ngui_draw_input_box(ctx, st, lo->lx + ip + half_w + half_g, cy, half_r, inp_h,
+                            masked_pin, "****", NG_FONT_MONO, NG_FOCUS_VAULT_PIN);
+        fir_2fa_memzero(masked_pin, sizeof(masked_pin));
+    }
     cy += inp_h + (short_v ? 10 : 12);
 
     /* Generate Button */
@@ -3713,9 +4341,12 @@ static void ngui_render_tab3(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
 
     if (st->otp_verify_state != 0) {
         int ok = (st->otp_verify_state > 0);
-        const char *vlbl = ok ? ngui_tr(L, "인증 성공", "VALID", "認証成功")
-                              : ngui_tr(L, "코드 불일치", "INVALID", "不一致");
-        int bw = 114;
+        const char *fallback_lbl = ok ? ngui_tr(L, "인증 성공", "VALID", "認証成功")
+                                      : ngui_tr(L, "코드 불일치", "INVALID", "不一致");
+        const char *vlbl = st->otp_verify_msg[0] ? st->otp_verify_msg : fallback_lbl;
+        int bw = (strlen(vlbl) > 10) ? 184 : 114;
+        if (bw > rw - 140) bw = rw - 140;
+        if (bw < 90) bw = 90;
         int bx = lo->rx + ip + rw - bw - 10;
         int bh = short_v ? 17 : 20;
         ngui_fill_rrect(ctx, bx, otp_y + 4, bw, bh, 3.0, ok ? NG_GREEN_TINT : NG_CRIMSON_TINT);
@@ -3773,11 +4404,11 @@ static void ngui_render_sidebar(NguiCtx *ctx, NguiState *st, const NguiLayout *l
     if (compact) {
         ngui_draw_hex_emblem(ctx, 26.0, short_sb ? 32.0 : 42.0, short_sb ? 12.0 : 14.0);
         ngui_pango_text(ctx, 46, short_sb ? 14 : 25, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 52);
-        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.3.9 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
+        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.4.0 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
     } else {
         ngui_draw_hex_emblem(ctx, 34.0, short_sb ? 32.0 : 42.0, short_sb ? 14.0 : 17.0);
         ngui_pango_text(ctx, 60, short_sb ? 14 : 24, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 70);
-        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.3.9 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
+        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.4.0 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
     }
     ngui_hline(ctx, nav_x, div_y, nav_w, NG_DIVIDER);
 
@@ -3913,15 +4544,15 @@ static void ngui_handle_wheel(NguiState *st, int mx, int my, int dir) {
         int max_s = ngui_ed_total_lines(st) - 1;
         if (st->ed_scroll > max_s) st->ed_scroll = max_s;
         if (st->ed_scroll < 0) st->ed_scroll = 0;
-        st->dirty = 1;
+        ngui_mark_dirty(st);
     } else if (ngui_in_nrect(mx, my, &st->rect_tree)) {
         st->tree_scroll += dir * 2;
         if (st->tree_scroll < 0) st->tree_scroll = 0;
-        st->dirty = 1;
+        ngui_mark_dirty(st);
     } else if (ngui_in_nrect(mx, my, &st->rect_console)) {
         st->con_scroll += dir * 3;
         if (st->con_scroll < 0) st->con_scroll = 0;
-        st->dirty = 1;
+        ngui_mark_dirty(st);
     }
 }
 
@@ -3979,6 +4610,7 @@ static void ngui_handle_click(NguiState *st, int mx, int my) {
                 if (hb->param >= 0 && hb->param < 5) {
                     st->target_idx = hb->param;
                     ngui_set_target_ext(st);
+                    st->build_dirty = 1;
                 }
                 break;
             case NG_ACT_PRESET:
@@ -3995,6 +4627,7 @@ static void ngui_handle_click(NguiState *st, int mx, int my) {
                     case 4: st->opt_fir          = !st->opt_fir;          break;
                     default: break;
                 }
+                st->build_dirty = 1;
                 break;
             case NG_ACT_FOCUS_INPUT:
                 st->focus_id = hb->param;
@@ -4061,10 +4694,10 @@ static void ngui_handle_click(NguiState *st, int mx, int my) {
             default:
                 break;
         }
-        st->dirty = 1;
+        ngui_mark_dirty(st);
         return;
     }
-    st->dirty = 1;
+    ngui_mark_dirty(st);
 }
 
 static int ngui_edit_single_line(char *buf, size_t cap, int max_len, int digits_only,
@@ -4092,7 +4725,7 @@ static void ngui_handle_key(NguiState *st, unsigned int state, NguiKeySym ks,
     if (ks == NG_XK_ESCAPE || (kn == 1 && kbuf[0] == 0x1B)) {
         if (st->focus_id != NG_FOCUS_NONE) {
             st->focus_id = NG_FOCUS_NONE;
-            st->dirty = 1;
+            ngui_mark_dirty(st);
         } else {
             *running = 0;
         }
@@ -4103,17 +4736,17 @@ static void ngui_handle_key(NguiState *st, unsigned int state, NguiKeySym ks,
     if (ctrl && st->tab == 0) {
         if (ks == 's' || ks == 'S' || (kn == 1 && kbuf[0] == 0x13)) {
             (void)ngui_ed_save_file(st);
-            st->dirty = 1;
+            ngui_mark_dirty(st);
             return;
         }
         if (ks == 'b' || ks == 'B' || (kn == 1 && kbuf[0] == 0x02)) {
             ngui_action_ed_build(st, 0);
-            st->dirty = 1;
+            ngui_mark_dirty(st);
             return;
         }
         if (ks == 'r' || ks == 'R' || (kn == 1 && kbuf[0] == 0x12)) {
             ngui_action_ed_build(st, 1);
-            st->dirty = 1;
+            ngui_mark_dirty(st);
             return;
         }
     }
@@ -4157,7 +4790,7 @@ static void ngui_handle_key(NguiState *st, unsigned int state, NguiKeySym ks,
         } else if (!ctrl && kn == 1 && kbuf[0] >= 0x20 && kbuf[0] <= 0x7E) {
             ngui_ed_insert_bytes(st, kbuf, 1);
         }
-        st->dirty = 1;
+        ngui_mark_dirty(st);
         return;
     }
 
@@ -4165,38 +4798,40 @@ static void ngui_handle_key(NguiState *st, unsigned int state, NguiKeySym ks,
     int is_enter = (ks == NG_XK_RETURN || (kn == 1 && (kbuf[0] == '\r' || kbuf[0] == '\n')));
     if (st->focus_id == NG_FOCUS_OUT_PATH) {
         if (is_enter) st->focus_id = NG_FOCUS_NONE;
-        else (void)ngui_edit_single_line(st->out_path, sizeof(st->out_path), 0, 0, ks, kbuf, kn);
-        st->dirty = 1;
+        else if (ngui_edit_single_line(st->out_path, sizeof(st->out_path), 0, 0, ks, kbuf, kn)) {
+            st->build_dirty = 1;
+        }
+        ngui_mark_dirty(st);
         return;
     }
     if (st->focus_id == NG_FOCUS_TPL_FNAME) {
         if (is_enter) ngui_action_tpl_create(st);
         else (void)ngui_edit_single_line(st->tpl_filename, sizeof(st->tpl_filename), 0, 0, ks, kbuf, kn);
-        st->dirty = 1;
+        ngui_mark_dirty(st);
         return;
     }
     if (st->focus_id == NG_FOCUS_VAULT_PATH) {
         if (is_enter) st->focus_id = NG_FOCUS_VAULT_LABEL;
         else (void)ngui_edit_single_line(st->vault_path, sizeof(st->vault_path), 0, 0, ks, kbuf, kn);
-        st->dirty = 1;
+        ngui_mark_dirty(st);
         return;
     }
     if (st->focus_id == NG_FOCUS_VAULT_LABEL) {
         if (is_enter) st->focus_id = NG_FOCUS_VAULT_PIN;
         else (void)ngui_edit_single_line(st->vault_label, sizeof(st->vault_label), 0, 0, ks, kbuf, kn);
-        st->dirty = 1;
+        ngui_mark_dirty(st);
         return;
     }
     if (st->focus_id == NG_FOCUS_VAULT_PIN) {
         if (is_enter) ngui_action_vault_gen(st);
         else (void)ngui_edit_single_line(st->pin, sizeof(st->pin), 0, 0, ks, kbuf, kn);
-        st->dirty = 1;
+        ngui_mark_dirty(st);
         return;
     }
     if (st->focus_id == NG_FOCUS_OTP_CODE) {
         if (is_enter) ngui_action_otp_verify(st);
         else (void)ngui_edit_single_line(st->otp_code, sizeof(st->otp_code), 6, 1, ks, kbuf, kn);
-        st->dirty = 1;
+        ngui_mark_dirty(st);
         return;
     }
 
@@ -4204,13 +4839,58 @@ static void ngui_handle_key(NguiState *st, unsigned int state, NguiKeySym ks,
     if (kn == 1 && kbuf[0] >= '1' && kbuf[0] <= '4') {
         st->tab = kbuf[0] - '1';
         if (st->tab == 0) ngui_scan_files(st);
-        st->dirty = 1;
+        ngui_mark_dirty(st);
     }
 }
 
 /* =========================================================================
  * 10. Public Entrypoint: fir_cmd_native_gui
  * ========================================================================= */
+
+static void ngui_zeroize_state(NguiState *st) {
+    if (!st) return;
+    fir_2fa_memzero(st->pin, sizeof(st->pin));
+    fir_2fa_memzero(st->share_hex, sizeof(st->share_hex));
+    fir_2fa_memzero(st->otp_uri, sizeof(st->otp_uri));
+    fir_2fa_memzero(st->otp_code, sizeof(st->otp_code));
+}
+
+static int ngui_delegate_web_gui(int argc, char **argv, const char *self_exe) {
+    char *web_argv[64];
+    int wc = 0;
+    if (argc > 0) web_argv[wc++] = argv[0];
+    if (argc > 1) web_argv[wc++] = argv[1];
+    for (int i = 2; i < argc && wc < 63; i++) {
+        if (strcmp(argv[i], "--web") == 0) {
+            continue;
+        }
+        if (strcmp(argv[i], "--lang") == 0 ||
+            strcmp(argv[i], "--tab") == 0 ||
+            strcmp(argv[i], "--size") == 0 ||
+            strcmp(argv[i], "--dump-ppm") == 0) {
+            if (i + 1 < argc) i++;
+            continue;
+        }
+        web_argv[wc++] = argv[i];
+    }
+    web_argv[wc] = NULL;
+    return fir_cmd_gui(wc, web_argv, self_exe);
+}
+
+static void ngui_print_help(const char *prog) {
+    printf("Usage: %s gui [options]\n"
+           "\n"
+           "Options:\n"
+           "  -h, --help             Show this help message and exit\n"
+           "  --web                  Run built-in headless Web GUI instead of native X11 Studio\n"
+           "  --port <port>          Local 2FA approval listener port (default: 19455)\n"
+           "  --share-hex <hex>      Initial 64-hex Forge share seed\n"
+           "  --lang <ko|en|ja>      UI language override\n"
+           "  --tab <0..3>           Initial tab (0=Workspace, 1=Templates, 2=2FA, 3=Vault)\n"
+           "  --size <WxH>           Initial window dimensions (e.g. 1200x760)\n"
+           "  --dump-ppm <path>      Render one headless frame to a PPM file and exit\n",
+           (prog && prog[0]) ? prog : "./judeccaFIR");
+}
 
 int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     int port = 19455;
@@ -4220,10 +4900,16 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     int init_h = NGUI_DEFAULT_H;
     const char *share_arg = NULL;
     const char *dump_ppm = NULL;
+    int want_web = 0;
+
+    (void)signal(SIGPIPE, SIG_IGN);
 
     for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--web") == 0) {
-            return fir_cmd_gui(argc, argv, self_exe);
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            ngui_print_help((argc > 0 && argv[0]) ? argv[0] : self_exe);
+            return 0;
+        } else if (strcmp(argv[i], "--web") == 0) {
+            want_web = 1;
         } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             port = atoi(argv[++i]);
             if (port <= 0 || port > 65535) port = 19455;
@@ -4254,6 +4940,10 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
         }
     }
 
+    if (want_web) {
+        return ngui_delegate_web_gui(argc, argv, self_exe);
+    }
+
     NguiState *st = (NguiState *)calloc(1, sizeof(NguiState));
     if (!st) return 1;
     st->ed_buf = (char *)calloc(1, NGUI_ED_CAP);
@@ -4263,8 +4953,19 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     }
 
     pthread_mutex_init(&st->mu, NULL);
-    snprintf(st->self_exe, sizeof(st->self_exe), "%s",
-             (self_exe && self_exe[0]) ? self_exe : "./judeccaFIR");
+    {
+        char *canon = realpath("/proc/self/exe", NULL);
+        if (!canon && self_exe && self_exe[0]) {
+            canon = realpath(self_exe, NULL);
+        }
+        if (canon) {
+            snprintf(st->self_exe, sizeof(st->self_exe), "%s", canon);
+            free(canon);
+        } else {
+            snprintf(st->self_exe, sizeof(st->self_exe), "%s",
+                     (self_exe && self_exe[0]) ? self_exe : "./judeccaFIR");
+        }
+    }
     st->port = port;
     st->tab = init_tab;
     st->win_w = init_w;
@@ -4273,6 +4974,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     st->has_cairo = (ngui_load_cairo(&st->cairo) == 0) ? 1 : 0;
     st->server_fd = -1;
     st->opt_print_result = 1;
+    st->build_dirty = 1;
     st->ed_char_w = 8.0;
     snprintf(st->out_path, sizeof(st->out_path), "./demo");
     snprintf(st->tpl_filename, sizeof(st->tpl_filename), "my_app.jds");
@@ -4288,8 +4990,13 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     if (share_arg && strlen(share_arg) >= 16) {
         snprintf(st->share_hex, sizeof(st->share_hex), "%.64s", share_arg);
     } else if (ngui_rand_hex(st->share_hex, 32) != 0) {
-        snprintf(st->share_hex, sizeof(st->share_hex),
-                 "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        fprintf(stderr, "[JUDECCA GUI] FATAL: failed to generate cryptographically random Forge seed\n");
+        ngui_unload_cairo(&st->cairo);
+        pthread_mutex_destroy(&st->mu);
+        ngui_zeroize_state(st);
+        free(st->ed_buf);
+        free(st);
+        return 1;
     }
 
     ngui_scan_files(st);
@@ -4316,6 +5023,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     if (!st->fb) {
         ngui_unload_cairo(&st->cairo);
         pthread_mutex_destroy(&st->mu);
+        ngui_zeroize_state(st);
         free(st->ed_buf);
         free(st);
         return 1;
@@ -4329,6 +5037,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
         free(st->fb);
         ngui_unload_cairo(&st->cairo);
         pthread_mutex_destroy(&st->mu);
+        ngui_zeroize_state(st);
         free(st->ed_buf);
         free(st);
         if (wrc != 0) {
@@ -4348,9 +5057,10 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
         free(st->fb);
         ngui_unload_cairo(&st->cairo);
         pthread_mutex_destroy(&st->mu);
+        ngui_zeroize_state(st);
         free(st->ed_buf);
         free(st);
-        return fir_cmd_gui(argc, argv, self_exe);
+        return ngui_delegate_web_gui(argc, argv, self_exe);
     }
 
     NguiDisplay *dpy = x11.XOpenDisplay(NULL);
@@ -4362,9 +5072,10 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
         free(st->fb);
         ngui_unload_cairo(&st->cairo);
         pthread_mutex_destroy(&st->mu);
+        ngui_zeroize_state(st);
         free(st->ed_buf);
         free(st);
-        return fir_cmd_gui(argc, argv, self_exe);
+        return ngui_delegate_web_gui(argc, argv, self_exe);
     }
 
     /* Start background 2FA approval listener thread */
@@ -4386,7 +5097,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     NguiWindow win = x11.XCreateSimpleWindow(dpy, root, 80, 60,
                                              (unsigned int)st->win_w, (unsigned int)st->win_h,
                                              0, black, black);
-    x11.XStoreName(dpy, win, "JUDECCA FIR v1.3.9 -- Native Studio");
+    x11.XStoreName(dpy, win, "JUDECCA FIR v1.4.0 -- Native Studio");
     x11.XSelectInput(dpy, win,
                      NG_EXPOSURE_MASK | NG_BUTTON_PRESS_MASK |
                      NG_POINTER_MOTION_MASK | NG_KEY_PRESS_MASK | NG_STRUCTURE_MASK);
@@ -4399,12 +5110,35 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     NguiGC gc = x11.XDefaultGC(dpy, scr);
     NguiVisual *vis = x11.XDefaultVisual(dpy, scr);
     int depth = x11.XDefaultDepth(dpy, scr);
-    void *ximg = x11.XCreateImage(dpy, vis, (unsigned int)depth, NG_ZPIXMAP, 0,
-                                  (char *)st->fb,
-                                  (unsigned int)st->win_w, (unsigned int)st->win_h,
-                                  32, st->win_w * 4);
+    NguiXImage *ximg = NULL;
+    if (depth == 24 || depth == 32) {
+        ximg = x11.XCreateImage(dpy, vis, (unsigned int)depth, NG_ZPIXMAP, 0,
+                                (char *)st->fb,
+                                (unsigned int)st->win_w, (unsigned int)st->win_h,
+                                32, st->win_w * 4);
+    }
+    if (!ximg) {
+        fprintf(stderr,
+                "[JUDECCA GUI] Unsupported X11 visual depth (%d) or XCreateImage failed.\n",
+                depth);
+        if (srv_started) {
+            ngui_set_stop(st, 1);
+            pthread_join(srv_tid, NULL);
+        }
+        if (st->server_fd >= 0) close(st->server_fd);
+        free(st->fb);
+        x11.XDestroyWindow(dpy, win);
+        x11.XCloseDisplay(dpy);
+        dlclose(x11.handle);
+        ngui_unload_cairo(&st->cairo);
+        pthread_mutex_destroy(&st->mu);
+        ngui_zeroize_state(st);
+        free(st->ed_buf);
+        free(st);
+        return 1;
+    }
 
-    st->dirty = 1;
+    ngui_mark_dirty(st);
     int running = 1;
     int tick = 0;
 
@@ -4416,7 +5150,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
             NguiXEvent ev;
             x11.XNextEvent(dpy, &ev);
             if (ev.type == NG_EV_EXPOSE) {
-                st->dirty = 1;
+                ngui_mark_dirty(st);
             } else if (ev.type == NG_EV_CONFIGURE_NOTIFY) {
                 req_w = ev.xconfigure.width;
                 req_h = ev.xconfigure.height;
@@ -4424,7 +5158,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
             } else if (ev.type == NG_EV_MOTION_NOTIFY) {
                 st->mouse_x = ev.xmotion.x;
                 st->mouse_y = ev.xmotion.y;
-                st->dirty = 1;
+                ngui_mark_dirty(st);
             } else if (ev.type == NG_EV_BUTTON_PRESS) {
                 st->mouse_x = ev.xbutton.x;
                 st->mouse_y = ev.xbutton.y;
@@ -4456,18 +5190,18 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
             if (req_w != st->win_w || req_h != st->win_h) {
                 uint32_t *nfb = (uint32_t *)malloc((size_t)req_w * (size_t)req_h * sizeof(uint32_t));
                 if (nfb) {
-                    void *nximg = x11.XCreateImage(dpy, vis, (unsigned int)depth, NG_ZPIXMAP, 0,
-                                                   (char *)nfb,
-                                                   (unsigned int)req_w, (unsigned int)req_h,
-                                                   32, req_w * 4);
+                    NguiXImage *nximg = x11.XCreateImage(dpy, vis, (unsigned int)depth, NG_ZPIXMAP, 0,
+                                                         (char *)nfb,
+                                                         (unsigned int)req_w, (unsigned int)req_h,
+                                                         32, req_w * 4);
                     if (nximg) {
-                        if (ximg) x11.XFree(ximg);
+                        ngui_destroy_ximage(ximg);
                         free(st->fb);
                         st->fb = nfb;
                         ximg = nximg;
                         st->win_w = req_w;
                         st->win_h = req_h;
-                        st->dirty = 1;
+                        ngui_mark_dirty(st);
                     } else {
                         free(nfb);
                     }
@@ -4477,7 +5211,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
 
         if (st->tab == 2 && (++tick >= 60)) {
             tick = 0;
-            st->dirty = 1;
+            ngui_mark_dirty(st);
         }
 
         int need_draw = 0;
@@ -4498,17 +5232,18 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     }
 
     if (srv_started) {
-        st->stop_server = 1;
+        ngui_set_stop(st, 1);
         pthread_join(srv_tid, NULL);
     }
     if (st->server_fd >= 0) close(st->server_fd);
-    if (ximg) x11.XFree(ximg);
+    ngui_destroy_ximage(ximg);
     free(st->fb);
     x11.XDestroyWindow(dpy, win);
     x11.XCloseDisplay(dpy);
     dlclose(x11.handle);
     ngui_unload_cairo(&st->cairo);
     pthread_mutex_destroy(&st->mu);
+    ngui_zeroize_state(st);
     free(st->ed_buf);
     free(st);
     return 0;

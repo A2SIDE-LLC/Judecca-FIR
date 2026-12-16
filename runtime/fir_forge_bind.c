@@ -24,11 +24,13 @@
 #endif
 
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define FIR_FB_MARKER        "// @judecca-forge-bound"
@@ -166,16 +168,26 @@ static char *fir_fb_read_file(const char *path, size_t *out_len) {
     return buf;
 }
 
-static int fir_fb_write_file(const char *path, const char *data, size_t len) {
+static int fir_fb_write_file_flags(const char *path, const char *data, size_t len, int use_excl) {
     if (!path) return -1;
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
+    int flags = O_WRONLY | O_CREAT | O_NOFOLLOW | (use_excl ? O_EXCL : O_TRUNC);
+    int fd = open(path, flags, 0600);
+    if (fd < 0) return -1;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        return -1;
+    }
     if (len > 0 && fwrite(data, 1U, len, f) != len) {
         fclose(f);
         return -1;
     }
     if (fclose(f) != 0) return -1;
     return 0;
+}
+
+static int fir_fb_write_file(const char *path, const char *data, size_t len) {
+    return fir_fb_write_file_flags(path, data, len, 0);
 }
 
 static int fir_fb_is_ident_start(unsigned char c) {
@@ -236,7 +248,7 @@ static int fir_fb_has_marker(const char *src, size_t len) {
 }
 
 /* Core symmetric XOR transform used by both bind (is_bind=1) and unbind (is_bind=0). */
-static int fir_fb_transform_file(const char *in_path, const char *out_path, uint64_t build_fp, int is_bind) {
+static int fir_fb_transform_file(const char *in_path, const char *out_path, uint64_t build_fp, int is_bind, int use_excl) {
     if (!in_path || !out_path) return -1;
 
     size_t src_len = 0;
@@ -483,17 +495,17 @@ static int fir_fb_transform_file(const char *in_path, const char *out_path, uint
         return -1;
     }
 
-    int rc = fir_fb_write_file(out_path, out.data ? out.data : "", out.len);
+    int rc = fir_fb_write_file_flags(out_path, out.data ? out.data : "", out.len, use_excl);
     fir_fb_buf_free(&out);
     return rc;
 }
 
 int fir_forge_bind_file(const char *in_path, const char *out_path, uint64_t build_fp) {
-    return fir_fb_transform_file(in_path, out_path, build_fp, 1);
+    return fir_fb_transform_file(in_path, out_path, build_fp, 1, 0);
 }
 
 int fir_forge_unbind_file(const char *in_path, const char *out_path, uint64_t build_fp) {
-    return fir_fb_transform_file(in_path, out_path, build_fp, 0);
+    return fir_fb_transform_file(in_path, out_path, build_fp, 0, 0);
 }
 
 int fir_forge_unbind_to_temp(const char *in_path, uint64_t build_fp, char *out_tmp_path, size_t cap) {
@@ -528,7 +540,7 @@ int fir_forge_unbind_to_temp(const char *in_path, uint64_t build_fp, char *out_t
         return -1;
     }
 
-    if (fir_forge_unbind_file(in_path, out_tmp_path, build_fp) != 0) {
+    if (fir_fb_transform_file(in_path, out_tmp_path, build_fp, 0, 1) != 0) {
         unlink(out_tmp_path);
         rmdir(dir);
         return -1;

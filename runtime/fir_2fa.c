@@ -617,6 +617,8 @@ int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pi
     uint8_t plain[FIR_2FA_PLAIN_LEN];
     uint8_t vault[FIR_2FA_VAULT_SIZE];
     char b32[64];
+    char tmp_path[1024];
+    int tmp_created = 0;
     int rc = -1;
     int fd = -1;
 
@@ -659,11 +661,33 @@ int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pi
                         vault, FIR_2FA_VAULT_MAGIC_LEN + FIR_2FA_SALT_LEN + FIR_2FA_PLAIN_LEN,
                         tag);
 
+    if (fir_2fa_hex_encode(forge_seed, sizeof(forge_seed), out_seed_hex, seed_cap) != 0) {
+        goto cleanup;
+    }
+
+    for (int attempt = 0; attempt < 8; attempt++) {
+        uint32_t rnd = 0;
+        if (fir_2fa_urandom((uint8_t *)&rnd, sizeof(rnd)) != 0) {
+            goto cleanup;
+        }
+        int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%lu.%08x",
+                          vault_path, (unsigned long)getpid(), (unsigned int)rnd);
+        if (tn < 0 || (size_t)tn >= sizeof(tmp_path)) {
+            goto cleanup;
+        }
 #ifdef O_NOFOLLOW
-    fd = open(vault_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+        fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
 #else
-    fd = open(vault_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
 #endif
+        if (fd >= 0) {
+            tmp_created = 1;
+            break;
+        }
+        if (errno != EEXIST) {
+            goto cleanup;
+        }
+    }
     if (fd < 0) goto cleanup;
     if (fchmod(fd, 0600) != 0) goto cleanup;
 
@@ -682,14 +706,16 @@ int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pi
     }
     fd = -1;
 
-    if (fir_2fa_hex_encode(forge_seed, sizeof(forge_seed), out_seed_hex, seed_cap) != 0) {
+    if (rename(tmp_path, vault_path) != 0) {
         goto cleanup;
     }
+    tmp_created = 0;
 
     rc = 0;
 
 cleanup:
     if (fd >= 0) close(fd);
+    if (tmp_created) unlink(tmp_path);
     fir_2fa_memzero(totp_secret, sizeof(totp_secret));
     fir_2fa_memzero(forge_seed, sizeof(forge_seed));
     fir_2fa_memzero(salt, sizeof(salt));
@@ -708,7 +734,7 @@ cleanup:
 
 int fir_2fa_unlock_local(const char *vault_path, const char *pin, uint32_t totp_code, uint64_t now,
                          char *out_seed_hex, size_t seed_cap) {
-    if (out_seed_hex && seed_cap > 0) out_seed_hex[0] = '\0';
+    if (out_seed_hex && seed_cap > 0) fir_2fa_memzero(out_seed_hex, seed_cap);
     if (!vault_path || !pin || pin[0] == '\0' || !out_seed_hex || seed_cap < 65u) {
         return -1;
     }
@@ -721,7 +747,11 @@ int fir_2fa_unlock_local(const char *vault_path, const char *pin, uint32_t totp_
     uint8_t plain[FIR_2FA_PLAIN_LEN];
     int rc = -1;
 
+#ifdef O_NOFOLLOW
+    int fd = open(vault_path, O_RDONLY | O_NOFOLLOW);
+#else
     int fd = open(vault_path, O_RDONLY);
+#endif
     if (fd < 0) goto cleanup;
 
     size_t got = 0;
@@ -786,7 +816,7 @@ cleanup:
     fir_2fa_memzero(expected_tag, sizeof(expected_tag));
     fir_2fa_memzero(plain, sizeof(plain));
     if (rc != 0) {
-        out_seed_hex[0] = '\0';
+        fir_2fa_memzero(out_seed_hex, seed_cap);
     }
     return rc;
 }
@@ -857,35 +887,231 @@ static int fir_2fa_json_escape(const char *src, char *dst, size_t dst_cap) {
     return 0;
 }
 
-static int fir_2fa_json_get_string(const char *json, const char *key, char *out, size_t out_cap) {
-    if (!json || !key || !out || out_cap == 0) return -1;
-    size_t klen = strlen(key);
-    const char *p = json;
+static const char *fir_2fa_json_skip_ws(const char *p) {
+    while (p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    return p;
+}
 
-    while ((p = strchr(p, '"')) != NULL) {
-        p++;
-        if (strncmp(p, key, klen) == 0 && p[klen] == '"') {
-            const char *q = p + klen + 1;
-            while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
-            if (*q != ':') {
-                p = q;
+static int fir_2fa_json_hex4(const char *p, uint32_t *out_cp) {
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) {
+        unsigned char c = (unsigned char)p[i];
+        uint32_t d;
+        if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uint32_t)(10 + (c - 'a'));
+        else if (c >= 'A' && c <= 'F') d = (uint32_t)(10 + (c - 'A'));
+        else return -1;
+        v = (v << 4) | d;
+    }
+    *out_cp = v;
+    return 0;
+}
+
+static int fir_2fa_json_parse_string(const char *p, char *out, size_t out_cap, const char **out_end) {
+    if (!p || *p != '"') return -1;
+    p++;
+    size_t j = 0;
+    while (*p && *p != '"') {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x20u) {
+            if (out && out_cap > 0) fir_2fa_memzero(out, out_cap);
+            return -1;
+        }
+        if (c == '\\') {
+            p++;
+            char esc = *p;
+            if (esc == '\0') {
+                if (out && out_cap > 0) fir_2fa_memzero(out, out_cap);
+                return -1;
+            }
+            p++;
+            char decoded = 0;
+            if (esc == '"' || esc == '\\' || esc == '/') {
+                decoded = esc;
+            } else if (esc == 'b') {
+                decoded = '\b';
+            } else if (esc == 'f') {
+                decoded = '\f';
+            } else if (esc == 'n') {
+                decoded = '\n';
+            } else if (esc == 'r') {
+                decoded = '\r';
+            } else if (esc == 't') {
+                decoded = '\t';
+            } else if (esc == 'u') {
+                uint32_t cp = 0;
+                if (fir_2fa_json_hex4(p, &cp) != 0) {
+                    if (out && out_cap > 0) fir_2fa_memzero(out, out_cap);
+                    return -1;
+                }
+                p += 4;
+                if (cp == 0) {
+                    if (out && out_cap > 0) fir_2fa_memzero(out, out_cap);
+                    return -1;
+                }
+                if (out) {
+                    if (cp < 0x80u) {
+                        if (j + 1u >= out_cap) { fir_2fa_memzero(out, out_cap); return -1; }
+                        out[j++] = (char)cp;
+                    } else if (cp < 0x800u) {
+                        if (j + 2u >= out_cap) { fir_2fa_memzero(out, out_cap); return -1; }
+                        out[j++] = (char)(0xC0u | (cp >> 6));
+                        out[j++] = (char)(0x80u | (cp & 0x3Fu));
+                    } else {
+                        if (j + 3u >= out_cap) { fir_2fa_memzero(out, out_cap); return -1; }
+                        out[j++] = (char)(0xE0u | (cp >> 12));
+                        out[j++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+                        out[j++] = (char)(0x80u | (cp & 0x3Fu));
+                    }
+                }
                 continue;
+            } else {
+                if (out && out_cap > 0) fir_2fa_memzero(out, out_cap);
+                return -1;
             }
-            q++;
-            while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
-            if (*q != '"') return -1;
-            q++;
-            size_t j = 0;
-            while (*q && *q != '"') {
-                if (*q == '\\' && q[1] != '\0') q++;
-                if (j + 1u >= out_cap) return -1;
-                out[j++] = *q++;
+            if (out) {
+                if (j + 1u >= out_cap) { fir_2fa_memzero(out, out_cap); return -1; }
+                out[j++] = decoded;
             }
-            if (*q != '"') return -1;
-            out[j] = '\0';
-            return 0;
+        } else {
+            if (out) {
+                if (j + 1u >= out_cap) { fir_2fa_memzero(out, out_cap); return -1; }
+                out[j++] = (char)c;
+            }
+            p++;
         }
     }
+    if (*p != '"') {
+        if (out && out_cap > 0) fir_2fa_memzero(out, out_cap);
+        return -1;
+    }
+    if (out) {
+        if (j >= out_cap) { fir_2fa_memzero(out, out_cap); return -1; }
+        out[j] = '\0';
+    }
+    if (out_end) *out_end = p + 1;
+    return 0;
+}
+
+static int fir_2fa_json_skip_value(const char *p, int depth, const char **out_end) {
+    if (!p || depth > 32) return -1;
+    p = fir_2fa_json_skip_ws(p);
+    if (*p == '"') {
+        return fir_2fa_json_parse_string(p, NULL, 0, out_end);
+    }
+    if (*p == '{') {
+        p = fir_2fa_json_skip_ws(p + 1);
+        if (*p == '}') {
+            if (out_end) *out_end = p + 1;
+            return 0;
+        }
+        while (*p) {
+            if (fir_2fa_json_parse_string(p, NULL, 0, &p) != 0) return -1;
+            p = fir_2fa_json_skip_ws(p);
+            if (*p != ':') return -1;
+            p = fir_2fa_json_skip_ws(p + 1);
+            if (fir_2fa_json_skip_value(p, depth + 1, &p) != 0) return -1;
+            p = fir_2fa_json_skip_ws(p);
+            if (*p == ',') {
+                p = fir_2fa_json_skip_ws(p + 1);
+                continue;
+            }
+            if (*p == '}') {
+                if (out_end) *out_end = p + 1;
+                return 0;
+            }
+            return -1;
+        }
+        return -1;
+    }
+    if (*p == '[') {
+        p = fir_2fa_json_skip_ws(p + 1);
+        if (*p == ']') {
+            if (out_end) *out_end = p + 1;
+            return 0;
+        }
+        while (*p) {
+            if (fir_2fa_json_skip_value(p, depth + 1, &p) != 0) return -1;
+            p = fir_2fa_json_skip_ws(p);
+            if (*p == ',') {
+                p = fir_2fa_json_skip_ws(p + 1);
+                continue;
+            }
+            if (*p == ']') {
+                if (out_end) *out_end = p + 1;
+                return 0;
+            }
+            return -1;
+        }
+        return -1;
+    }
+    const char *start = p;
+    while (*p && *p != ',' && *p != '}' && *p != ']' &&
+           *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+        p++;
+    }
+    if (p == start) return -1;
+    if (out_end) *out_end = p;
+    return 0;
+}
+
+static int fir_2fa_json_get_string(const char *json, const char *key, char *out, size_t out_cap) {
+    if (out && out_cap > 0) fir_2fa_memzero(out, out_cap);
+    if (!json || !key || !out || out_cap == 0) return -1;
+
+    const char *p = fir_2fa_json_skip_ws(json);
+    if (*p != '{') return -1;
+    p = fir_2fa_json_skip_ws(p + 1);
+    if (*p == '}') return -1;
+
+    while (*p) {
+        char kbuf[256];
+        int key_matched = 0;
+        const char *after_key = NULL;
+        if (fir_2fa_json_parse_string(p, kbuf, sizeof(kbuf), &after_key) == 0) {
+            key_matched = (strcmp(kbuf, key) == 0);
+            p = after_key;
+        } else if (fir_2fa_json_parse_string(p, NULL, 0, &after_key) == 0) {
+            p = after_key;
+        } else {
+            fir_2fa_memzero(out, out_cap);
+            return -1;
+        }
+
+        p = fir_2fa_json_skip_ws(p);
+        if (*p != ':') {
+            fir_2fa_memzero(out, out_cap);
+            return -1;
+        }
+        p = fir_2fa_json_skip_ws(p + 1);
+
+        if (key_matched) {
+            if (*p != '"') {
+                fir_2fa_memzero(out, out_cap);
+                return -1;
+            }
+            if (fir_2fa_json_parse_string(p, out, out_cap, &p) != 0) {
+                fir_2fa_memzero(out, out_cap);
+                return -1;
+            }
+            return 0;
+        }
+
+        if (fir_2fa_json_skip_value(p, 0, &p) != 0) {
+            fir_2fa_memzero(out, out_cap);
+            return -1;
+        }
+        p = fir_2fa_json_skip_ws(p);
+        if (*p == ',') {
+            p = fir_2fa_json_skip_ws(p + 1);
+            continue;
+        }
+        if (*p == '}') break;
+        fir_2fa_memzero(out, out_cap);
+        return -1;
+    }
+
+    fir_2fa_memzero(out, out_cap);
     return -1;
 }
 
@@ -925,40 +1151,51 @@ static int fir_2fa_http_request(const char *host, const char *port,
 
     char req[2048];
     size_t body_len = body ? strlen(body) : 0u;
+    int is_ipv6 = (strchr(host, ':') != NULL);
+    const char *hl = is_ipv6 ? "[" : "";
+    const char *hr = is_ipv6 ? "]" : "";
     int req_len;
     if (body && body_len > 0) {
         req_len = snprintf(req, sizeof(req),
                            "%s %s HTTP/1.1\r\n"
-                           "Host: %s:%s\r\n"
+                           "Host: %s%s%s:%s\r\n"
                            "Content-Type: application/json\r\n"
                            "Content-Length: %zu\r\n"
                            "Connection: close\r\n"
                            "\r\n"
                            "%s",
-                           method, path, host, port, body_len, body);
+                           method, path, hl, host, hr, port, body_len, body);
     } else {
         req_len = snprintf(req, sizeof(req),
                            "%s %s HTTP/1.1\r\n"
-                           "Host: %s:%s\r\n"
+                           "Host: %s%s%s:%s\r\n"
                            "Connection: close\r\n"
                            "\r\n",
-                           method, path, host, port);
+                           method, path, hl, host, hr, port);
     }
     if (req_len < 0 || (size_t)req_len >= sizeof(req)) {
         close(sock);
+        fir_2fa_memzero(req, sizeof(req));
         return -1;
     }
 
+#ifdef MSG_NOSIGNAL
+    int send_flags = MSG_NOSIGNAL;
+#else
+    int send_flags = 0;
+#endif
     size_t sent = 0;
     while (sent < (size_t)req_len) {
-        ssize_t n = send(sock, req + sent, (size_t)req_len - sent, 0);
-        if (n < 0) {
-            if (errno == EINTR) continue;
+        ssize_t n = send(sock, req + sent, (size_t)req_len - sent, send_flags);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
             close(sock);
+            fir_2fa_memzero(req, sizeof(req));
             return -1;
         }
         sent += (size_t)n;
     }
+    fir_2fa_memzero(req, sizeof(req));
 
     char raw[4096];
     size_t got = 0;

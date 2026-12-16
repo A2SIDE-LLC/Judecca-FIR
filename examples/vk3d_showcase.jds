@@ -1,0 +1,119 @@
+word u64;
+
+// JUDECCA FIR Vulkan 3D Graphics Runtime Showcase
+// Demonstrates:
+//  - Configurable FOV (vk3d_fov) & orbiting look-at camera (vk3d_look_at)
+//  - Procedural atmospheric sky gradient (vk3d_sky) & 3D reference grid (vk3d_grid)
+//  - Dynamic swapchain resize + vk3d_width() / vk3d_height()
+//  - Procedural textures + UV-tiled vk3d_plane + multi-batch vk3d_tex_bind()
+//  - Wavefront .obj 3D mesh loader (examples/octahedron.obj)
+//  - Multi-light colored shading + Blinn-Phong specular & alpha (vk3d_material)
+//  - Atmospheric linear depth fog (vk3d_fog)
+//  - Procedural 3D primitives: vk3d_sphere, vk3d_cylinder, vk3d_plane, vk3d_line
+//  - 2D HUD bitmap text (vk3d_hud_text), sprite (vk3d_hud_sprite), and FPS (vk3d_hud_num)
+
+fn sin_scaled(deg: word, amp: word) -> word {
+    let a = deg % 360;
+    if a < 180 {
+        let p = a * (180 - a);
+        return (4 * amp * p) / (40500 - p);
+    }
+    let b = a - 180;
+    let p = b * (180 - b);
+    let mag = (4 * amp * p) / (40500 - p);
+    return 0 - mag;
+}
+
+fn cos_scaled(deg: word, amp: word) -> word {
+    return sin_scaled(deg + 90, amp);
+}
+
+fn main() -> word {
+    let ok = vk3d_open(1024, 640);
+    if ok == 0 {
+        return 1;
+    }
+
+    vk3d_fov(65);
+
+    let mesh = vk3d_mesh_load("examples/octahedron.obj");
+    let tex_mesh = vk3d_tex_checker(128, 0xFFFFFF, 0x3AABFF);
+    let tex_ground = vk3d_tex_checker(128, 0x2C3644, 0x1A2028);
+
+    // Light 0: warm gold from upper-right; Light 1: cool cyan from upper-left
+    vk3d_light_set(0, 800, 1000, 600, 0xFFD54F, 1000);
+    vk3d_light_set(1, 0 - 900, 600, 400, 0x3AE0FF, 750);
+
+    // Atmospheric fog blending smoothly into the horizon tone (0x1e293b)
+    vk3d_fog(1, 6500, 22000, 0x1e293b);
+
+    let mut frame = 0;
+    while vk3d_begin(0x0b1224) != 0 {
+        // Orbiting camera looking at the center of the showcase scene
+        let ang = frame % 360;
+        let ex = sin_scaled(ang, 7200);
+        let ez = cos_scaled(ang, 7200);
+        vk3d_look_at(ex, 2600, ez, 0, 400, 0);
+
+        // Procedural atmospheric sky gradient (top -> horizon -> bottom)
+        vk3d_sky(0x0b1224, 0x1e293b, 0x090b10);
+
+        // 3D ground reference grid + UV-tiled checker ground plane
+        vk3d_grid(8000, 1000, 0 - 1200, 0x334155);
+        vk3d_material(16, 150, 1000);
+        vk3d_tex_bind(tex_ground);
+        vk3d_plane(0, 0 - 1250, 0, 18000, 18000, 6, 0xDDDDDD);
+
+        // Textured spinning Wavefront .obj octahedron
+        if mesh != 0 {
+            vk3d_material(48, 600, 1000);
+            vk3d_tex_bind(tex_mesh);
+            let ry = (frame * 2) % 360;
+            let rx = frame % 360;
+            vk3d_mesh_draw(mesh, 0, 900, 0, rx, ry, 0, 1400, 0xFFFFFF);
+        }
+
+        // Metallic specular sphere orb on the left
+        vk3d_tex_bind(0);
+        vk3d_material(96, 1200, 1000);
+        vk3d_sphere(0 - 2600, 350, 400, 950, 24, 0x4FAFFF);
+
+        // Lit cylinder pillar on the right
+        vk3d_material(32, 450, 1000);
+        vk3d_cylinder(2600, 0, 400, 650, 2800, 20, 0xFFB550);
+
+        // Translucent alpha-blended energy orb above the pillar
+        vk3d_blend(1);
+        vk3d_material(64, 900, 500);
+        vk3d_sphere(2600, 2050, 400, 550, 18, 0x40FFF3);
+        vk3d_blend(0);
+        vk3d_material(32, 0, 1000);
+
+        // 3D laser beam connecting the specular orb and pillar top
+        vk3d_line(0 - 2600, 350, 400, 2600, 1400, 400, 0x00FFFF);
+
+        // HUD: title banner + texture preview sprite + live FPS & width
+        let fps = vk3d_fps();
+        let w = vk3d_width();
+        vk3d_hud_rect(14, 14, 332, 58, 0x1E293B);
+        vk3d_hud_rect(16, 16, 328, 54, 0x0F172A);
+        vk3d_hud_rect(16, 16, 4, 54, 0x38BDF8);
+        vk3d_hud_text(28, 22, "JUDECCA VK3D V1.4", 2, 0xFFFFFF);
+        vk3d_hud_text(28, 46, "FPS:", 2, 0x00FFFF);
+        vk3d_hud_num(80, 46, fps, 0x00FFFF);
+        vk3d_hud_text(156, 46, "W:", 2, 0xFFD54F);
+        vk3d_hud_num(184, 46, w, 0xFFD54F);
+        vk3d_hud_sprite(296, 20, 42, 42, tex_mesh, 0xFFFFFF);
+
+        if vk3d_present() == 0 {
+            break;
+        }
+        frame = frame + 1;
+    }
+
+    if tex_mesh != 0 { vk3d_tex_free(tex_mesh); }
+    if tex_ground != 0 { vk3d_tex_free(tex_ground); }
+    if mesh != 0 { vk3d_mesh_free(mesh); }
+    vk3d_close();
+    0
+}
