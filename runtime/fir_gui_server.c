@@ -332,7 +332,7 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     "</style></head><body>",
 
     "<header>"
-    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.3.4 // CONTROL CENTER</span></div>"
+    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.3.5 // CONTROL CENTER</span></div>"
     "<div class=\"top-right\">"
     "<span class=\"status-ind\" id=\"connInd\">CONNECTING</span>"
     "<div class=\"lang-sw\">"
@@ -667,7 +667,7 @@ static void fir_gui_handle_api_status(int fd, FirGuiState *st) {
     }
     size_t pos = 0;
     pos += (size_t)snprintf(buf + pos, cap - pos,
-                            "{\"version\":\"1.3.4\",\"share\":\"%s\",\"bind\":\"%s\","
+                            "{\"version\":\"1.3.5\",\"share\":\"%s\",\"bind\":\"%s\","
                             "\"port\":%d,\"ttl\":%d,\"pending\":[",
                             st->share_hex, st->bind_ip, st->port, st->ttl);
 

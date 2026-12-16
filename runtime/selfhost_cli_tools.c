@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.3.4"
+#define JUDECCA_SELFHOST_VERSION "1.3.5"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));

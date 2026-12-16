@@ -1378,37 +1378,50 @@ static int fir_valid_totp_6digits(const char *s) {
     return 1;
 }
 
+static void print_usage(FILE *out, const char *prog) {
+    fprintf(out,
+        "Usage:\n"
+        "  %s compile-unit <in.jud> <out.o>\n"
+        "  %s compile-program <in> <out.o>\n"
+        "  %s compile-self <compiler-self-dir> <out-dir> [--driver-obj <driver.o> --out-exe <exe>]\n"
+        "  %s compile-modules <out-dir> <out.o> <mod1.jud> [mod2.jud ...]\n"
+        "  %s normalize <in> <out.jud>\n"
+        "  %s transpile <in> <jud|j9|ghost> <out>\n"
+        "  %s forge-seal <real> <decoy> <seed64hex> <out.j9>\n"
+        "  %s forge-unseal <sealed.j9> <seed64hex> <out>\n"
+        "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>] -o <out>\n"
+        "  %s build <in> -o <out> --fir [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n"
+        "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>]\n"
+        "  %s stdlib-table <seed-hex>\n"
+        "  %s firl-serve --bind <addr:port> --key-hex <64-hex> [--max-requests N]\n"
+        "  %s check <file> [--json]\n"
+        "  %s fmt <file> [-w|--write]\n"
+        "  %s init <dir>\n"
+        "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]\n"
+        "  %s pkg <init|add|remove|install|list|search|publish|register|serve|build|run> ...\n"
+        "  %s lsp\n"
+        "  %s gui [--web] [--port <port>] [--lang ko|en|ja]\n"
+        "  %s wizard\n"
+        "  %s --help | -h | help\n"
+        "  %s --version\n",
+        prog, prog, prog, prog, prog, prog, prog, prog,
+        prog, prog, prog, prog, prog,
+        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
             return fir_cmd_wizard(argv[0]);
         }
-        fprintf(stderr,
-            "Usage:\n"
-            "  %s compile-unit <in.jud> <out.o>\n"
-            "  %s compile-program <in> <out.o>\n"
-            "  %s compile-self <compiler-self-dir> <out-dir> [--driver-obj <driver.o> --out-exe <exe>]\n"
-            "  %s compile-modules <out-dir> <out.o> <mod1.jud> [mod2.jud ...]\n"
-            "  %s normalize <in> <out.jud>\n"
-            "  %s transpile <in> <jud|j9|ghost> <out>\n"
-            "  %s forge-seal <real> <decoy> <seed64hex> <out.j9>\n"
-            "  %s forge-unseal <sealed.j9> <seed64hex> <out>\n"
-            "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>] -o <out>\n"
-            "  %s build <in> -o <out> --fir [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n"
-            "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <hex>]\n"
-            "  %s stdlib-table <seed-hex>\n"
-            "  %s firl-serve --bind <addr:port> --key-hex <64-hex> [--max-requests N]\n"
-            "  %s check <file> [--json]\n"
-            "  %s fmt <file> [-w|--write]\n"
-            "  %s init <dir>\n"
-            "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]\n"
-            "  %s pkg <init|add|remove|install|list|search|publish|register|serve|build|run> ...\n"
-            "  %s lsp\n"
-            "  %s --version\n",
-            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],
-            argv[0], argv[0], argv[0], argv[0], argv[0],
-            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+        print_usage(stderr, argv[0]);
         return 2;
+    }
+    if (strcmp(argv[1], "--help") == 0 ||
+        strcmp(argv[1], "-h") == 0 ||
+        strcmp(argv[1], "help") == 0) {
+        print_usage(stdout, argv[0]);
+        return 0;
     }
     if (strcmp(argv[1], "styx") == 0 || strcmp(argv[1], "pkg") == 0) {
         return cmd_pkg(argc, argv);
