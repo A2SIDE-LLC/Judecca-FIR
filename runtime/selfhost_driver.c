@@ -1344,6 +1344,7 @@ static int cmd_compile_self(
 
 #include "fir_forge_bind.c"
 #include "fir_2fa.c"
+#include "fir_gui_server.c"
 #include "fir_shield_max.c"
 #include "fir_stdlib_bridge.c"
 #include "fir_wasm_emit.c"
@@ -1655,6 +1656,9 @@ int main(int argc, char **argv) {
         fir_2fa_memzero(uri, sizeof(uri));
         fir_2fa_memzero(seed_hex, sizeof(seed_hex));
         return 0;
+    }
+    if (strcmp(argv[1], "gui") == 0) {
+        return fir_cmd_gui(argc, argv, argv[0]);
     }
     if (strcmp(argv[1], "bindgen") == 0 && argc >= 4) {
         const char *hdr = argv[2], *lib = argv[3], *out_p = NULL;
