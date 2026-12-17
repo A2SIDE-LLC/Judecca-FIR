@@ -1344,6 +1344,9 @@ static int ngui_run_proc(const char *exe, char *const argv[], const char *env_ke
         for (int fd = 3; fd < 1024; fd++) {
             close(fd);
         }
+        if (!env_key || strcmp(env_key, "JUDECCA_FORGE_SEED") != 0) {
+            (void)unsetenv("JUDECCA_FORGE_SEED");
+        }
         if (env_key && env_val) {
             (void)setenv(env_key, env_val, 1);
         }
@@ -1663,8 +1666,25 @@ static int ngui_ed_load_file(NguiState *st, const char *path) {
         st->con_scroll = 0;
         return -1;
     }
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Failed to open %s: %s", path, strerror(errno));
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
     struct stat sb;
-    if (stat(path, &sb) == 0 && sb.st_size > (off_t)(NGUI_ED_CAP - 1)) {
+    if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+        close(fd);
+        snprintf(st->console_out, sizeof(st->console_out),
+                 "Refused to open %s: not a regular file", path);
+        st->console_status = -1;
+        st->con_scroll = 0;
+        return -1;
+    }
+    if (sb.st_size > (off_t)(NGUI_ED_CAP - 1)) {
+        close(fd);
         snprintf(st->console_out, sizeof(st->console_out),
                  "Refused to open %s: file too large (%lld bytes > %d max editor capacity)",
                  path, (long long)sb.st_size, NGUI_ED_CAP - 1);
@@ -1672,10 +1692,12 @@ static int ngui_ed_load_file(NguiState *st, const char *path) {
         st->con_scroll = 0;
         return -1;
     }
-    FILE *f = fopen(path, "rb");
+    FILE *f = fdopen(fd, "rb");
     if (!f) {
+        int saved_err = errno;
+        close(fd);
         snprintf(st->console_out, sizeof(st->console_out),
-                 "Failed to open %s: %s", path, strerror(errno));
+                 "Failed to open %s: %s", path, strerror(saved_err));
         st->console_status = -1;
         st->con_scroll = 0;
         return -1;
@@ -2071,7 +2093,8 @@ static void ngui_http_send_json(int fd, int code, const char *reason, const char
     }
 }
 
-/* Case-insensitive HTTP header lookup over [hdrs, hdrs + hdr_len). Returns 1 if found. */
+/* Case-insensitive HTTP header lookup over [hdrs, hdrs + hdr_len).
+ * Returns 1 if found, 0 if absent, -2 if value exceeds out_cap. */
 static int ngui_http_get_header(const char *hdrs, size_t hdr_len, const char *name,
                                 char *out, size_t out_cap) {
     size_t nlen = strlen(name);
@@ -2094,7 +2117,7 @@ static int ngui_http_get_header(const char *hdrs, size_t hdr_len, const char *na
             while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
             if (out && out_cap > 0) {
                 size_t vlen = (size_t)(ve - v);
-                if (vlen >= out_cap) vlen = out_cap - 1;
+                if (vlen >= out_cap) return -2;
                 memcpy(out, v, vlen);
                 out[vlen] = '\0';
             }
@@ -2103,6 +2126,28 @@ static int ngui_http_get_header(const char *hdrs, size_t hdr_len, const char *na
         p = line_end + 2;
     }
     return 0;
+}
+
+static int ngui_http_count_header(const char *hdrs, size_t hdr_len, const char *name) {
+    size_t nlen = strlen(name);
+    const char *p = hdrs;
+    const char *end = hdrs + hdr_len;
+    const char *nl = strstr(p, "\r\n");
+    if (!nl || nl >= end) return 0;
+    p = nl + 2;
+    int count = 0;
+    while (p < end) {
+        const char *line_end = strstr(p, "\r\n");
+        if (!line_end || line_end > end) line_end = end;
+        if (line_end == p) break;
+        if ((size_t)(line_end - p) > nlen &&
+            ngui_strcasecmp_n(p, name, nlen) == 0 &&
+            p[nlen] == ':') {
+            count++;
+        }
+        p = line_end + 2;
+    }
+    return count;
 }
 
 static void ngui_add_pending_locked(NguiState *st, const char *proj, const char *host,
@@ -2176,9 +2221,19 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
         if (!hdr_end) {
             hdr_end = strstr(buf, "\r\n\r\n");
             if (hdr_end) {
+                size_t scan_hdr_len = (size_t)(hdr_end - buf + 2);
+                if (ngui_http_count_header(buf, scan_hdr_len, "Content-Length") > 1) {
+                    ngui_http_send_json(cfd, 400, "Bad Request", "{\"error\":\"duplicate_content_length\"}");
+                    return;
+                }
                 char cl_val[64];
-                if (ngui_http_get_header(buf, (size_t)(hdr_end - buf + 2),
-                                         "Content-Length", cl_val, sizeof(cl_val))) {
+                int cl_rc = ngui_http_get_header(buf, scan_hdr_len,
+                                                 "Content-Length", cl_val, sizeof(cl_val));
+                if (cl_rc == -2) {
+                    ngui_http_send_json(cfd, 431, "Request Header Fields Too Large", "{\"error\":\"header_too_large\"}");
+                    return;
+                }
+                if (cl_rc == 1) {
                     if (!cl_val[0]) {
                         ngui_http_send_json(cfd, 400, "Bad Request", "{\"error\":\"bad_content_length\"}");
                         return;
@@ -2230,7 +2285,12 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
         char exp1[64], exp2[64];
         snprintf(exp1, sizeof(exp1), "127.0.0.1:%d", st->port);
         snprintf(exp2, sizeof(exp2), "localhost:%d", st->port);
-        if (!ngui_http_get_header(buf, hdr_len, "Host", host_hdr, sizeof(host_hdr)) ||
+        int hrc = ngui_http_get_header(buf, hdr_len, "Host", host_hdr, sizeof(host_hdr));
+        if (hrc == -2) {
+            ngui_http_send_json(cfd, 431, "Request Header Fields Too Large", "{\"error\":\"header_too_large\"}");
+            return;
+        }
+        if (hrc != 1 ||
             (ngui_strcasecmp(host_hdr, exp1) != 0 && ngui_strcasecmp(host_hdr, exp2) != 0)) {
             ngui_http_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_host\"}");
             return;
@@ -2238,13 +2298,18 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
     }
 
     /* Block browser cross-origin / CSRF requests */
-    if (ngui_http_get_header(buf, hdr_len, "Origin", NULL, 0)) {
+    if (ngui_http_get_header(buf, hdr_len, "Origin", NULL, 0) > 0) {
         ngui_http_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_origin\"}");
         return;
     }
     {
         char sfs[64];
-        if (ngui_http_get_header(buf, hdr_len, "Sec-Fetch-Site", sfs, sizeof(sfs))) {
+        int sfs_rc = ngui_http_get_header(buf, hdr_len, "Sec-Fetch-Site", sfs, sizeof(sfs));
+        if (sfs_rc == -2) {
+            ngui_http_send_json(cfd, 431, "Request Header Fields Too Large", "{\"error\":\"header_too_large\"}");
+            return;
+        }
+        if (sfs_rc == 1) {
             if (ngui_strcasecmp(sfs, "none") != 0 && ngui_strcasecmp(sfs, "same-origin") != 0) {
                 ngui_http_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_fetch_site\"}");
                 return;
@@ -2260,7 +2325,15 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
     char *qmark = strchr(target, '?');
     const char *query = "";
     if (qmark) { *qmark = '\0'; query = qmark + 1; }
-    const char *body = hdr_end + 4;
+    size_t body_off = (size_t)(hdr_end + 4 - buf);
+    if (has_content_len && (hdr_len + content_len >= sizeof(buf) || body_off + content_len >= sizeof(buf))) {
+        ngui_http_send_json(cfd, 413, "Payload Too Large", "{\"error\":\"payload_too_large\"}");
+        return;
+    }
+    char *body = hdr_end + 4;
+    if (has_content_len) {
+        body[content_len] = '\0';
+    }
 
     /* Approvals and denials happen strictly via local GUI button clicks */
     if (strcmp(target, "/approve") == 0 || strcmp(target, "/deny") == 0) {
@@ -2270,7 +2343,12 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
 
     if (strcmp(method, "POST") == 0 && strcmp(target, "/request") == 0) {
         char ct[128];
-        if (!ngui_http_get_header(buf, hdr_len, "Content-Type", ct, sizeof(ct)) ||
+        int ct_rc = ngui_http_get_header(buf, hdr_len, "Content-Type", ct, sizeof(ct));
+        if (ct_rc == -2) {
+            ngui_http_send_json(cfd, 431, "Request Header Fields Too Large", "{\"error\":\"header_too_large\"}");
+            return;
+        }
+        if (ct_rc != 1 ||
             ngui_strcasecmp_n(ct, "application/json", 16) != 0 ||
             (ct[16] != '\0' && ct[16] != ';' && ct[16] != ' ' && ct[16] != '\t')) {
             ngui_http_send_json(cfd, 415, "Unsupported Media Type", "{\"error\":\"unsupported_media_type\"}");
@@ -2305,9 +2383,12 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
 
         pthread_mutex_lock(&st->mu);
         ngui_prune_expired_locked(st);
+        size_t id_len = strlen(id);
         for (int i = 0; i < NGUI_MAX_PENDING; i++) {
             NguiPending *p = &st->pending[i];
-            if (p->used && strcmp(p->id, id) == 0) {
+            size_t pid_len = strlen(p->id);
+            if (p->used && pid_len == id_len &&
+                fir_2fa_ct_eq((const uint8_t *)p->id, (const uint8_t *)id, id_len)) {
                 if (p->state == 0) {
                     code = 202; reason = "Accepted";
                     snprintf(resp, sizeof(resp), "{\"status\":\"pending\"}");
@@ -2451,14 +2532,15 @@ static int ngui_exec_build(NguiState *st, const char *in_file, const char *out_b
         snprintf(bound_path, sizeof(bound_path), "%s.bound.jds", in_file);
         char *bargv[] = {
             st->self_exe, (char *)"forge-bind", (char *)in_file,
-            bound_path, (char *)"--seed", share_copy, NULL
+            bound_path, NULL
         };
         char bout[1024];
-        int brc = ngui_run_proc(st->self_exe, bargv, NULL, NULL, 10, bout, sizeof(bout));
+        int brc = ngui_run_proc(st->self_exe, bargv, "JUDECCA_FORGE_SEED", share_copy,
+                                10, bout, sizeof(bout));
         if (brc != 0) {
             fir_2fa_memzero(share_copy, sizeof(share_copy));
             snprintf(st->cmd_line, sizeof(st->cmd_line),
-                     "%.100s forge-bind %.120s %.120s --seed <64hex>",
+                     "JUDECCA_FORGE_SEED=<64hex> %.100s forge-bind %.120s %.120s",
                      st->self_exe, in_file, bound_path);
             snprintf(st->console_out, sizeof(st->console_out),
                      "forge-bind failed (rc=%d):\n%s", brc, bout);
@@ -2485,10 +2567,6 @@ static int ngui_exec_build(NguiState *st, const char *in_file, const char *out_b
     if (st->opt_fir) {
         argv[ac++] = (char *)"--fir";
     }
-    if (need_seed) {
-        argv[ac++] = (char *)"--seed";
-        argv[ac++] = share_copy;
-    }
     if (st->opt_enc_strings) {
         argv[ac++] = (char *)"--enc-strings";
     }
@@ -2503,19 +2581,22 @@ static int ngui_exec_build(NguiState *st, const char *in_file, const char *out_b
     argv[ac] = NULL;
 
     snprintf(st->cmd_line, sizeof(st->cmd_line),
-             "%.80s build %.100s%s%s%s%s%s%s%s -o %.100s",
+             "%s%.80s build %.100s%s%s%s%s%s%s -o %.100s",
+             need_seed ? "JUDECCA_FORGE_SEED=<64hex> " : "",
              st->self_exe, compile_in,
              use_fir_target ? " --target " : "",
              use_fir_target ? tgt_id : "",
              st->opt_fir ? " --fir" : "",
-             need_seed ? " --seed <64hex>" : "",
              st->opt_enc_strings ? " --enc-strings" : "",
              st->opt_shield_max ? " --shield=max" : "",
              use_print_result ? " --print-result" : "",
              safe_out);
 
     char build_out[4096];
-    int rc = ngui_run_proc(st->self_exe, argv, NULL, NULL, 30, build_out, sizeof(build_out));
+    int rc = ngui_run_proc(st->self_exe, argv,
+                           need_seed ? "JUDECCA_FORGE_SEED" : NULL,
+                           need_seed ? share_copy : NULL,
+                           30, build_out, sizeof(build_out));
     fir_2fa_memzero(share_copy, sizeof(share_copy));
     if (rc != 0) {
         snprintf(st->console_out, sizeof(st->console_out),
@@ -4404,11 +4485,11 @@ static void ngui_render_sidebar(NguiCtx *ctx, NguiState *st, const NguiLayout *l
     if (compact) {
         ngui_draw_hex_emblem(ctx, 26.0, short_sb ? 32.0 : 42.0, short_sb ? 12.0 : 14.0);
         ngui_pango_text(ctx, 46, short_sb ? 14 : 25, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 52);
-        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.4.0 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
+        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.4.1 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
     } else {
         ngui_draw_hex_emblem(ctx, 34.0, short_sb ? 32.0 : 42.0, short_sb ? 14.0 : 17.0);
         ngui_pango_text(ctx, 60, short_sb ? 14 : 24, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 70);
-        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.4.0 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
+        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.4.1 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
     }
     ngui_hline(ctx, nav_x, div_y, nav_w, NG_DIVIDER);
 
@@ -5097,7 +5178,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     NguiWindow win = x11.XCreateSimpleWindow(dpy, root, 80, 60,
                                              (unsigned int)st->win_w, (unsigned int)st->win_h,
                                              0, black, black);
-    x11.XStoreName(dpy, win, "JUDECCA FIR v1.4.0 -- Native Studio");
+    x11.XStoreName(dpy, win, "JUDECCA FIR v1.4.1 -- Native Studio");
     x11.XSelectInput(dpy, win,
                      NG_EXPOSURE_MASK | NG_BUTTON_PRESS_MASK |
                      NG_POINTER_MOTION_MASK | NG_KEY_PRESS_MASK | NG_STRUCTURE_MASK);

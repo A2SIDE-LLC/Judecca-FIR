@@ -4749,8 +4749,8 @@ static uint8_t *fir_vk3d_decode_png_rgba(
     const char *path, const uint8_t *buf, size_t len, uint32_t *out_w, uint32_t *out_h
 ) {
     (void)path; /* Always decode from O_NOFOLLOW-verified memory buffer */
-    void *lib = dlopen("libpng16.so.16", RTLD_LAZY);
-    if (!lib) lib = dlopen("libpng.so", RTLD_LAZY);
+    void *lib = dlopen("libpng16.so.16", RTLD_LAZY | RTLD_LOCAL);
+    if (!lib) lib = dlopen("libpng.so", RTLD_LAZY | RTLD_LOCAL);
     if (!lib) return NULL;
 
     int (*fn_begin_mem)(FirPngImage *, const void *, size_t) = NULL;
@@ -4809,6 +4809,7 @@ static uint8_t *fir_vk3d_decode_png_rgba(
     return rgba;
 }
 
+#if defined(__LP64__) && (defined(__x86_64__) || defined(__aarch64__))
 typedef struct FirJpegErrMgr {
     void   (*error_exit)(void *cinfo);
     uint8_t  pad[256];
@@ -4849,9 +4850,9 @@ static uint8_t *fir_vk3d_decode_jpeg_rgba(
     memset(&ctx, 0, sizeof(ctx));
     ctx.abi = &abi80;
 
-    void *lib = dlopen("libjpeg.so.8", RTLD_LAZY);
+    void *lib = dlopen("libjpeg.so.8", RTLD_LAZY | RTLD_LOCAL);
     if (!lib) {
-        lib = dlopen("libjpeg.so.62", RTLD_LAZY);
+        lib = dlopen("libjpeg.so.62", RTLD_LAZY | RTLD_LOCAL);
         ctx.abi = &abi62;
     }
     if (!lib) return NULL;
@@ -4984,6 +4985,17 @@ static uint8_t *fir_vk3d_decode_jpeg_rgba(
     *out_h = h;
     return ctx.rgba;
 }
+#else
+static uint8_t *fir_vk3d_decode_jpeg_rgba(
+    const uint8_t *buf, size_t len, uint32_t *out_w, uint32_t *out_h
+) {
+    (void)buf;
+    (void)len;
+    (void)out_w;
+    (void)out_h;
+    return NULL;
+}
+#endif
 #endif
 
 static uint8_t *fir_vk3d_decode_image_rgba(

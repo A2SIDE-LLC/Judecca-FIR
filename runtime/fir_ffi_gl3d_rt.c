@@ -909,9 +909,16 @@ static void fir_gl3d_draw_prism(
 }
 
 static void fir_gl3d_sw_save_ppm(const char *path) {
-    if (!path || !fir_gl3d.rgb_buf || fir_gl3d.w <= 0 || fir_gl3d.h <= 0) return;
+    if (!path || !path[0] || path[0] == '-' || !fir_gl3d.rgb_buf || fir_gl3d.w <= 0 || fir_gl3d.h <= 0) return;
+#ifndef _WIN32
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) return;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) { close(fd); return; }
+#else
     FILE *f = fopen(path, "wb");
     if (!f) return;
+#endif
     fprintf(f, "P6\n%d %d\n255\n", fir_gl3d.w, fir_gl3d.h);
     (void)fwrite(fir_gl3d.rgb_buf, 1, (size_t)fir_gl3d.w * (size_t)fir_gl3d.h * 3u, f);
     fclose(f);
@@ -1605,14 +1612,18 @@ static int fir_gl3d_safe_rgba_bytes(uint32_t w, uint32_t h, size_t *out_bytes) {
 
 static uint8_t *fir_gl3d_decode_png_dlopen(const uint8_t *buf, size_t len, uint32_t *out_w, uint32_t *out_h) {
     if (len < 8U || memcmp(buf, "\x89PNG\r\n\x1a\n", 8U) != 0) return NULL;
-    void *plib = dlopen("libpng16.so.16", RTLD_LAZY);
+    void *plib = dlopen("libpng16.so.16", RTLD_LAZY | RTLD_LOCAL);
+    if (!plib) plib = dlopen("libpng.so", RTLD_LAZY | RTLD_LOCAL);
     if (!plib) return NULL;
-    int (*fn_begin)(FirGl3dPngImage *, const void *, size_t) =
-        (int (*)(FirGl3dPngImage *, const void *, size_t))dlsym(plib, "png_image_begin_read_from_memory");
-    int (*fn_finish)(FirGl3dPngImage *, void *, int32_t, const void *) =
-        (int (*)(FirGl3dPngImage *, void *, int32_t, const void *))dlsym(plib, "png_image_finish_read");
-    void (*fn_free)(FirGl3dPngImage *) =
-        (void (*)(FirGl3dPngImage *))dlsym(plib, "png_image_free");
+    int (*fn_begin)(FirGl3dPngImage *, const void *, size_t) = NULL;
+    int (*fn_finish)(FirGl3dPngImage *, const void *, void *, int32_t, void *) = NULL;
+    void (*fn_free)(FirGl3dPngImage *) = NULL;
+    void *sym_begin  = dlsym(plib, "png_image_begin_read_from_memory");
+    void *sym_finish = dlsym(plib, "png_image_finish_read");
+    void *sym_free   = dlsym(plib, "png_image_free");
+    if (sym_begin)  memcpy(&fn_begin,  &sym_begin,  sizeof(fn_begin));
+    if (sym_finish) memcpy(&fn_finish, &sym_finish, sizeof(fn_finish));
+    if (sym_free)   memcpy(&fn_free,   &sym_free,   sizeof(fn_free));
     if (!fn_begin || !fn_finish || !fn_free) {
         dlclose(plib);
         return NULL;
@@ -1638,7 +1649,7 @@ static uint8_t *fir_gl3d_decode_png_dlopen(const uint8_t *buf, size_t len, uint3
         dlclose(plib);
         return NULL;
     }
-    int ok = fn_finish(&img, rgba, 0, NULL);
+    int ok = fn_finish(&img, NULL, rgba, 0, NULL);
     fn_free(&img);
     dlclose(plib);
     if (!ok) {
@@ -2282,12 +2293,17 @@ int64_t fir_gl3d_plane(
 
 static int fir_gl3d_obj_parse_idx(const char *tok, int count) {
     if (!tok || *tok == '\0') return -1;
-    int idx = atoi(tok);
-    if (idx > 0) idx -= 1;
-    else if (idx < 0) idx = count + idx;
+    char *end = NULL;
+    errno = 0;
+    long v = strtol(tok, &end, 10);
+    if (errno == ERANGE || !end || end == tok || *end != '\0') return -1;
+    if (v < -10000000L || v > 10000000L) return -1;
+    long idx = 0;
+    if (v > 0) idx = v - 1;
+    else if (v < 0) idx = (long)count + v;
     else return -1;
-    if (idx < 0 || idx >= count) return -1;
-    return idx;
+    if (idx < 0 || idx >= (long)count) return -1;
+    return (int)idx;
 }
 
 int64_t fir_gl3d_mesh_load(const char *path) {
