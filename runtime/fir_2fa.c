@@ -987,6 +987,45 @@ cleanup:
     return rc;
 }
 
+static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
+    size_t len = pin ? strlen(pin) : 0;
+    if (len < 8u) {
+        if (reason) *reason = "2FA PIN must be at least 8 characters";
+        return 1;
+    }
+    int all_same = 1;
+    int all_asc = 1;
+    int all_desc = 1;
+    int has_lower = 0, has_upper = 0, has_digit = 0, has_other = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)pin[i];
+        if (i > 0) {
+            unsigned char prev = (unsigned char)pin[i - 1];
+            if (c != prev) all_same = 0;
+            if ((int)c != (int)prev + 1) all_asc = 0;
+            if ((int)c != (int)prev - 1) all_desc = 0;
+        }
+        if (c >= 'a' && c <= 'z') has_lower = 1;
+        else if (c >= 'A' && c <= 'Z') has_upper = 1;
+        else if (c >= '0' && c <= '9') has_digit = 1;
+        else has_other = 1;
+    }
+    if (all_same) {
+        if (reason) *reason = "2FA PIN must not consist of a single repeated character";
+        return 1;
+    }
+    if (all_asc || all_desc) {
+        if (reason) *reason = "2FA PIN must not be a simple sequential pattern";
+        return 1;
+    }
+    int classes = has_lower + has_upper + has_digit + has_other;
+    if (classes < 2 && len < 12u) {
+        if (reason) *reason = "2FA PIN must be at least 12 characters or mix at least 2 character types (e.g. letters and digits)";
+        return 1;
+    }
+    return 0;
+}
+
 int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pin,
                        char *out_uri, size_t uri_cap,
                        char *out_seed_hex, size_t seed_cap) {
@@ -995,8 +1034,9 @@ int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pi
     }
     out_uri[0] = '\0';
     out_seed_hex[0] = '\0';
-    if (strlen(pin) < FIR_2FA_MIN_PIN_LEN) {
-        fprintf(stderr, "2FA PIN must be at least %u characters\n", (unsigned)FIR_2FA_MIN_PIN_LEN);
+    const char *weak_reason = NULL;
+    if (fir_2fa_pin_is_weak(pin, &weak_reason)) {
+        fprintf(stderr, "%s\n", weak_reason);
         return -1;
     }
 
@@ -1144,6 +1184,10 @@ int fir_2fa_unlock_local(const char *vault_path, const char *pin, uint32_t totp_
 
     if (fir_2fa_hex_encode(locked_open.forge_seed, FIR_2FA_SEED_LEN, out_seed_hex, seed_cap) != 0) {
         goto cleanup;
+    }
+
+    if (pin && strlen(pin) < 8u) {
+        fprintf(stderr, "warning: OTP key file uses a weak PIN (<8 chars); re-initialize with a stronger PIN.\n");
     }
 
     rc = 0;

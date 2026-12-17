@@ -578,7 +578,6 @@ static int cmd_firl_serve(int argc, char **argv) {
     long max_requests = 0;
     uint64_t ttl_secs = 10;
     long rate_limit = 30;
-    int require_nonce = 1;
 
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
@@ -602,9 +601,13 @@ static int cmd_firl_serve(int argc, char **argv) {
         } else if (strcmp(argv[i], "--rate-limit") == 0 && i + 1 < argc) {
             rate_limit = strtol(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--require-nonce") == 0) {
-            require_nonce = 1;
+            /* Accepted as a harmless no-op; CHALLENGE -> LEASE is always required. */
         } else if (strcmp(argv[i], "--allow-legacy-lease") == 0) {
-            require_nonce = 0;
+            fir_2fa_memzero(key_hex_buf, sizeof(key_hex_buf));
+            fprintf(stderr,
+                "error: --allow-legacy-lease was removed in v1.4.5 "
+                "(unauthenticated leases are unsupported; use CHALLENGE -> LEASE).\n");
+            return 2;
         } else {
             fir_2fa_memzero(key_hex_buf, sizeof(key_hex_buf));
             fprintf(stderr, "unknown firl-serve option: %s\n", argv[i]);
@@ -635,7 +638,7 @@ static int cmd_firl_serve(int argc, char **argv) {
         fir_2fa_memzero(key_hex_buf, sizeof(key_hex_buf));
         fprintf(stderr,
             "Usage: %s firl-serve --bind <addr:port> [--key-hex <64-hex> | FIRL_KEY_HEX] "
-            "[--max-requests N] [--ttl S] [--rate-limit N] [--require-nonce] [--allow-legacy-lease]\n",
+            "[--max-requests N] [--ttl S] [--rate-limit N] [--require-nonce]\n",
             argv[0]);
         return 2;
     }
@@ -895,22 +898,6 @@ static int cmd_firl_serve(int argc, char **argv) {
                     c->rbuf[c->rlen] = '\0';
                     c->last_active_ms = now;
                 } else if (r == 0) {
-                    if (!require_nonce && c->step == 0 && c->wlen == 0) {
-                        uint64_t exp_at = (ttl_secs == 0) ? 0ULL : ((uint64_t)time(NULL) + ttl_secs);
-                        char tok[95];
-                        if (firl_issue_token(server_share, mask_k, auth_k, exp_at, tok) == 0) {
-                            memcpy(c->wbuf, tok, 94u);
-                            c->wlen = 94u;
-                            c->wsent = 0;
-                        }
-                        fir_2fa_memzero(tok, sizeof(tok));
-                        c->close_after_write = 1;
-                        served++;
-                        if (firl_conn_flush(c, now) != 0) {
-                            firl_conn_close(c);
-                        }
-                        continue;
-                    }
                     firl_conn_close(c);
                     continue;
                 } else {
@@ -943,18 +930,7 @@ static int cmd_firl_serve(int argc, char **argv) {
                 c->rlen = rem;
                 c->rbuf[c->rlen] = '\0';
 
-                if (!require_nonce) {
-                    uint64_t exp_at = (ttl_secs == 0) ? 0ULL : ((uint64_t)time(NULL) + ttl_secs);
-                    char tok[95];
-                    if (firl_issue_token(server_share, mask_k, auth_k, exp_at, tok) == 0) {
-                        memcpy(c->wbuf, tok, 94u);
-                        c->wlen = 94u;
-                        c->wsent = 0;
-                    }
-                    fir_2fa_memzero(tok, sizeof(tok));
-                    c->close_after_write = 1;
-                    served++;
-                } else if (c->step == 0 && strcmp(req, "CHALLENGE") == 0) {
+                if (c->step == 0 && strcmp(req, "CHALLENGE") == 0) {
                     uint64_t n = firl_nonce_issue(nonce_table, FIRL_NONCE_CAP, &nonce_cursor, ttl_secs, c->client_ip);
                     int nlen = snprintf(c->wbuf, sizeof(c->wbuf), "NONCE %016llx\n", (unsigned long long)n);
                     if (nlen > 0 && (size_t)nlen < sizeof(c->wbuf)) {

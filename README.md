@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.4"><img alt="Release v1.4.4" src="https://img.shields.io/badge/release-v1.4.4-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.5"><img alt="Release v1.4.5" src="https://img.shields.io/badge/release-v1.4.5-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.4">v1.4.4 スタンドアロン・バイナリ</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.5">v1.4.5 スタンドアロン・バイナリ</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -63,7 +63,7 @@
 - [内蔵ネイティブ・コンパイラ Studio（`judeccaFIR gui`）](#内蔵ネイティブコンパイラ-studiojudeccafir-gui)
 - [初心者向け対話型 TUI ウィザード（`judeccaFIR` / `judeccaFIR wizard`）](#初心者向け対話型-tui-ウィザードjudeccafir--judeccafir-wizard)
 - [実用グラフィックス・スタック（Vulkan 3D / OpenGL 3D パリティ / WASM 2D）](#実用グラフィックススタックvulkan-3d--opengl-3d-パリティ--wasm-2d)
-- [セキュリティ強化（`v1.4.0`–`v1.4.4`）](#セキュリティ強化v140v144)
+- [セキュリティ強化（`v1.4.0`–`v1.4.5`）](#セキュリティ強化v140v145)
 - [1つの IR、5つの相互変換可能な構文ティア](#1つの-ir5つの相互変換可能な構文ティア)
 - [コンパイラの仕組み（Rust 0% パイプライン）](#コンパイラの仕組みrust-0-パイプライン)
 - [再現可能な検証手順（Rust 不要）](#再現可能な検証手順rust-不要)
@@ -77,7 +77,7 @@
 
 ## Judecca FIR とは
 
-**Judecca FIR** は、シード分離ビルドと 5 ティア構文を中心に設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.4.4`、**コンパイラコアは Rust 0%・LLVM 不使用**）です。*（注：ネイティブ Linux の `--fir` および `--with-stdlib` ビルドでは、コードを一時 C ファイル（`0600`）へローワリングし、システムの `cc`（GCC や Clang など）でコンパイル・リンクします。）*
+**Judecca FIR** は、シード分離ビルドと 5 ティア構文を中心に設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.4.5`、**コンパイラコアは Rust 0%・LLVM 不使用**）です。*（注：ネイティブ Linux の `--fir` および `--with-stdlib` ビルドでは、コードを一時 C ファイル（`0600`）へローワリングし、システムの `cc`（GCC や Clang など）でコンパイル・リンクします。）*
 
 > **作者にとっては快適かつ高速 — シードを持たない環境では封印済み `.j9` が静かにデコイをコンパイルし、`--shield=max` が静的・自動解析のコストを引き上げます。**
 
@@ -87,7 +87,7 @@
 |---|---|---|---|---|
 | **通常のコンパイラ**（C / Rust / Go） | 快適 | 高速 | 小さい | ソースのコピーも直接の逆アセンブルも容易 |
 | **外部パッカー・難読化ツール** | 煩雑 | 低速 | 肥大化 | 固定スタブや同一パターンが全ユーザーのバイナリに共通する |
-| **Judecca FIR (`v1.4.4`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`**（`--fir`） | **`18.2 KB`**（`--fir`） | **シードごとの 256-bit 変化 + サイレントデコイ `.j9` + FIR2（`--fir`、VM なし）／任意で 46 ハンドラ VM（`--with-stdlib --shield=max`、密な演算ループで約 21× オーバーヘッド）** |
+| **Judecca FIR (`v1.4.5`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`**（`--fir`） | **`18.2 KB`**（`--fir`） | **シードごとの 256-bit 変化 + サイレントデコイ `.j9` + FIR2（`--fir`、VM なし）／任意で 46 ハンドラ VM（`--with-stdlib --shield=max`、密な演算ループで約 21× オーバーヘッド）** |
 
 ---
 
@@ -147,8 +147,8 @@ Judecca FIR は、3つの技術的な問いから生まれました。
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.4/judeccaFIR-v1.4.4-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.4.4-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.5/judeccaFIR-v1.4.5-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.5-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -223,7 +223,7 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
 
 ---
 
-## セキュリティ強化（`v1.4.0`–`v1.4.4`）
+## セキュリティ強化（`v1.4.0`–`v1.4.5`）
 
 - **ローカル GUI 専用の 2FA 承認**: 承認はネイティブ Studio のローカルボタン操作のみに限定され、HTTP `/approve` と `/deny` は無効化（`403`）されています。
 - **リクエスト & CSRF 保護**: ローカル Studio エンドポイントで厳格な `Host` / `Origin` 検証、`Sec-Fetch-Site` 拒否、CSRF 対策を適用します。
@@ -232,6 +232,7 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
 - **`v1.4.2` のランタイム・検証修正**: OpenGL PNG の 5 引数 ABI 修正、LP64 JPEG ガード、`/poll` ID の定数時間比較を反映しています。
 - **`v1.4.3` の暗号・`.j9`・リリース衛生強化**: `forge-seal` のナンスを FNV-1a から鍵付き **HMAC-SHA256** へ修正、`build` / `run` での `.j9` 自動開封を追加（シード欠如または不一致時は静かにデコイをコンパイル）、`--fir` の `cc` 呼び出しに `-fno-ident -Wl,--build-id=none` を付与、さらに `SHA256SUMS.txt` を相対ファイル名にして `sha256sum -c` がそのまま通るようにしました。
 - **`v1.4.4` のリース・サーバー・ターゲット強化**: `firl-web-serve` の `/lease` 証明にサーバーシークレット付き **HMAC-SHA256**（`FIRL_PROOF_SECRET` / `--proof-secret` / 一時 CSPRNG）を必須化し未認証証明を拒否；`firl-serve` にアイドルタイムアウト付きのノンブロッキング並行 `poll()` ループを導入（アイドル接続 DoS を緩和）；非 Linux ネイティブ `--fir` クロスターゲット（`windows-x86_64`、`aarch64-linux`、`aarch64-macos`）は `--allow-experimental-stub` を明示しない限り既定で拒否；2FA OTP 鍵ファイル初期化（`forge-2fa-init`）で PIN の最小長 **8 文字**を強制；`styx` レジストリで同一バージョンの上書きをブロック（`HTTP 409 Conflict`）し slowloris アイドル停滞への耐性を強化；レート制限はループバック上でプロキシ信頼を明示的に有効化しない限り、偽装された `X-Forwarded-For` / `CF-Connecting-IP` を無視するようにしました。
+- **`v1.4.5` のローダー・旧リース・`styx`・2FA 強化**: `--web-out` の `loader.js` から旧 `proofMix` を削除し、`/api/lease-proof`（`window.__JUDECCA_LEASE_PROOF_URL__` で上書き可能、`credentials: 'include'`）から署名済み証明（またはプロキシ経由リース）を取得するよう更新しました（`FIRL_PROOF_SECRET` は必ず認証済みバックエンドにのみ保持し、ブラウザ JS には決して埋め込まないでください）；`firl-serve` から `--allow-legacy-lease` を削除し未認証の旧リースを不可としました（指定時は終了コード `2`）；`styx` レジストリに追記専用 `<name>.versions` 追跡を追加してバージョンのピンポン上書き（`0.1.0 → 0.1.1 → 0.1.0` は `HTTP 409 Conflict`）を防止し、最大同時ワーカー数を 64（IP あたり上限 4、`HTTP 429`）へ引き上げました；`forge-2fa-init` で反復・連番 PIN を拒否し、12 文字以上または 2 文字種以上（最小 8 文字）を必須化（8 文字未満の既存 OTP 鍵ファイル開封時は警告を出力）；ネイティブ `judeccaFIR gui` と `fir_gui_server` の 2FA 承認ブリッジを既定でクローズ化し、`POST /request` に `X-Request-Token`（`JUDECCA_2FA_REQ_TOKEN` または起動時生成の 32 桁 16 進ランダムトークン）、`GET /poll` にリクエスト単位の 128 ビット `poll_secret` を必須としました（`--allow-open-requests` で無効化可能）。
 
 ---
 
@@ -266,15 +267,15 @@ flowchart LR
 
 ## 再現可能な検証手順（Rust 不要）
 
-### 1. `v1.4.4` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
+### 1. `v1.4.5` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.4/judeccaFIR-v1.4.4-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.4/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.5/judeccaFIR-v1.4.5-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.5/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.4.4-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.4.4
+tar -xzf judeccaFIR-v1.4.5-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.5
 ```
 
 ### 2. Personal Forge の分離を実証（同一ファイル・別ビルダー）
@@ -310,7 +311,7 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 ```bash
 make selfhost   # compiler-self/*.jud から ./judeccaFIR を再ビルド (B1 == B2)
 sha256sum ./judeccaFIR
-# -> 9abef2725bc52aa39e4c0df6e4c2bd5541b39a662a1579d9fce3e68b4df90c60
+# -> 4faa7d22e03a9a4b473d15c2388bd5fa874e75ca84ca853d614aafbf0e97b62f
 make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 ```
 
@@ -332,14 +333,14 @@ make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 ## よくある質問（FAQ）
 
 ### Q. `judeccaFIR` は本当に Rust 0% ですか？
-**はい。** `v1.4.4` の `judeccaFIR` スタンドアロン・バイナリ（再現検証のため全ユーザーで同一）に対するフォレンジック検証結果は以下の通りです。
+**はい。** `v1.4.5` の `judeccaFIR` スタンドアロン・バイナリ（再現検証のため全ユーザーで同一）に対するフォレンジック検証結果は以下の通りです。
 
 | 検証項目 | 結果 |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` のみ |
 | `nm -C` による Rust シンボル検出（`std::`, `core::`, `alloc::`, `panicking`） | **0**（純粋な `judecca_fn_*` 関数 `865` 個） |
 | `strings` による Rust 痕跡検出（`rustc`, `library/std`, `cargo`, `.rs:`） | **0** |
-| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `9abef2725bc52aa39e4c0df6e4c2bd5541b39a662a1579d9fce3e68b4df90c60` |
+| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `4faa7d22e03a9a4b473d15c2388bd5fa874e75ca84ca853d614aafbf0e97b62f` |
 | トラップテスト（`rustc` / `cargo` を `exit 99` スタブに置換） | **呼び出し 0 回 — 全ビルド成功** |
 
 外部ホストへの依存はシステムの C コンパイラ／リンカ（GCC や Clang などの `cc` + `libc`）です。ネイティブ Linux の `--fir` および `--with-stdlib` ビルドではコードを一時 C ファイル（`0600`）へローワリングして `cc` でコンパイル・リンクします（`--fir` では `-fno-ident -Wl,--build-id=none` を付与）。セルフホスト再ビルドでは薄い OS 境界ドライバ（`runtime/*.c`）をリンクします。歴史的な Rust ステージ 0 シードは出自証明のため [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) ブランチにアーカイブされています。

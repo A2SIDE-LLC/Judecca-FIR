@@ -80,5 +80,5 @@ make test
 | `judecca-selfhost transpile <in> <jud\|j9\|ghost> <out>` | Losslessly convert between syntax tiers |
 | `judecca-selfhost forge-seal <real> <decoy> <seed64hex> <out.j9>` | Seal real source invisibly inside a runnable decoy `.j9` |
 | `judecca-selfhost forge-unseal <sealed.j9> <seed64hex> <out>` | Unseal `.j9` (real source on owner seed, decoy on any other seed) |
-| `judecca-selfhost firl-serve --bind <addr:port> --key-hex <64-hex> [--max-requests N]` | Start the `FIRL:` 2-of-2 TCP lease server |
+| `judecca-selfhost firl-serve --bind <addr:port> --key-hex <64-hex> [--max-requests N]` | Start the `FIRL:` 2-of-2 TCP lease server (`--allow-legacy-lease` removed in `v1.4.5`; exits with code `2`) |
 | `judecca-selfhost selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]` | Rebuild `judecca-selfhost` itself from `compiler-self/*.jud` with 0% Rust |

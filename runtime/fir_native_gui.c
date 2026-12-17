@@ -1031,6 +1031,8 @@ typedef struct {
     int used;
     int state; /* 0 = pending, 1 = approved, 2 = denied */
     char id[32];
+    char poll_secret[33];
+    char peer_ip[64];
     char project[64];
     char host[64];
     time_t created;
@@ -1159,6 +1161,8 @@ typedef struct {
     int server_fd;
     int server_online;
     volatile int stop_server;
+    char request_token[129];
+    int allow_open_requests;
     int dirty;
     NguiPending pending[NGUI_MAX_PENDING];
     NguiHistory history[NGUI_MAX_HISTORY];
@@ -2196,22 +2200,26 @@ static int ngui_http_count_header(const char *hdrs, size_t hdr_len, const char *
 }
 
 static void ngui_add_pending_locked(NguiState *st, const char *proj, const char *host,
-                                    char *out_id, size_t out_id_cap) {
+                                    const char *peer_ip,
+                                    char *out_id, size_t out_id_cap,
+                                    char *out_secret, size_t out_secret_cap) {
+    if (out_id && out_id_cap > 0) out_id[0] = '\0';
+    if (out_secret && out_secret_cap > 0) out_secret[0] = '\0';
     ngui_prune_expired_locked(st);
     int slot = -1;
     for (int i = 0; i < NGUI_MAX_PENDING; i++) {
         if (!st->pending[i].used) { slot = i; break; }
     }
     if (slot < 0) {
-        if (out_id && out_id_cap > 0) out_id[0] = '\0';
         return;
     }
     NguiPending *p = &st->pending[slot];
     memset(p, 0, sizeof(*p));
-    if (ngui_rand_hex(p->id, 8) != 0) {
-        if (out_id && out_id_cap > 0) out_id[0] = '\0';
+    if (ngui_rand_hex(p->id, 8) != 0 || ngui_rand_hex(p->poll_secret, 16) != 0) {
+        fir_2fa_memzero(p, sizeof(*p));
         return;
     }
+    snprintf(p->peer_ip, sizeof(p->peer_ip), "%s", (peer_ip && peer_ip[0]) ? peer_ip : "unknown");
     snprintf(p->project, sizeof(p->project), "%s", (proj && proj[0]) ? proj : "judecca");
     snprintf(p->host, sizeof(p->host), "%s", (host && host[0]) ? host : "localhost");
     p->used = 1;
@@ -2222,9 +2230,12 @@ static void ngui_add_pending_locked(NguiState *st, const char *proj, const char 
     if (out_id && out_id_cap > 0) {
         snprintf(out_id, out_id_cap, "%s", p->id);
     }
+    if (out_secret && out_secret_cap > 0) {
+        snprintf(out_secret, out_secret_cap, "%s", p->poll_secret);
+    }
 }
 
-static void ngui_handle_http_client(int cfd, NguiState *st) {
+static void ngui_handle_http_client(int cfd, NguiState *st, const char *peer_ip) {
     struct timeval tv;
     tv.tv_sec = 3;
     tv.tv_usec = 0;
@@ -2387,6 +2398,23 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
     }
 
     if (strcmp(method, "POST") == 0 && strcmp(target, "/request") == 0) {
+        if (!(st->allow_open_requests && st->request_token[0] == '\0')) {
+            char req_tok[129];
+            req_tok[0] = '\0';
+            int tok_ok = 0;
+            size_t exp_len = strlen(st->request_token);
+            if (exp_len > 0 &&
+                ngui_http_get_header(buf, hdr_len, "X-Request-Token", req_tok, sizeof(req_tok)) == 1 &&
+                strlen(req_tok) == exp_len &&
+                fir_2fa_ct_eq((const uint8_t *)req_tok, (const uint8_t *)st->request_token, exp_len)) {
+                tok_ok = 1;
+            }
+            fir_2fa_memzero(req_tok, sizeof(req_tok));
+            if (!tok_ok) {
+                ngui_http_send_json(cfd, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
+                return;
+            }
+        }
         char ct[128];
         int ct_rc = ngui_http_get_header(buf, hdr_len, "Content-Type", ct, sizeof(ct));
         if (ct_rc == -2) {
@@ -2399,18 +2427,25 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
             ngui_http_send_json(cfd, 415, "Unsupported Media Type", "{\"error\":\"unsupported_media_type\"}");
             return;
         }
-        char proj[64] = {0}, host[64] = {0}, id[32] = {0};
+        char proj[64] = {0}, host[64] = {0}, id[32] = {0}, poll_secret[33] = {0};
         (void)ngui_json_get_str(body, "project", proj, sizeof(proj));
         (void)ngui_json_get_str(body, "host", host, sizeof(host));
         pthread_mutex_lock(&st->mu);
-        ngui_add_pending_locked(st, proj, host, id, sizeof(id));
+        ngui_add_pending_locked(st, proj, host, peer_ip, id, sizeof(id), poll_secret, sizeof(poll_secret));
         pthread_mutex_unlock(&st->mu);
         if (!id[0]) {
+            fir_2fa_memzero(poll_secret, sizeof(poll_secret));
             ngui_http_send_json(cfd, 429, "Too Many Requests", "{\"error\":\"too_many_pending\"}");
         } else {
-            char resp[128];
-            snprintf(resp, sizeof(resp), "{\"id\":\"%s\",\"ttl\":120}", id);
+            char eip[128];
+            fir_gui_json_escape_ml((peer_ip && peer_ip[0]) ? peer_ip : "unknown", eip, sizeof(eip));
+            char resp[256];
+            snprintf(resp, sizeof(resp),
+                     "{\"id\":\"%s\",\"poll_secret\":\"%s\",\"peer_ip\":\"%s\",\"ttl\":120}",
+                     id, poll_secret, eip);
+            fir_2fa_memzero(poll_secret, sizeof(poll_secret));
             ngui_http_send_json(cfd, 200, "OK", resp);
+            fir_2fa_memzero(resp, sizeof(resp));
         }
         return;
     }
@@ -2421,6 +2456,15 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
             ngui_http_send_json(cfd, 400, "Bad Request", "{\"status\":\"bad_request\"}");
             return;
         }
+        char poll_secret[128];
+        poll_secret[0] = '\0';
+        int has_secret = (ngui_query_get(query, "poll_secret", poll_secret, sizeof(poll_secret)) == 0 &&
+                          poll_secret[0] != '\0');
+        if (!has_secret) {
+            has_secret = (ngui_http_get_header(buf, hdr_len, "X-Poll-Secret", poll_secret, sizeof(poll_secret)) == 1 &&
+                          poll_secret[0] != '\0');
+        }
+        size_t sec_len = strlen(poll_secret);
         int code = 404;
         const char *reason = "Not Found";
         char resp[192];
@@ -2434,24 +2478,32 @@ static void ngui_handle_http_client(int cfd, NguiState *st) {
             size_t pid_len = strlen(p->id);
             if (p->used && pid_len == id_len &&
                 fir_2fa_ct_eq((const uint8_t *)p->id, (const uint8_t *)id, id_len)) {
+                size_t psec_len = strlen(p->poll_secret);
+                if (!has_secret || psec_len == 0 || psec_len != sec_len ||
+                    !fir_2fa_ct_eq((const uint8_t *)p->poll_secret, (const uint8_t *)poll_secret, psec_len)) {
+                    code = 403; reason = "Forbidden";
+                    snprintf(resp, sizeof(resp), "{\"status\":\"forbidden\"}");
+                    break;
+                }
                 if (p->state == 0) {
                     code = 202; reason = "Accepted";
                     snprintf(resp, sizeof(resp), "{\"status\":\"pending\"}");
                 } else if (p->state == 1) {
                     code = 200; reason = "OK";
                     snprintf(resp, sizeof(resp), "{\"status\":\"approved\",\"share\":\"%.64s\"}", st->share_hex);
-                    memset(p, 0, sizeof(*p));
+                    fir_2fa_memzero(p, sizeof(*p));
                     st->dirty = 1;
                 } else {
                     code = 403; reason = "Forbidden";
                     snprintf(resp, sizeof(resp), "{\"status\":\"denied\"}");
-                    memset(p, 0, sizeof(*p));
+                    fir_2fa_memzero(p, sizeof(*p));
                     st->dirty = 1;
                 }
                 break;
             }
         }
         pthread_mutex_unlock(&st->mu);
+        fir_2fa_memzero(poll_secret, sizeof(poll_secret));
         ngui_http_send_json(cfd, code, reason, resp);
         fir_2fa_memzero(resp, sizeof(resp));
         return;
@@ -2469,10 +2521,16 @@ static void *ngui_2fa_thread(void *arg) {
         pf.revents = 0;
         int r = poll(&pf, 1, 200);
         if (r > 0 && (pf.revents & POLLIN)) {
-            int cfd = accept(st->server_fd, NULL, NULL);
+            struct sockaddr_in cli;
+            socklen_t clen = sizeof(cli);
+            int cfd = accept(st->server_fd, (struct sockaddr *)&cli, &clen);
             if (cfd >= 0) {
+                char peer_ip[64];
+                if (!inet_ntop(AF_INET, &cli.sin_addr, peer_ip, sizeof(peer_ip))) {
+                    snprintf(peer_ip, sizeof(peer_ip), "unknown");
+                }
                 (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
-                ngui_handle_http_client(cfd, st);
+                ngui_handle_http_client(cfd, st, peer_ip);
                 close(cfd);
             }
         }
@@ -2481,6 +2539,20 @@ static void *ngui_2fa_thread(void *arg) {
 }
 
 static int ngui_start_2fa_server(NguiState *st) {
+    if (st->request_token[0] == '\0') {
+        const char *env_req_tok = getenv("JUDECCA_2FA_REQ_TOKEN");
+        if (env_req_tok && env_req_tok[0] != '\0' && strlen(env_req_tok) <= 128) {
+            snprintf(st->request_token, sizeof(st->request_token), "%s", env_req_tok);
+        } else if (st->allow_open_requests) {
+            fprintf(stderr, "[2fa-gui] warning: --allow-open-requests enabled; POST /request does not require X-Request-Token\n");
+        } else {
+            if (ngui_rand_hex(st->request_token, 16) != 0) {
+                fprintf(stderr, "[2fa-gui] error: failed to read /dev/urandom for request token; 2FA bridge disabled\n");
+                return -1;
+            }
+            fprintf(stderr, "[2fa-gui] request token: %s (set JUDECCA_2FA_REQ_TOKEN on clients)\n", st->request_token);
+        }
+    }
     int sock_type = SOCK_STREAM;
 #ifdef SOCK_CLOEXEC
     sock_type |= SOCK_CLOEXEC;
@@ -4217,7 +4289,13 @@ static void ngui_render_tab2(NguiCtx *ctx, NguiState *st, const NguiLayout *lo) 
         ngui_card(ctx, tx, ry, tw, prow_h, NG_CODE_BG, NG_CODE_BORDER);
         ngui_pango_text_vcenter(ctx, c0_x, ry, prow_h, pend_snap[i].id, NG_FONT_MONO_SM, NG_TEXT, c0_w);
         ngui_pango_text_vcenter(ctx, c1_x, ry, prow_h, pend_snap[i].project, NG_FONT_MONO_SM, NG_TEXT, c1_w);
-        ngui_pango_text_vcenter(ctx, c2_x, ry, prow_h, pend_snap[i].host, NG_FONT_MONO_SM, NG_MUTED, c2_w);
+        char host_disp[140];
+        if (pend_snap[i].peer_ip[0] != '\0') {
+            snprintf(host_disp, sizeof(host_disp), "%s (%s)", pend_snap[i].host, pend_snap[i].peer_ip);
+        } else {
+            snprintf(host_disp, sizeof(host_disp), "%s", pend_snap[i].host);
+        }
+        ngui_pango_text_vcenter(ctx, c2_x, ry, prow_h, host_disp, NG_FONT_MONO_SM, NG_MUTED, c2_w);
 
         long left = (long)(pend_snap[i].expires - now);
         if (left < 0) left = 0;
@@ -4535,11 +4613,11 @@ static void ngui_render_sidebar(NguiCtx *ctx, NguiState *st, const NguiLayout *l
     if (compact) {
         ngui_draw_hex_emblem(ctx, 26.0, short_sb ? 32.0 : 42.0, short_sb ? 12.0 : 14.0);
         ngui_pango_text(ctx, 46, short_sb ? 14 : 25, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 52);
-        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.4.4 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
+        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.4.5 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
     } else {
         ngui_draw_hex_emblem(ctx, 34.0, short_sb ? 32.0 : 42.0, short_sb ? 14.0 : 17.0);
         ngui_pango_text(ctx, 60, short_sb ? 14 : 24, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 70);
-        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.4.4 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
+        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.4.5 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
     }
     ngui_hline(ctx, nav_x, div_y, nav_w, NG_DIVIDER);
 
@@ -4790,7 +4868,7 @@ static void ngui_handle_click(NguiState *st, int mx, int my) {
                 break;
             case NG_ACT_2FA_TEST:
                 pthread_mutex_lock(&st->mu);
-                ngui_add_pending_locked(st, "test-demo.jds", "local-gui", NULL, 0);
+                ngui_add_pending_locked(st, "test-demo.jds", "local-gui", "127.0.0.1", NULL, 0, NULL, 0);
                 pthread_mutex_unlock(&st->mu);
                 break;
             case NG_ACT_2FA_APPROVE:
@@ -4984,6 +5062,8 @@ static void ngui_zeroize_state(NguiState *st) {
     fir_2fa_memzero(st->share_hex, sizeof(st->share_hex));
     fir_2fa_memzero(st->otp_uri, sizeof(st->otp_uri));
     fir_2fa_memzero(st->otp_code, sizeof(st->otp_code));
+    fir_2fa_memzero(st->request_token, sizeof(st->request_token));
+    fir_2fa_memzero(st->pending, sizeof(st->pending));
 }
 
 static int ngui_delegate_web_gui(int argc, char **argv, const char *self_exe) {
@@ -5019,6 +5099,7 @@ static void ngui_print_help(const char *prog) {
            "  --lang <ko|en|ja>      UI language override\n"
            "  --tab <0..3>           Initial tab (0=Workspace, 1=Templates, 2=2FA, 3=Vault)\n"
            "  --size <WxH>           Initial window dimensions (e.g. 1200x760)\n"
+           "  --allow-open-requests  Allow unauthenticated POST /request without X-Request-Token\n"
            "  --dump-ppm <path>      Render one headless frame to a PPM file and exit\n",
            (prog && prog[0]) ? prog : "./judeccaFIR");
 }
@@ -5032,6 +5113,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     char *share_arg = NULL;
     const char *dump_ppm = NULL;
     int want_web = 0;
+    int allow_open_requests = 0;
 
     (void)signal(SIGPIPE, SIG_IGN);
 
@@ -5066,6 +5148,8 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
                 init_w = pw;
                 init_h = ph;
             }
+        } else if (strcmp(argv[i], "--allow-open-requests") == 0) {
+            allow_open_requests = 1;
         } else if (strcmp(argv[i], "--dump-ppm") == 0 && i + 1 < argc) {
             dump_ppm = argv[++i];
         }
@@ -5098,6 +5182,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
         }
     }
     st->port = port;
+    st->allow_open_requests = allow_open_requests;
     st->tab = init_tab;
     st->win_w = init_w;
     st->win_h = init_h;
@@ -5229,7 +5314,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     NguiWindow win = x11.XCreateSimpleWindow(dpy, root, 80, 60,
                                              (unsigned int)st->win_w, (unsigned int)st->win_h,
                                              0, black, black);
-    x11.XStoreName(dpy, win, "JUDECCA FIR v1.4.4 -- Native Studio");
+    x11.XStoreName(dpy, win, "JUDECCA FIR v1.4.5 -- Native Studio");
     x11.XSelectInput(dpy, win,
                      NG_EXPOSURE_MASK | NG_BUTTON_PRESS_MASK |
                      NG_POINTER_MOTION_MASK | NG_KEY_PRESS_MASK | NG_STRUCTURE_MASK);

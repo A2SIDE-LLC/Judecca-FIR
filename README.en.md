@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.4"><img alt="Release v1.4.4" src="https://img.shields.io/badge/release-v1.4.4-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.5"><img alt="Release v1.4.5" src="https://img.shields.io/badge/release-v1.4.5-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.4">v1.4.4 Standalone Binary</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.5">v1.4.5 Standalone Binary</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Home-en">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -63,7 +63,7 @@
 - [Built-In Native Compiler Studio (`judeccaFIR gui`)](#built-in-native-compiler-studio-judeccafir-gui)
 - [Interactive Beginner TUI Wizard (`judeccaFIR` / `judeccaFIR wizard`)](#interactive-beginner-tui-wizard-judeccafir--judeccafir-wizard)
 - [Production Graphics Stack (Vulkan 3D / OpenGL 3D Parity / WASM 2D)](#production-graphics-stack-vulkan-3d--opengl-3d-parity--wasm-2d)
-- [Security Hardening (`v1.4.0`–`v1.4.4`)](#security-hardening-v140v144)
+- [Security Hardening (`v1.4.0`–`v1.4.5`)](#security-hardening-v140v145)
 - [One IR, Five Syntax Tiers](#one-ir-five-interchangeable-syntax-tiers)
 - [How the Compiler Works (0% Rust Pipeline)](#how-the-compiler-works-0-rust-pipeline)
 - [Try It Yourself — Reproducible Proofs](#try-it-yourself--reproducible-proofs-no-rust-required)
@@ -77,7 +77,7 @@
 
 ## What is Judecca FIR?
 
-**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.4.4`, **0% Rust and 0 LLVM in the compiler core**) built around seed-isolated builds and tiered syntax. *(Note: native Linux `--fir` and `--with-stdlib` builds lower code to temporary C files (`0600`) and compile/link them with the system `cc`, such as GCC or Clang.)*
+**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.4.5`, **0% Rust and 0 LLVM in the compiler core**) built around seed-isolated builds and tiered syntax. *(Note: native Linux `--fir` and `--with-stdlib` builds lower code to temporary C files (`0600`) and compile/link them with the system `cc`, such as GCC or Clang.)*
 
 > **Clean and fast for the author — sealed `.j9` source silently compiles a decoy without the right seed, and `--shield=max` raises static/automated reversing cost.**
 
@@ -87,7 +87,7 @@ Most toolchains force you to pick one side of a painful trade-off:
 |---|---|---|---|---|
 | **Ordinary Compiler** (C / Rust / Go) | Great | Fast | Small | Anyone can copy source or disassemble directly |
 | **Third-Party Packer / Obfuscator** | Painful | Slow | Bloated | One fixed stub or pattern applies to every user's binary |
-| **Judecca FIR (`v1.4.4`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** (`--fir`) | **`18.2 KB`** (`--fir`) | **Per-seed 256-bit variation + silent decoy `.j9` + FIR2 (`--fir`, no VM); optional 46-handler VM (`--with-stdlib --shield=max`, ~21× overhead on tight loops)** |
+| **Judecca FIR (`v1.4.5`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** (`--fir`) | **`18.2 KB`** (`--fir`) | **Per-seed 256-bit variation + silent decoy `.j9` + FIR2 (`--fir`, no VM); optional 46-handler VM (`--with-stdlib --shield=max`, ~21× overhead on tight loops)** |
 
 ---
 
@@ -147,8 +147,8 @@ Judecca FIR grew out of three stubborn engineering questions:
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.4/judeccaFIR-v1.4.4-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.4.4-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.5/judeccaFIR-v1.4.5-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.5-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -223,7 +223,7 @@ See the [Dynamic FFI, OpenGL 3D & Vulkan Wiki](https://github.com/A2SIDE-LLC/Jud
 
 ---
 
-## Security Hardening (`v1.4.0`–`v1.4.4`)
+## Security Hardening (`v1.4.0`–`v1.4.5`)
 
 - **Local GUI-only 2FA approvals**: approvals happen strictly via local Native Studio button clicks; HTTP `/approve` and `/deny` endpoints are disabled (`403`).
 - **Request & CSRF guards**: strict `Host` / `Origin` allowlist, `Sec-Fetch-Site` rejection, and CSRF protection on local Studio endpoints.
@@ -232,6 +232,7 @@ See the [Dynamic FFI, OpenGL 3D & Vulkan Wiki](https://github.com/A2SIDE-LLC/Jud
 - **`v1.4.2` runtime & verification fixes**: OpenGL PNG 5-arg ABI fix, LP64 JPEG guard, and constant-time `/poll` ID comparison.
 - **`v1.4.3` cryptography, `.j9` & release hygiene**: keyed **HMAC-SHA256** nonces in `forge-seal` (replacing FNV-1a), automatic `.j9` unsealing in `build`/`run` (silently compiling the decoy when the seed is missing or wrong), `-fno-ident -Wl,--build-id=none` on `--fir` `cc` invocations, and relative filenames in `SHA256SUMS.txt` so `sha256sum -c` works directly.
 - **`v1.4.4` lease, server & target hardening**: `firl-web-serve` `/lease` proofs now require keyed **HMAC-SHA256** with a server secret (`FIRL_PROOF_SECRET` / `--proof-secret` / ephemeral CSPRNG), rejecting unauthenticated proofs; `firl-serve` uses a non-blocking concurrent `poll()` loop with idle timeouts (mitigating idle-connection DoS); non-Linux native `--fir` cross-targets (`windows-x86_64`, `aarch64-linux`, `aarch64-macos`) are rejected by default unless `--allow-experimental-stub` is explicitly passed; 2FA OTP key file initialization (`forge-2fa-init`) enforces a minimum PIN length of **8 characters**; `styx` registry blocks same-version overwrites (`HTTP 409 Conflict`) and hardens against slowloris idle stalls; rate limiting ignores spoofed `X-Forwarded-For` / `CF-Connecting-IP` headers unless proxy trust is explicitly enabled on loopback.
+- **`v1.4.5` loader, legacy-lease, `styx` & 2FA hardening**: `--web-out` `loader.js` now removes legacy `proofMix` and fetches signed proofs (or proxied leases) from `/api/lease-proof` (override via `window.__JUDECCA_LEASE_PROOF_URL__`, `credentials: 'include'`) — keep `FIRL_PROOF_SECRET` strictly on the authenticated backend, never embedded in browser JS; removed `--allow-legacy-lease` from `firl-serve` (unauthenticated legacy leases are disallowed; passing the flag exits with code `2`); `styx` registry adds append-only `<name>.versions` tracking to stop version ping-pong overwrites (`0.1.0 → 0.1.1 → 0.1.0` returns `HTTP 409 Conflict`) and raises max concurrent workers to 64 with a per-IP cap of 4 (`HTTP 429`); `forge-2fa-init` rejects repeated/sequential PINs and requires either ≥12 characters or ≥2 character classes (min 8), logging a warning when unlocking legacy `<8`-char OTP key files; both native `judeccaFIR gui` and `fir_gui_server` 2FA approval bridges are now default-closed, requiring `X-Request-Token` (`JUDECCA_2FA_REQ_TOKEN` or a startup-generated 32-hex random token) on `POST /request` and a per-request 128-bit `poll_secret` on `GET /poll` (opt-out via `--allow-open-requests`).
 
 ---
 
@@ -266,15 +267,15 @@ flowchart LR
 
 ## Try It Yourself — Reproducible Proofs (No Rust Required)
 
-### 1. Download the `v1.4.4` Standalone Compiler (`libc.so.6` only)
+### 1. Download the `v1.4.5` Standalone Compiler (`libc.so.6` only)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.4/judeccaFIR-v1.4.4-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.4/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.5/judeccaFIR-v1.4.5-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.5/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.4.4-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.4.4
+tar -xzf judeccaFIR-v1.4.5-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.5
 ```
 
 ### 2. Prove Personal Forge Isolation (Same File, Different Builders)
@@ -310,7 +311,7 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 ```bash
 make selfhost   # rebuilds ./judeccaFIR from compiler-self/*.jud (B1 == B2)
 sha256sum ./judeccaFIR
-# -> 9abef2725bc52aa39e4c0df6e4c2bd5541b39a662a1579d9fce3e68b4df90c60
+# -> 4faa7d22e03a9a4b473d15c2388bd5fa874e75ca84ca853d614aafbf0e97b62f
 make test       # runs the end-to-end test suite with 0 calls to rustc/cargo
 ```
 
@@ -332,14 +333,14 @@ make test       # runs the end-to-end test suite with 0 calls to rustc/cargo
 ## FAQ — The Questions Everyone Asks
 
 ### Q. Is `judeccaFIR` really 0% Rust?
-**Yes.** Forensic inspection of the `v1.4.4` `judeccaFIR` standalone binary (identical for all users for reproducible verification):
+**Yes.** Forensic inspection of the `v1.4.5` `judeccaFIR` standalone binary (identical for all users for reproducible verification):
 
 | Check | Result |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` only |
 | `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`865` pure `judecca_fn_*` functions) |
 | `strings` Rust artifacts (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
-| Self-rebuild fixed point (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `9abef2725bc52aa39e4c0df6e4c2bd5541b39a662a1579d9fce3e68b4df90c60` |
+| Self-rebuild fixed point (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `4faa7d22e03a9a4b473d15c2388bd5fa874e75ca84ca853d614aafbf0e97b62f` |
 | Trap test (`rustc` & `cargo` replaced with `exit 99` stubs) | **0 invocations — all builds pass** |
 
 The external host dependency is the system C compiler/linker (`cc`, e.g., GCC or Clang, + `libc`): native Linux `--fir` and `--with-stdlib` builds lower code to temporary C files (`0600`) and compile/link them with `cc` (invoked with `-fno-ident -Wl,--build-id=none` for `--fir`), while self-hosting links the thin OS-boundary driver (`runtime/*.c`). The historical Rust stage-0 seed is archived on [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) for provenance.

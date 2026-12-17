@@ -26,7 +26,8 @@ extern void judecca_fn_pkg_parse_dep_line(void) __attribute__((weak));
 #define PKG_TAR_MAX_ENTRIES      2048
 #define PKG_MAX_USERS            4096
 #define PKG_REGISTER_MAX_BODY    512U
-#define PKG_SERVE_MAX_CHILDREN   32
+#define PKG_SERVE_MAX_CHILDREN   64
+#define PKG_SERVE_MAX_PER_IP     4
 #define PKG_SERVE_HDR_TIMEOUT_S  2
 
 static int g_pkg_allow_unsigned = 0;
@@ -1437,7 +1438,7 @@ static int pkg_https_request_curl(
     argv[argc++] = "-X";
     argv[argc++] = (char *)method;
     argv[argc++] = "-A";
-    argv[argc++] = "styx/1.4.4";
+    argv[argc++] = "styx/1.4.5";
     argv[argc++] = "-D";
     argv[argc++] = hdr_tmp;
     argv[argc++] = "-o";
@@ -1645,7 +1646,7 @@ static int pkg_http_request(
     snprintf(line, sizeof(line),
              "%s %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
-             "User-Agent: styx/1.4.4\r\n"
+             "User-Agent: styx/1.4.5\r\n"
              "Connection: close\r\n",
              method, full_path, host, port);
     sb_append_cstr(&req, line);
@@ -1783,6 +1784,55 @@ static int pkg_http_request(
     out_resp->body_len = blen;
     free(raw);
     return 0;
+}
+
+static int pkg_versions_contains(const char *reg_dir, const char *pkg_name, const char *ver) {
+    if (!reg_dir || !pkg_name || !ver || ver[0] == '\0') return 0;
+    char vpath[4608];
+    int vn = snprintf(vpath, sizeof(vpath), "%s/%s.versions", reg_dir, pkg_name);
+    if (vn <= 0 || (size_t)vn >= sizeof(vpath)) return 0;
+    size_t len = 0;
+    uint8_t *buf = pkg_read_regular_nofollow(vpath, 4U * 1024U * 1024U, &len);
+    if (!buf) return 0;
+    size_t vlen = strlen(ver);
+    int found = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t start = pos;
+        while (pos < len && buf[pos] != '\n') pos++;
+        size_t end = pos;
+        if (end > start && buf[end - 1] == '\r') end--;
+        if (end - start == vlen && memcmp(buf + start, ver, vlen) == 0) {
+            found = 1;
+            break;
+        }
+        if (pos < len && buf[pos] == '\n') pos++;
+    }
+    free(buf);
+    return found;
+}
+
+static int pkg_versions_append(const char *reg_dir, const char *pkg_name, const char *ver) {
+    if (!reg_dir || !pkg_name || !ver || ver[0] == '\0') return 0;
+    if (pkg_versions_contains(reg_dir, pkg_name, ver)) return 0;
+    char vpath[4608];
+    int vn = snprintf(vpath, sizeof(vpath), "%s/%s.versions", reg_dir, pkg_name);
+    if (vn <= 0 || (size_t)vn >= sizeof(vpath)) return -1;
+    int fd = open(vpath, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    FILE *fp = fdopen(fd, "ab");
+    if (!fp) {
+        close(fd);
+        return -1;
+    }
+    int ok = (fprintf(fp, "%s\n", ver) > 0 && fflush(fp) == 0 && fsync(fileno(fp)) == 0);
+    if (fclose(fp) != 0) ok = 0;
+    return ok ? 0 : -1;
 }
 
 static int pkg_meta_write(
@@ -2567,7 +2617,8 @@ static void pkg_serve_handle_client(
             }
             char req_ver[64];
             pkg_sanitize_version(ver_hdr, req_ver, sizeof(req_ver));
-            if (tar_exists && has_existing_meta && strcmp(existing_ver, req_ver) == 0) {
+            if (pkg_versions_contains(reg_dir, pkg_name, req_ver) ||
+                (tar_exists && has_existing_meta && strcmp(existing_ver, req_ver) == 0)) {
                 fir_2fa_memzero(auth_hdr, sizeof(auth_hdr));
                 pkg_serve_send_json(client_fd, 409, "Conflict",
                                     "{\"ok\":false,\"error\":\"version already published; overwrite is forbidden\"}");
@@ -2825,7 +2876,8 @@ static void pkg_serve_handle_client(
         int cur_has_meta = (pkg_meta_read(meta_path, cur_ver, sizeof(cur_ver),
                                           cur_dig, sizeof(cur_dig), &cur_sz,
                                           cur_owner, sizeof(cur_owner)) == 0);
-        if (dst_exists && cur_has_meta && strcmp(cur_ver, safe_ver) == 0) {
+        if (pkg_versions_contains(reg_dir, pkg_name, safe_ver) ||
+            (dst_exists && cur_has_meta && strcmp(cur_ver, safe_ver) == 0)) {
             pkg_serve_lock_release(plock);
             (void)unlink(staged_tar);
             pkg_serve_send_json(client_fd, 409, "Conflict",
@@ -2837,6 +2889,15 @@ static void pkg_serve_handle_client(
             pkg_serve_lock_release(plock);
             (void)unlink(staged_tar);
             pkg_serve_send_json(client_fd, 500, "Internal Server Error", "{\"error\":\"failed to store package\"}");
+            free(body);
+            return;
+        }
+        if (cur_has_meta && cur_ver[0] != '\0') {
+            (void)pkg_versions_append(reg_dir, pkg_name, cur_ver);
+        }
+        if (pkg_versions_append(reg_dir, pkg_name, safe_ver) != 0) {
+            pkg_serve_lock_release(plock);
+            pkg_serve_send_json(client_fd, 500, "Internal Server Error", "{\"error\":\"failed to store version history\"}");
             free(body);
             return;
         }
@@ -4011,6 +4072,42 @@ static int cmd_pkg_run(int argc, char **argv) {
 }
 
 
+typedef struct {
+    pid_t pid;
+    uint32_t peer_ip;
+} PkgChildSlot;
+
+static void pkg_reap_children(PkgChildSlot *children, int *active) {
+    pid_t done;
+    while ((done = waitpid(-1, NULL, WNOHANG)) > 0) {
+        for (int i = 0; i < PKG_SERVE_MAX_CHILDREN; i++) {
+            if (children[i].pid == done) {
+                children[i].pid = 0;
+                children[i].peer_ip = 0;
+                if (*active > 0) (*active)--;
+                break;
+            }
+        }
+    }
+}
+
+static uint32_t pkg_sockaddr_peer_ip(const struct sockaddr_storage *ss) {
+    if (ss->ss_family == AF_INET) {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)ss;
+        return ntohl(sin->sin_addr.s_addr);
+    }
+    if (ss->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ss;
+        uint32_t h = 2166136261u;
+        for (size_t i = 0; i < 16; i++) {
+            h ^= (uint32_t)sin6->sin6_addr.s6_addr[i];
+            h *= 16777619u;
+        }
+        return h;
+    }
+    return 0;
+}
+
 static int cmd_pkg_serve(int argc, char **argv) {
     const char *bind_addr = "127.0.0.1:8080";
     const char *reg_dir = ".judecca_registry";
@@ -4121,19 +4218,37 @@ static int cmd_pkg_serve(int argc, char **argv) {
     fflush(stdout);
 
     int handled = 0;
+    PkgChildSlot children[PKG_SERVE_MAX_CHILDREN];
+    memset(children, 0, sizeof(children));
     int active_children = 0;
     while (max_requests <= 0 || handled < max_requests) {
-        while (waitpid(-1, NULL, WNOHANG) > 0) {
-            if (active_children > 0) active_children--;
-        }
-        int client_fd = accept(listen_fd, NULL, NULL);
+        pkg_reap_children(children, &active_children);
+        struct sockaddr_storage cli_addr;
+        socklen_t cli_len = sizeof(cli_addr);
+        memset(&cli_addr, 0, sizeof(cli_addr));
+        int client_fd = accept(listen_fd, (struct sockaddr *)&cli_addr, &cli_len);
         if (client_fd < 0) {
             if (errno == EINTR) continue;
             perror("accept");
             break;
         }
-        while (waitpid(-1, NULL, WNOHANG) > 0) {
-            if (active_children > 0) active_children--;
+        pkg_reap_children(children, &active_children);
+        uint32_t peer_ip = pkg_sockaddr_peer_ip(&cli_addr);
+        int per_ip_count = 0;
+        for (int i = 0; i < PKG_SERVE_MAX_CHILDREN; i++) {
+            if (children[i].pid != 0 && children[i].peer_ip == peer_ip) {
+                per_ip_count++;
+            }
+        }
+        if (per_ip_count >= PKG_SERVE_MAX_PER_IP) {
+            static const char TOO_MANY_IP[] =
+                "HTTP/1.1 429 Too Many Requests\r\n"
+                "Content-Type: application/json\r\n"
+                "Connection: close\r\n\r\n"
+                "{\"ok\":false,\"error\":\"too many concurrent connections from this IP\"}\n";
+            (void)pkg_send_all(client_fd, (const uint8_t *)TOO_MANY_IP, sizeof(TOO_MANY_IP) - 1);
+            close(client_fd);
+            continue;
         }
         if (active_children >= PKG_SERVE_MAX_CHILDREN) {
             pkg_serve_send_json(client_fd, 503, "Service Unavailable", "{\"error\":\"too many concurrent connections\"}");
@@ -4154,6 +4269,13 @@ static int cmd_pkg_serve(int argc, char **argv) {
             _exit(0);
         }
         close(client_fd);
+        for (int i = 0; i < PKG_SERVE_MAX_CHILDREN; i++) {
+            if (children[i].pid == 0) {
+                children[i].pid = pid;
+                children[i].peer_ip = peer_ip;
+                break;
+            }
+        }
         active_children++;
         handled++;
     }

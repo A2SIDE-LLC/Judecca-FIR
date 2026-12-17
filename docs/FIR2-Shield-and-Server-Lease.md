@@ -28,7 +28,7 @@ file app.exe
 
 ## Live Server Lease Binding (`firl-serve` + `--fir-lease`)
 
-To gate execution on a live `FIRL:` TCP lease server (loopback/TLS-proxy deployment, protecting against casual offline reuse), bind the build to `firl-serve` (which uses a non-blocking concurrent `poll()` loop with idle timeouts as of `v1.4.4` to mitigate idle-connection DoS). A future redesign (user-bound auth + non-static key shares) is planned for stronger online-only guarantees:
+To gate execution on a live `FIRL:` TCP lease server (loopback/TLS-proxy deployment, protecting against casual offline reuse), bind the build to `firl-serve` (which uses a non-blocking concurrent `poll()` loop with idle timeouts as of `v1.4.4` to mitigate idle-connection DoS). As of `v1.4.5`, `--allow-legacy-lease` has been removed: `firl-serve` no longer allows unauthenticated legacy leases, and passing the flag exits with code `2`. A future redesign (user-bound auth + non-static key shares) is planned for stronger online-only guarantees:
 
 ### Step 1: Start the `FIRL:` Lease Server
 ```bash
@@ -53,3 +53,4 @@ KEY="$(printf '%02x' $(seq 1 32))"
 
 - **Protocol Format**: `FIRL:` + 44-byte binary payload (`version`, `expires_at_unix`, `session_nonce`, `key_share`, `Speck128-MAC64`) hex-encoded.
 - **Security Property**: Without a live, valid `FIRL:` response from the server holding the master key, the second key share does not exist anywhere in the binary.
+- **`v1.4.5` Hardening Notes**: `--allow-legacy-lease` is removed from `firl-serve` (exit code `2`). For WebAssembly `--web-out` + `firl-web-serve`, `loader.js` removes legacy `proofMix` and fetches signed proofs (or proxied leases) from `/api/lease-proof` (override via `window.__JUDECCA_LEASE_PROOF_URL__`, `credentials: 'include'`); keep `FIRL_PROOF_SECRET` strictly on the authenticated backend and never embed it in browser JS.

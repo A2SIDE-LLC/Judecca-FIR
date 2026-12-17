@@ -51,6 +51,7 @@ typedef struct {
     char share_hex[65];
     char admin_token[129];
     char request_token[129];
+    int allow_open_requests;
     char self_exe[1024];
     FirGuiPending pending[FIR_GUI_MAX_PENDING];
     FirGuiHistory history[FIR_GUI_MAX_HISTORY];
@@ -331,7 +332,7 @@ static int fir_gui_check_auth(const char *headers, const char *expected_token) {
 }
 
 static int fir_gui_check_request_token(const char *headers, const char *hdr_end, const char *expected_token) {
-    if (!expected_token || expected_token[0] == '\0') return 1;
+    if (!expected_token || expected_token[0] == '\0') return 0;
     char tok[129];
     if (fir_gui_get_header(headers, hdr_end, "X-Request-Token", tok, sizeof(tok)) != 1) {
         fir_2fa_memzero(tok, sizeof(tok));
@@ -496,7 +497,7 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     "</style></head><body>",
 
     "<header>"
-    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.4.4 // CONTROL CENTER</span></div>"
+    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.4.5 // CONTROL CENTER</span></div>"
     "<div class=\"top-right\">"
     "<span class=\"status-ind\" id=\"connInd\">CONNECTING</span>"
     "<div class=\"lang-sw\">"
@@ -728,7 +729,8 @@ static void fir_gui_serve_index(int fd) {
 
 static void fir_gui_handle_request_2fa(int fd, FirGuiState *st, const char *headers,
                                        const char *hdr_end, const char *peer_ip, const char *body) {
-    if (!fir_gui_check_request_token(headers, hdr_end, st->request_token)) {
+    if (!(st->allow_open_requests && st->request_token[0] == '\0') &&
+        !fir_gui_check_request_token(headers, hdr_end, st->request_token)) {
         fir_gui_send_json(fd, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
         return;
     }
@@ -798,16 +800,10 @@ static void fir_gui_handle_poll_2fa(int fd, FirGuiState *st, const char *headers
     for (int i = 0; i < FIR_GUI_MAX_PENDING; i++) {
         FirGuiPending *p = &st->pending[i];
         if (p->used && fir_gui_ct_eq_str(p->id, id)) {
-            if (has_secret) {
-                int sec_ok = fir_gui_ct_eq_str(p->poll_secret, poll_secret);
+            {
+                int sec_ok = (has_secret && fir_gui_ct_eq_str(p->poll_secret, poll_secret));
                 fir_2fa_memzero(poll_secret, sizeof(poll_secret));
                 if (!sec_ok) {
-                    fir_gui_send_json(fd, 403, "Forbidden", "{\"status\":\"forbidden\"}");
-                    return;
-                }
-            } else {
-                fir_2fa_memzero(poll_secret, sizeof(poll_secret));
-                if (st->request_token[0] != '\0') {
                     fir_gui_send_json(fd, 403, "Forbidden", "{\"status\":\"forbidden\"}");
                     return;
                 }
@@ -867,7 +863,7 @@ static void fir_gui_handle_api_status(int fd, FirGuiState *st) {
     }
     size_t pos = 0;
     int wn = snprintf(buf + pos, cap - pos,
-                      "{\"version\":\"1.4.4\",\"share\":\"%s\",\"bind\":\"%s\","
+                      "{\"version\":\"1.4.5\",\"share\":\"%s\",\"bind\":\"%s\","
                       "\"port\":%d,\"ttl\":%d,\"pending\":[",
                       st->share_hex, st->bind_ip, st->port, st->ttl);
     fir_gui_buf_advance(&pos, cap, wn);
@@ -1479,13 +1475,15 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
             st.ttl = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--allow-abs-paths") == 0) {
             g_fir_gui_allow_abs_paths = 1;
+        } else if (strcmp(argv[i], "--allow-open-requests") == 0) {
+            st.allow_open_requests = 1;
         } else if (strcmp(argv[i], "--web") == 0) {
             /* already in web GUI mode; accept as defense-in-depth */
         } else if (strcmp(argv[i], "--lang") == 0 && i + 1 < argc) {
             ++i;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             fir_2fa_memzero(cli_share_buf, sizeof(cli_share_buf));
-            printf("usage: %s gui [--web] [--bind 127.0.0.1:19455] [--port 19455] [--share-hex <64-hex>] [--ttl 300] [--allow-abs-paths] [--lang ko|en|ja]\n",
+            printf("usage: %s gui [--web] [--bind 127.0.0.1:19455] [--port 19455] [--share-hex <64-hex>] [--ttl 300] [--allow-abs-paths] [--allow-open-requests] [--lang ko|en|ja]\n",
                    self_exe ? self_exe : "judeccaFIR");
             return 0;
         } else {
@@ -1535,10 +1533,22 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
         fir_2fa_memzero(sbytes, sizeof(sbytes));
     }
 
-    /* Optional request token for POST /request authentication (H7) */
+    /* Default-closed request token for POST /request authentication (H7) */
     const char *env_req_tok = getenv("JUDECCA_2FA_REQ_TOKEN");
     if (env_req_tok && env_req_tok[0] != '\0' && strlen(env_req_tok) <= 128) {
         snprintf(st.request_token, sizeof(st.request_token), "%s", env_req_tok);
+    } else if (st.allow_open_requests) {
+        fprintf(stderr, "[2fa-web] warning: --allow-open-requests enabled; POST /request does not require X-Request-Token\n");
+    } else {
+        uint8_t rbytes[16];
+        if (fir_2fa_urandom(rbytes, sizeof(rbytes)) != 0) {
+            fir_2fa_memzero(&st, sizeof(st));
+            fprintf(stderr, "error: failed to read /dev/urandom for request token\n");
+            return 1;
+        }
+        fir_2fa_hex_encode(rbytes, sizeof(rbytes), st.request_token, sizeof(st.request_token));
+        fir_2fa_memzero(rbytes, sizeof(rbytes));
+        fprintf(stderr, "[2fa-web] request token: %s (set JUDECCA_2FA_REQ_TOKEN on clients)\n", st.request_token);
     }
 
     /* Admin token: env -> /dev/urandom (128-bit = 32-hex) */
