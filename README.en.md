@@ -15,9 +15,9 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.7"><img alt="Release v1.2.7" src="https://img.shields.io/badge/release-v1.2.7-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.1"><img alt="Release v1.4.1" src="https://img.shields.io/badge/release-v1.4.1-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
-  <img alt="Self-Hosted 860 fn" src="https://img.shields.io/badge/self--host-860%20fn-1E2430?style=flat-square" />
+  <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1E2430?style=flat-square" /></a>
 </p>
@@ -31,8 +31,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.2.7">v1.2.7 Standalone Binary</a> ·
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.1">v1.4.1 Standalone Binary</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Home-en">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
   <a href="docs/FIR2-Shield-and-Server-Lease.md">FIR2 Shield</a> ·
@@ -42,7 +42,7 @@
 
 <div align="center">
 
-| **0.67 ms** | **18.2 KB** | **2.0 MB · 0% Rust** | **0 Lines of C · 40 KB** |
+| **0.67 ms** | **18.2 KB** | **865 fn · 0% Rust** | **0 Lines of C · 40 KB** |
 | :---: | :---: | :---: | :---: |
 | FIR2 Median Runtime (faster than `cc -O2`) | Speck128 + 46-handler VM ELF64 | `libc.so.6`-only Standalone Self-Host | Pure `.jds` 60 FPS Galaga |
 
@@ -60,6 +60,10 @@
 - [What does "FIR" mean?](#what-does-fir-mean)
 - [Why did we build it?](#why-did-we-build-it)
 - [Pure JUDECCA GUI Demo (0 Lines of C, ~40 KB)](#pure-judecca-gui-demo-0-lines-of-c-40-kb-binary)
+- [Built-In Native Compiler Studio (`judeccaFIR gui`)](#built-in-native-compiler-studio-judeccafir-gui)
+- [Interactive Beginner TUI Wizard (`judeccaFIR` / `judeccaFIR wizard`)](#interactive-beginner-tui-wizard-judeccafir--judeccafir-wizard)
+- [Production Graphics Stack (Vulkan 3D / OpenGL 3D Parity / WASM 2D)](#production-graphics-stack-vulkan-3d--opengl-3d-parity--wasm-2d)
+- [Security Hardening (`v1.4.0`–`v1.4.1`)](#security-hardening-v140v141)
 - [One IR, Five Syntax Tiers](#one-ir-five-interchangeable-syntax-tiers)
 - [How the Compiler Works (0% Rust Pipeline)](#how-the-compiler-works-0-rust-pipeline)
 - [Try It Yourself — Reproducible Proofs](#try-it-yourself--reproducible-proofs-no-rust-required)
@@ -73,7 +77,7 @@
 
 ## What is Judecca FIR?
 
-**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.2.7`, **0% Rust on `main`**, **no LLVM**) built around a simple inversion of how compilers normally work:
+**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.4.1`, **0% Rust on `main`**, **no LLVM**) built around a simple inversion of how compilers normally work:
 
 > **Effortless and C-fast for the author — silently deceptive to copy-pasters, and structurally hostile to generic reverse-engineering tools.**
 
@@ -83,7 +87,7 @@ Most toolchains force you to pick one side of a painful trade-off:
 |---|---|---|---|---|
 | **Ordinary Compiler** (C / Rust / Go) | Great | Fast | Small | Anyone can copy source or disassemble directly |
 | **Third-Party Packer / Obfuscator** | Painful | Slow | Bloated | One generic unpacker breaks every user's binary |
-| **Judecca FIR (`v1.2.7`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **Per-builder 256-bit Forge ISA + silent decoy `.j9` + Speck128 `FIR2`** |
+| **Judecca FIR (`v1.4.1`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **Per-builder 256-bit Forge ISA + silent decoy `.j9` + Speck128 `FIR2`** |
 
 ---
 
@@ -116,7 +120,7 @@ Every word in the official name maps directly to a concrete layer in the compile
    - With `--fir-lease`, execution requires a live 2-of-2 cryptographic lease from `firl-serve`; offline or expired runs fail closed with exit code `5`.
    - Because no two builders share the same opcode/hostcall permutation, a generic unpacker written for one user's binary breaks on everyone else's.
 3. **R — Release (MIT Open Source, 0% Rust Self-Hosted)**
-   - Fully open source under the **MIT License**. Anyone can inspect every line of the **19 pure `.jud` compiler modules (860 functions)**, run the 8-test verification suite, and rebuild the compiler itself bit-for-bit without `rustc` or `cargo`.
+   - Fully open source under the **MIT License**. Anyone can inspect every line of the **20 pure `.jud` compiler modules (865 functions)**, run the verification test suite, and rebuild the compiler itself bit-for-bit without `rustc` or `cargo`.
 
 ---
 
@@ -127,7 +131,7 @@ Judecca FIR grew out of three stubborn engineering questions:
 1. **Can "copied code produces different results for anyone else" actually work in a real language?**
    Fiction and esolang lore often imagine a language where copying someone's code verbatim refuses to reproduce their program. We wanted to make that real — *without* turning programming into torture for the author.
 2. **Can a compiler be genuinely self-hosted with 0% dependency on its bootstrap language?**
-   We started with a Rust stage-0 seed (`bootstrap-rust`), rewrote the entire compiler — 5-tier frontend, lexer, parser, IR, optimizer, x86-64 codegen, ELF64 emitter, Windows PE32+ `.exe` emitter, Speck128 `FIR2` shield, `FIRF1` Personal Forge, stdlib table builder, and JSON IDE diagnostics — into **19 pure `.jud` modules (860 functions)**, verified byte-identical self-rebuilds (`sha256(a) == sha256(b)`), and graduated `main` to **0 Rust files**.
+   We started with a Rust stage-0 seed (`bootstrap-rust`), rewrote the entire compiler — 5-tier frontend, lexer, parser, IR, optimizer, x86-64 codegen, ELF64 emitter, Windows PE32+ `.exe` emitter, Speck128 `FIR2` shield, `FIRF1` Personal Forge, stdlib table builder, and JSON IDE diagnostics — into **20 pure `.jud` modules (865 functions)**, verified byte-identical self-rebuilds (`sha256(B1) == sha256(B2)`), and graduated `main` to **0 Rust files**.
 3. **Can one language serve humans, AI agents, and stealth distribution simultaneously?**
    Humans like clean Rust/C-style syntax (`.jds`). AI agents excel at unambiguous S-expressions (`.jai`). Compilers love compact postfix IR (`.jud`). Sealed distribution wants dual-layer `.j9` and invisible `Ghost`. Instead of fighting over one syntax, JUDECCA gives you **all five over one canonical IR**.
 
@@ -142,10 +146,89 @@ Judecca FIR grew out of three stubborn engineering questions:
 </p>
 
 ```bash
-make download-seed   # fetches v1.2.7 judeccaFIR (2.0 MB, 0% Rust)
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.1/judeccaFIR-v1.4.1-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.1-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
+
+---
+
+## Built-In Native Compiler Studio (`judeccaFIR gui`)
+
+Launch a full desktop IDE directly from the standalone `judeccaFIR` binary — **zero browser** and **zero static GUI linkage** (`ldd judeccaFIR` remains `libc.so.6` only; X11 and Cairo/PangoCairo load at runtime via `dlopen` with an automatic bitmap fallback).
+
+| Tab | Capabilities |
+|---|---|
+| **Workspace** | Editable code editor (`Ctrl+S` save, `Ctrl+B` build, `Ctrl+R` run), 5-target cross-compile (`linux-x86_64`, `windows-x86_64`, `aarch64-linux`, `aarch64-macos`, `wasm32`), and granular security toggles |
+| **Templates** | Starter projects for `.jds`, `.jjs`, and protected builds |
+| **Live 2FA Approvals** | Local GUI-only approval/denial queue for protected executions |
+| **OTP Auth & QR** | Offline TOTP provisioning QR code and live 6-digit verifier |
+
+- **Responsive tiling WM layout**: works cleanly under Hyprland, Sway, and i3, and accepts `--size WxH`.
+- **Headless fallback**: run `./judeccaFIR gui --web` when no local X11/XWayland display is available.
+
+See the [Native Studio & Interactive Wizard Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Native-Studio-and-Wizard) for full details.
+
+---
+
+## Interactive Beginner TUI Wizard (`judeccaFIR` / `judeccaFIR wizard`)
+
+Running `./judeccaFIR` with no arguments on an interactive TTY opens a guided terminal wizard (also accessible via `./judeccaFIR wizard`):
+
+- **Instant language switch**: press `L` to toggle between **KO / EN / JA**.
+- **Script-safe non-TTY behavior**: when stdout/stdin is piped or redirected, `./judeccaFIR` prints standard `Usage:` text instead of launching the TUI.
+- **Standard CLI help**: `--help`, `-h`, and `help` print full command and flag usage cleanly.
+
+---
+
+## Production Graphics Stack (Vulkan 3D / OpenGL 3D Parity / WASM 2D)
+
+Pure `.jds` programs drive **Vulkan 3D (`vk3d_*`)** and **OpenGL 3D (`gl3d_*`)** with full feature parity and **zero static graphics linkage** (`dlopen` at runtime), plus expanded **WASM Canvas 2D** primitives:
+
+- **3D Engine Parity (`vk3d_*` & `gl3d_*`)**: dynamic swapchain resize, PNG/JPEG (`dlopen`) + built-in PPM/BMP/TGA textures, Wavefront `.obj` meshes, 4 lights, fog, Blinn-Phong specular & alpha blending, `look_at` / `fov` / `sky` / `grid` / `wireframe` / `cull`, `sphere` / `plane` / `cylinder` / `line` primitives, and 2D HUD text & sprites.
+- **WASM 2D (`--target wasm32`)**: `web_circle`, `web_line`, `web_tri`, and `web_alpha` alongside existing Canvas 2D hostcalls.
+
+<details>
+<summary><strong>Quick run: <code>examples/vk3d_showcase.jds</code> &amp; <code>examples/gl3d_showcase.jds</code> (bash &amp; fish)</strong></summary>
+
+```bash
+# bash — Vulkan 3D showcase
+./judeccaFIR build examples/vk3d_showcase.jds --with-stdlib --function main -o vk3d_showcase
+./vk3d_showcase
+# Optional headless/Lavapipe frame dump:
+JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
+
+# bash — OpenGL 3D showcase
+./judeccaFIR build examples/gl3d_showcase.jds --with-stdlib --function main -o gl3d_showcase
+./gl3d_showcase
+```
+
+```fish
+# fish — Vulkan 3D showcase
+./judeccaFIR build examples/vk3d_showcase.jds --with-stdlib --function main -o vk3d_showcase
+./vk3d_showcase
+# Optional headless/Lavapipe frame dump:
+env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
+
+# fish — OpenGL 3D showcase
+./judeccaFIR build examples/gl3d_showcase.jds --with-stdlib --function main -o gl3d_showcase
+./gl3d_showcase
+```
+
+</details>
+
+See the [Dynamic FFI, OpenGL 3D & Vulkan Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/FFI-OpenGL-and-Vulkan) and [WebAssembly & `.jjs` Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/WebAssembly-and-JJS).
+
+---
+
+## Security Hardening (`v1.4.0`–`v1.4.1`)
+
+- **Local GUI-only 2FA approvals**: approvals happen strictly via local Native Studio button clicks; HTTP `/approve` and `/deny` endpoints are disabled (`403`).
+- **Request & CSRF guards**: strict `Host` / `Origin` allowlist, `Sec-Fetch-Site` rejection, and CSRF protection on local Studio endpoints.
+- **PIN masking & env-only secrets**: masked PIN input and secret passing via `JUDECCA_2FA_PIN` and `JUDECCA_FORGE_SEED` environment variables (never on child process `argv`).
+- **Safe temp files & descriptor isolation**: `O_NOFOLLOW` inside private `0700` `mkdtemp` directories, `SOCK_CLOEXEC` / `FD_CLOEXEC`, and process-group timeouts for child builds.
+- **`v1.4.1` runtime & verification fixes**: OpenGL PNG 5-arg ABI fix, LP64 JPEG guard, and constant-time `/poll` ID comparison.
 
 ---
 
@@ -180,12 +263,13 @@ flowchart LR
 
 ## Try It Yourself — Reproducible Proofs (No Rust Required)
 
-### 1. Download the `v1.2.7` Standalone Compiler (2.0 MB, `libc.so.6` only)
+### 1. Download the `v1.4.1` Standalone Compiler (`libc.so.6` only)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-make download-seed
-./judeccaFIR --version   # -> judeccaFIR 1.2.7
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.1/judeccaFIR-v1.4.1-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.1-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.1
 ```
 
 ### 2. Prove Personal Forge Isolation (Same File, Different Builders)
@@ -214,10 +298,12 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 ./judeccaFIR build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
 ```
 
-### 4. Rebuild the Compiler Itself & Run All 8 Zero-Rust Tests
+### 4. Rebuild the Compiler Itself & Run Zero-Rust Tests
 ```bash
-make selfhost   # rebuilds ./judeccaFIR from compiler-self/*.jud (sha256(a) == sha256(b))
-make test       # runs all 8 end-to-end tests in ~12 seconds with 0 calls to rustc/cargo
+make selfhost   # rebuilds ./judeccaFIR from compiler-self/*.jud (B1 == B2)
+sha256sum ./judeccaFIR
+# -> f41db11cf70529b6de3d828d6661f084ec7279c1a813e32ca0d91050b26dc494
+make test       # runs the end-to-end test suite with 0 calls to rustc/cargo
 ```
 
 ---
@@ -236,14 +322,14 @@ make test       # runs all 8 end-to-end tests in ~12 seconds with 0 calls to rus
 ## FAQ — The Questions Everyone Asks
 
 ### Q. Is `judeccaFIR` really 0% Rust?
-**Yes.** Forensic inspection of the `v1.2.7` `judeccaFIR` binary (`2.0 MB`):
+**Yes.** Forensic inspection of the `v1.4.1` `judeccaFIR` standalone binary:
 
 | Check | Result |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` only |
-| `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`860` pure `judecca_fn_*` functions) |
+| `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`865` pure `judecca_fn_*` functions) |
 | `strings` Rust artifacts (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
-| Self-rebuild fixed point (`a -> b`) | `sha256(a) == sha256(b)` (byte-identical) |
+| Self-rebuild fixed point (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `f41db11cf70529b6de3d828d6661f084ec7279c1a813e32ca0d91050b26dc494` |
 | Trap test (`rustc` & `cargo` replaced with `exit 99` stubs) | **0 invocations — all builds pass** |
 
 The only external host dependency is the system C linker (`cc` + `libc`) for the thin OS-boundary driver (`runtime/*.c`), just like Go/Zig/Rust rely on a system linker for OS bindings. The historical Rust stage-0 seed is archived on [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) for provenance.
@@ -252,7 +338,7 @@ The only external host dependency is the system C linker (`cc` + `libc`) for the
 **No.** `compiler-self/codegen.jud`, `object.jud`, and `fir_pe_self.jud` emit x86-64 machine code, ELF64 relocatable objects, and Windows PE32+ `.exe` containers directly.
 
 ### Q. Can I build real programs with it, or is it just a toy?
-You already have `f64` math, filesystem I/O, TCP sockets, 60 FPS SDL2/X11 GUI (`examples/galaga.jds`), Linux ELF64 & Windows PE64 `.exe` cross-compilation, IDE JSON diagnostics (`check --json`), and a code formatter (`fmt`) — all inside one 2.0 MB binary.
+You already have `f64` math, filesystem I/O, TCP/HTTPS, 60 FPS SDL2/X11 GUI (`examples/galaga.jds`), Vulkan 3D & OpenGL 3D parity (`vk3d_*` / `gl3d_*`), 5-target cross-compilation (Linux/Windows x86-64, ARM64 Linux/macOS, WebAssembly 1.0), a built-in Native Compiler Studio (`judeccaFIR gui`), LSP/JSON diagnostics (`check --json`), and a code formatter (`fmt`) — all inside one standalone `libc.so.6`-only binary.
 
 ### Q. Why doesn't GitHub's language bar say "Judecca" yet?
 GitHub Linguist only counts extensions registered in its official dictionary (which requires 200+ unique public repositories using `.jud`/`.jds`). Until then, Linguist skips the 1.1 MB of `.jud` compiler code and counts only the thin `runtime/*.c` and shell test files.
@@ -261,7 +347,7 @@ GitHub Linguist only counts extensions registered in its official dictionary (wh
 
 ## Documentation
 
-- **[GitHub Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki)** — Full multi-page wiki with sidebar navigation
+- **[GitHub Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki)** — Full multi-page wiki with sidebar navigation ([English Home](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Home-en) · [Native Studio & Wizard](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Native-Studio-and-Wizard) · [FFI, OpenGL 3D & Vulkan](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/FFI-OpenGL-and-Vulkan) · [WebAssembly & `.jjs`](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/WebAssembly-and-JJS))
 - **[Getting Started](docs/Getting-Started.md)** — Prerequisites, build, 60-second quickstart, CLI reference
 - **[Tutorials: Zero to Game](docs/Tutorials-Zero-to-Game.md)** — 4 copy-paste beginner tutorials (calculator -> 25-line 60 FPS GUI app)
 - **[JDS Language Reference](docs/JDS-Language-Reference.md)** — Complete `.jds` syntax, types, loops, structs, operators & reserved keywords

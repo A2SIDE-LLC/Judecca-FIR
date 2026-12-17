@@ -15,9 +15,9 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.3.3"><img alt="Release v1.3.3" src="https://img.shields.io/badge/release-v1.3.3-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.1"><img alt="Release v1.4.1" src="https://img.shields.io/badge/release-v1.4.1-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
-  <img alt="Self-Hosted 860 fn" src="https://img.shields.io/badge/self--host-860%20fn-1E2430?style=flat-square" />
+  <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-1E2430?style=flat-square" /></a>
 </p>
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.3.3">v1.3.3 スタンドアロン・バイナリ</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.1">v1.4.1 スタンドアロン・バイナリ</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -42,7 +42,7 @@
 
 <div align="center">
 
-| **0.67 ms** | **18.2 KB** | **2.0 MB · Rust 0%** | **0 行の C · 40 KB** |
+| **0.67 ms** | **18.2 KB** | **865 fn · Rust 0%** | **0 行の C · 40 KB** |
 | :---: | :---: | :---: | :---: |
 | FIR2 実行中央値 (`cc -O2` 比高速) | Speck128 + 46-handler VM ELF64 | `libc.so.6` のみの独立セルフホスト | 純粋 `.jds` 60 FPS Galaga |
 
@@ -60,6 +60,10 @@
 - [FIR の意味](#fir-の意味)
 - [なぜ作ったのか](#なぜ作ったのか)
 - [純粋 JUDECCA GUI デモ（C言語 0行、約 40 KB バイナリ）](#純粋-judecca-gui-デモc言語-0行約-40-kb-バイナリ)
+- [内蔵ネイティブ・コンパイラ Studio（`judeccaFIR gui`）](#内蔵ネイティブコンパイラ-studiojudeccafir-gui)
+- [初心者向け対話型 TUI ウィザード（`judeccaFIR` / `judeccaFIR wizard`）](#初心者向け対話型-tui-ウィザードjudeccafir--judeccafir-wizard)
+- [実用グラフィックス・スタック（Vulkan 3D / OpenGL 3D パリティ / WASM 2D）](#実用グラフィックススタックvulkan-3d--opengl-3d-パリティ--wasm-2d)
+- [セキュリティ強化（`v1.4.0`–`v1.4.1`）](#セキュリティ強化v140v141)
 - [1つの IR、5つの相互変換可能な構文ティア](#1つの-ir5つの相互変換可能な構文ティア)
 - [コンパイラの仕組み（Rust 0% パイプライン）](#コンパイラの仕組みrust-0-パイプライン)
 - [再現可能な検証手順（Rust 不要）](#再現可能な検証手順rust-不要)
@@ -73,7 +77,7 @@
 
 ## Judecca FIR とは
 
-**Judecca FIR** は、通常のコンパイラの前提を根底から逆転させて設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.3.3`、**`main` ブランチ上 Rust 0%**、**LLVM 不使用**）です。
+**Judecca FIR** は、通常のコンパイラの前提を根底から逆転させて設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.4.1`、**`main` ブランチ上 Rust 0%**、**LLVM 不使用**）です。
 
 > **作者にとっては快適かつ C 並みの高速さ — コピペ利用者には静かにデコイを実行させ、汎用リバースエンジニアリングツールには構造的に耐性を持つ。**
 
@@ -83,7 +87,7 @@
 |---|---|---|---|---|
 | **通常のコンパイラ**（C / Rust / Go） | 快適 | 高速 | 小さい | ソースのコピーも直接の逆アセンブルも容易 |
 | **外部パッカー・難読化ツール** | 煩雑 | 低速 | 肥大化 | 1つの汎用アンパッカーで全ユーザーのバイナリが破られる |
-| **Judecca FIR (`v1.3.3`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **ビルダー固有 256-bit Forge ISA + サイレントデコイ `.j9` + Speck128 `FIR2`** |
+| **Judecca FIR (`v1.4.1`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **ビルダー固有 256-bit Forge ISA + サイレントデコイ `.j9` + Speck128 `FIR2`** |
 
 ---
 
@@ -116,7 +120,7 @@
    - `--fir-lease` を指定すると、実行時に `firl-serve` からのライブな 2-of-2 暗号リースが必須となり、オフラインまたは期限切れの場合は終了コード `5` でフェイルクローズします。
    - どの2つのビルダーも同一のオペコード／ホストコール順列を共有しないため、あるユーザーのバイナリ向けに書かれた汎用アンパッカーは他のバイナリでは動作しません。
 3. **R — Release（MIT オープンソース、Rust 0% セルフホスティング）**
-   - **MIT ライセンス**のもとで完全オープンソースとして公開されています。**16個の純粋 `.jud` コンパイラモジュール（860関数）** の全行を誰でも検証でき、8本の検証テストスイートを実行し、`rustc` や `cargo` を一切使わずにコンパイラ自身をビット単位で完全に再ビルドできます。
+   - **MIT ライセンス**のもとで完全オープンソースとして公開されています。**20個の純粋 `.jud` コンパイラモジュール（865関数）** の全行を誰でも検証でき、検証テストスイートを実行し、`rustc` や `cargo` を一切使わずにコンパイラ自身をビット単位で完全に再ビルドできます。
 
 ---
 
@@ -127,7 +131,7 @@ Judecca FIR は、3つの技術的な問いから生まれました。
 1. **「コピーされたコードが他人の環境では別の結果を返す」という仕組みは、実用的な言語として成立するか？**
    フィクションや難解言語の世界では、他人のコードをそのままコピーしても同じ動作にならない言語がよく語られます。私たちはそれを、作者に苦行を強いる*ことなく*現実のものにしたいと考えました。
 2. **ブートストラップ言語への依存を 0% にした、真のセルフホスティング・コンパイラは作れるか？**
-   Rust 製のステージ0シード（`bootstrap-rust`）から出発し、5ティア・フロントエンド、字句解析器、構文解析器、IR、最適化器、x86-64 コード生成器、ELF64 エミッタ、Windows PE32+ `.exe` エミッタ、Speck128 `FIR2` シールド、`FIRF1` Personal Forge、標準ライブラリ・テーブルビルダー、JSON IDE 診断機能に至るまで、コンパイラ全体を **16個の純粋 `.jud` モジュール（860関数）** へ書き換えました。バイト単位で同一の自己再ビルド（`sha256(a) == sha256(b)`）を検証したうえで、`main` ブランチを **Rust ファイル 0 件** へ移行しています。
+   Rust 製のステージ0シード（`bootstrap-rust`）から出発し、5ティア・フロントエンド、字句解析器、構文解析器、IR、最適化器、x86-64 コード生成器、ELF64 エミッタ、Windows PE32+ `.exe` エミッタ、Speck128 `FIR2` シールド、`FIRF1` Personal Forge、標準ライブラリ・テーブルビルダー、JSON IDE 診断機能に至るまで、コンパイラ全体を **20個の純粋 `.jud` モジュール（865関数）** へ書き換えました。バイト単位で同一の自己再ビルド（`sha256(B1) == sha256(B2)`）を検証したうえで、`main` ブランチを **Rust ファイル 0 件** へ移行しています。
 3. **人間・AI エージェント・ステルス配布のすべてを1つの言語でカバーできるか？**
    人間はクリーンな Rust / C 風構文（`.jds`）を好み、AI エージェントは曖昧さのない S 式（`.jai`）を得意とし、コンパイラはコンパクトな後置記法 IR（`.jud`）を好みます。そして封印配布には二層構造の `.j9` や不可視の `Ghost` が求められます。単一の構文を巡って妥協するのではなく、JUDECCA は **1つの正規 IR の上に5つすべての構文** を備えています。
 
@@ -142,10 +146,89 @@ Judecca FIR は、3つの技術的な問いから生まれました。
 </p>
 
 ```bash
-make download-seed   # v1.3.3 judeccaFIR (2.0 MB, Rust 0%) を取得
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.1/judeccaFIR-v1.4.1-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.1-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
+
+---
+
+## 内蔵ネイティブ・コンパイラ Studio（`judeccaFIR gui`）
+
+スタンドアロンの `judeccaFIR` バイナリから、そのままデスクトップ IDE を起動できます。**ブラウザ不要**・**GUI ライブラリの静的リンクゼロ**です（`ldd judeccaFIR` は `libc.so.6` のみのまま、X11 と Cairo/PangoCairo を実行時に `dlopen` で読み込み、未導入時はビットマップへフォールバックします）。
+
+| タブ | 主な機能 |
+|---|---|
+| **Workspace** | 編集可能なコードエディタ（`Ctrl+S` 保存、`Ctrl+B` ビルド、`Ctrl+R` 実行）、5 ターゲットのクロスコンパイル（`linux-x86_64`, `windows-x86_64`, `aarch64-linux`, `aarch64-macos`, `wasm32`）、詳細なセキュリティトグル |
+| **Templates** | `.jds` / `.jjs` / 保護済みビルド用のスターターテンプレート |
+| **Live 2FA Approvals** | 保護された実行に対するローカル GUI 専用の承認・拒否キュー |
+| **OTP Auth & QR** | オフライン TOTP 登録用 QR コードとリアルタイム 6 桁検証 |
+
+- **タイリング WM 対応**: Hyprland / Sway / i3 で見やすく収まるレスポンシブ設計で、`--size WxH` 指定にも対応します。
+- **ヘッドレス・フォールバック**: ローカルの X11/XWayland 環境がない場合は `./judeccaFIR gui --web` で起動できます。
+
+詳細は [ネイティブ Studio & 対話型ウィザード Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Native-Studio-and-Wizard-ja) をご覧ください。
+
+---
+
+## 初心者向け対話型 TUI ウィザード（`judeccaFIR` / `judeccaFIR wizard`）
+
+対話型 TTY で引数なしに `./judeccaFIR` を実行すると、ガイド付きターミナルウィザードが自動で開きます（`./judeccaFIR wizard` でも起動可能）。
+
+- **言語切替**: `L` キーで **KO / EN / JA** を即座に切り替えられます。
+- **非 TTY 互換**: パイプやリダイレクト時は TUI を開かず、スクリプトや CI で扱いやすい `Usage:` を出力します。
+- **標準 CLI ヘルプ**: `--help` / `-h` / `help` で全コマンドとフラグの一覧を表示します。
+
+---
+
+## 実用グラフィックス・スタック（Vulkan 3D / OpenGL 3D パリティ / WASM 2D）
+
+純粋な `.jds` から、**Vulkan 3D（`vk3d_*`）** と **OpenGL 3D（`gl3d_*`）** を同等の機能セット・**静的リンクゼロ**（実行時 `dlopen`）で扱えます。さらに **WASM Canvas 2D** のプリミティブも拡張しました。
+
+- **3D エンジン・パリティ（`vk3d_*` & `gl3d_*`）**: 動的スワップチェーン・リサイズ、PNG/JPEG（`dlopen`）＋内蔵 PPM/BMP/TGA テクスチャ、Wavefront `.obj` メッシュ、4 光源、フォグ、Blinn-Phong スペキュラ／アルファブレンド、`look_at` / `fov` / `sky` / `grid` / `wireframe` / `cull`、`sphere` / `plane` / `cylinder` / `line` プリミティブ、2D HUD テキスト＆スプライト。
+- **WASM 2D（`--target wasm32`）**: 既存の Canvas 2D ホストコールに加え、`web_circle`、`web_line`、`web_tri`、`web_alpha` を追加。
+
+<details>
+<summary><strong>クイック実行: <code>examples/vk3d_showcase.jds</code> &amp; <code>examples/gl3d_showcase.jds</code>（bash &amp; fish）</strong></summary>
+
+```bash
+# bash — Vulkan 3D ショーケース
+./judeccaFIR build examples/vk3d_showcase.jds --with-stdlib --function main -o vk3d_showcase
+./vk3d_showcase
+# 任意: ヘッドレス／Lavapipe でのフレームダンプ
+JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
+
+# bash — OpenGL 3D ショーケース
+./judeccaFIR build examples/gl3d_showcase.jds --with-stdlib --function main -o gl3d_showcase
+./gl3d_showcase
+```
+
+```fish
+# fish — Vulkan 3D ショーケース
+./judeccaFIR build examples/vk3d_showcase.jds --with-stdlib --function main -o vk3d_showcase
+./vk3d_showcase
+# 任意: ヘッドレス／Lavapipe でのフレームダンプ
+env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
+
+# fish — OpenGL 3D ショーケース
+./judeccaFIR build examples/gl3d_showcase.jds --with-stdlib --function main -o gl3d_showcase
+./gl3d_showcase
+```
+
+</details>
+
+詳細は [動的 FFI・OpenGL 3D・Vulkan Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/FFI-OpenGL-and-Vulkan-ja) および [WebAssembly & `.jjs` Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/WebAssembly-and-JJS-ja) をご覧ください。
+
+---
+
+## セキュリティ強化（`v1.4.0`–`v1.4.1`）
+
+- **ローカル GUI 専用の 2FA 承認**: 承認はネイティブ Studio のローカルボタン操作のみに限定され、HTTP `/approve` と `/deny` は無効化（`403`）されています。
+- **リクエスト & CSRF 保護**: ローカル Studio エンドポイントで厳格な `Host` / `Origin` 検証、`Sec-Fetch-Site` 拒否、CSRF 対策を適用します。
+- **PIN マスク & 環境変数専用シークレット**: UI で PIN 入力をマスクし、秘密情報は `JUDECCA_2FA_PIN` / `JUDECCA_FORGE_SEED` 環境変数のみで渡します（子プロセスの `argv` には渡しません）。
+- **安全な一時ファイル & FD 分離**: 専用 `0700` `mkdtemp` ディレクトリ内での `O_NOFOLLOW`、`SOCK_CLOEXEC` / `FD_CLOEXEC`、子ビルドのプロセスグループ単位タイムアウトを導入しました。
+- **`v1.4.1` のランタイム・検証修正**: OpenGL PNG の 5 引数 ABI 修正、LP64 JPEG ガード、`/poll` ID の定数時間比較を反映しています。
 
 ---
 
@@ -180,12 +263,13 @@ flowchart LR
 
 ## 再現可能な検証手順（Rust 不要）
 
-### 1. `v1.3.3` スタンドアロン・コンパイラをダウンロード（2.0 MB、依存は `libc.so.6` のみ）
+### 1. `v1.4.1` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-make download-seed
-./judeccaFIR --version   # -> judeccaFIR 1.3.3
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.1/judeccaFIR-v1.4.1-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.1-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.1
 ```
 
 ### 2. Personal Forge の分離を実証（同一ファイル・別ビルダー）
@@ -214,10 +298,12 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 ./judeccaFIR build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
 ```
 
-### 4. コンパイラ自身の再ビルド & Rust 0% テスト全8本の実行
+### 4. コンパイラ自身の再ビルド & Rust 0% テストの実行
 ```bash
-make selfhost   # compiler-self/*.jud から ./judeccaFIR を再ビルド (sha256(a) == sha256(b))
-make test       # rustc/cargo 呼び出し 0 回で全8本の E2E テストを約12秒で実行
+make selfhost   # compiler-self/*.jud から ./judeccaFIR を再ビルド (B1 == B2)
+sha256sum ./judeccaFIR
+# -> f41db11cf70529b6de3d828d6661f084ec7279c1a813e32ca0d91050b26dc494
+make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 ```
 
 ---
@@ -236,14 +322,14 @@ make test       # rustc/cargo 呼び出し 0 回で全8本の E2E テストを�
 ## よくある質問（FAQ）
 
 ### Q. `judeccaFIR` は本当に Rust 0% ですか？
-**はい。** `v1.3.3` の `judeccaFIR` バイナリ（`2.0 MB`）に対するフォレンジック検証結果は以下の通りです。
+**はい。** `v1.4.1` の `judeccaFIR` スタンドアロン・バイナリに対するフォレンジック検証結果は以下の通りです。
 
 | 検証項目 | 結果 |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` のみ |
-| `nm -C` による Rust シンボル検出（`std::`, `core::`, `alloc::`, `panicking`） | **0**（純粋な `judecca_fn_*` 関数 `860` 個） |
+| `nm -C` による Rust シンボル検出（`std::`, `core::`, `alloc::`, `panicking`） | **0**（純粋な `judecca_fn_*` 関数 `865` 個） |
 | `strings` による Rust 痕跡検出（`rustc`, `library/std`, `cargo`, `.rs:`） | **0** |
-| 自己再ビルドの不動点（`a -> b`） | `sha256(a) == sha256(b)`（バイト単位で完全一致） |
+| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `f41db11cf70529b6de3d828d6661f084ec7279c1a813e32ca0d91050b26dc494` |
 | トラップテスト（`rustc` / `cargo` を `exit 99` スタブに置換） | **呼び出し 0 回 — 全ビルド成功** |
 
 外部ホストへの依存は、Go / Zig / Rust が OS バインディングのためにシステムリンカを利用するのと同じく、薄い OS 境界ドライバ（`runtime/*.c`）をリンクするためのシステム C リンカ（`cc` + `libc`）のみです。歴史的な Rust ステージ0シードは出自証明のため [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) ブランチにアーカイブされています。
@@ -252,7 +338,7 @@ make test       # rustc/cargo 呼び出し 0 回で全8本の E2E テストを�
 **いいえ。** `compiler-self/codegen.jud`、`object.jud`、`fir_pe_self.jud` が x86-64 マシン語、ELF64 リロケータブル・オブジェクト、Windows PE32+ `.exe` コンテナを直接生成します。
 
 ### Q. おもちゃではなく実用的なプログラムも書けますか？
-`f64` 浮動小数点演算、ファイルシステム I/O、TCP ソケット、60 FPS の SDL2/X11 GUI（`examples/galaga.jds`）、Linux ELF64 & Windows PE64 `.exe` クロスコンパイル、IDE 向け JSON 診断（`check --json`）、コードフォーマッタ（`fmt`）まで、すべて 2.0 MB の単一バイナリに収まっています。
+`f64` 浮動小数点演算、ファイルシステム I/O、TCP/HTTPS、60 FPS の SDL2/X11 GUI（`examples/galaga.jds`）、Vulkan 3D & OpenGL 3D パリティ（`vk3d_*` / `gl3d_*`）、5 ターゲットのクロスコンパイル（Linux/Windows x86-64、ARM64 Linux/macOS、WebAssembly 1.0）、内蔵ネイティブ・コンパイラ Studio（`judeccaFIR gui`）、IDE 向け JSON 診断（`check --json`）、コードフォーマッタ（`fmt`）まで、すべて `libc.so.6` のみに依存する単一バイナリに収まっています。
 
 ### Q. なぜ GitHub の言語バーに「Judecca」と表示されないのですか？
 GitHub Linguist は公式辞書に登録された拡張子のみを集計します（`.jud` / `.jds` を使用する公開リポジトリが 200 件以上必要です）。登録されるまでは、1.1 MB の `.jud` コンパイラ本体はスキップされ、薄い `runtime/*.c` とシェルテストのみがカウントされます。
@@ -261,7 +347,7 @@ GitHub Linguist は公式辞書に登録された拡張子のみを集計しま�
 
 ## ドキュメント
 
-- **[GitHub Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki)** — サイドバー付きマルチページ Wiki
+- **[GitHub Wiki](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki)** — サイドバー付きマルチページ Wiki（[ネイティブ Studio & ウィザード](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Native-Studio-and-Wizard-ja) · [FFI / OpenGL 3D / Vulkan](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/FFI-OpenGL-and-Vulkan-ja) · [WebAssembly & `.jjs`](https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/WebAssembly-and-JJS-ja)）
 - **[Getting Started](docs/Getting-Started.md)** — 前提条件、ビルド手順、60秒クイックスタート、CLI リファレンス
 - **[Tutorials: Zero to Game](docs/Tutorials-Zero-to-Game.md)** — コピペで動く初心者向けチュートリアル 4 本（電卓 -> 25行 60 FPS GUI アプリ）
 - **[JDS Language Reference](docs/JDS-Language-Reference.md)** — `.jds` の全構文、型、ループ、構造体、演算子・予約語一覧
