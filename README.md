@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.1"><img alt="Release v1.4.1" src="https://img.shields.io/badge/release-v1.4.1-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.2"><img alt="Release v1.4.2" src="https://img.shields.io/badge/release-v1.4.2-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.1">v1.4.1 スタンドアロン・バイナリ</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.2">v1.4.2 スタンドアロン・バイナリ</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -63,7 +63,7 @@
 - [内蔵ネイティブ・コンパイラ Studio（`judeccaFIR gui`）](#内蔵ネイティブコンパイラ-studiojudeccafir-gui)
 - [初心者向け対話型 TUI ウィザード（`judeccaFIR` / `judeccaFIR wizard`）](#初心者向け対話型-tui-ウィザードjudeccafir--judeccafir-wizard)
 - [実用グラフィックス・スタック（Vulkan 3D / OpenGL 3D パリティ / WASM 2D）](#実用グラフィックススタックvulkan-3d--opengl-3d-パリティ--wasm-2d)
-- [セキュリティ強化（`v1.4.0`–`v1.4.1`）](#セキュリティ強化v140v141)
+- [セキュリティ強化（`v1.4.0`–`v1.4.2`）](#セキュリティ強化v140v141)
 - [1つの IR、5つの相互変換可能な構文ティア](#1つの-ir5つの相互変換可能な構文ティア)
 - [コンパイラの仕組み（Rust 0% パイプライン）](#コンパイラの仕組みrust-0-パイプライン)
 - [再現可能な検証手順（Rust 不要）](#再現可能な検証手順rust-不要)
@@ -77,7 +77,7 @@
 
 ## Judecca FIR とは
 
-**Judecca FIR** は、通常のコンパイラの前提を根底から逆転させて設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.4.1`、**`main` ブランチ上 Rust 0%**、**LLVM 不使用**）です。
+**Judecca FIR** は、通常のコンパイラの前提を根底から逆転させて設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.4.2`、**`main` ブランチ上 Rust 0%**、**LLVM 不使用**）です。
 
 > **作者にとっては快適かつ C 並みの高速さ — コピペ利用者には静かにデコイを実行させ、汎用リバースエンジニアリングツールには構造的に耐性を持つ。**
 
@@ -87,7 +87,7 @@
 |---|---|---|---|---|
 | **通常のコンパイラ**（C / Rust / Go） | 快適 | 高速 | 小さい | ソースのコピーも直接の逆アセンブルも容易 |
 | **外部パッカー・難読化ツール** | 煩雑 | 低速 | 肥大化 | 1つの汎用アンパッカーで全ユーザーのバイナリが破られる |
-| **Judecca FIR (`v1.4.1`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **ビルダー固有 256-bit Forge ISA + サイレントデコイ `.j9` + Speck128 `FIR2`** |
+| **Judecca FIR (`v1.4.2`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **ビルダー固有 256-bit Forge ISA + サイレントデコイ `.j9` + Speck128 `FIR2`** |
 
 ---
 
@@ -146,8 +146,8 @@ Judecca FIR は、3つの技術的な問いから生まれました。
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.1/judeccaFIR-v1.4.1-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.4.1-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.2/judeccaFIR-v1.4.2-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.2-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -222,13 +222,13 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
 
 ---
 
-## セキュリティ強化（`v1.4.0`–`v1.4.1`）
+## セキュリティ強化（`v1.4.0`–`v1.4.2`）
 
 - **ローカル GUI 専用の 2FA 承認**: 承認はネイティブ Studio のローカルボタン操作のみに限定され、HTTP `/approve` と `/deny` は無効化（`403`）されています。
 - **リクエスト & CSRF 保護**: ローカル Studio エンドポイントで厳格な `Host` / `Origin` 検証、`Sec-Fetch-Site` 拒否、CSRF 対策を適用します。
 - **PIN マスク & 環境変数専用シークレット**: UI で PIN 入力をマスクし、秘密情報は `JUDECCA_2FA_PIN` / `JUDECCA_FORGE_SEED` 環境変数のみで渡します（子プロセスの `argv` には渡しません）。
 - **安全な一時ファイル & FD 分離**: 専用 `0700` `mkdtemp` ディレクトリ内での `O_NOFOLLOW`、`SOCK_CLOEXEC` / `FD_CLOEXEC`、子ビルドのプロセスグループ単位タイムアウトを導入しました。
-- **`v1.4.1` のランタイム・検証修正**: OpenGL PNG の 5 引数 ABI 修正、LP64 JPEG ガード、`/poll` ID の定数時間比較を反映しています。
+- **`v1.4.2` のランタイム・検証修正**: OpenGL PNG の 5 引数 ABI 修正、LP64 JPEG ガード、`/poll` ID の定数時間比較を反映しています。
 
 ---
 
@@ -263,13 +263,13 @@ flowchart LR
 
 ## 再現可能な検証手順（Rust 不要）
 
-### 1. `v1.4.1` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
+### 1. `v1.4.2` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.1/judeccaFIR-v1.4.1-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.4.1-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.4.1
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.2/judeccaFIR-v1.4.2-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.2-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.2
 ```
 
 ### 2. Personal Forge の分離を実証（同一ファイル・別ビルダー）
@@ -302,7 +302,7 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 ```bash
 make selfhost   # compiler-self/*.jud から ./judeccaFIR を再ビルド (B1 == B2)
 sha256sum ./judeccaFIR
-# -> f41db11cf70529b6de3d828d6661f084ec7279c1a813e32ca0d91050b26dc494
+# -> 31f3e6845e454bd3f3615d696973e9acd08f27b8d67b89932e952e2eb25e3c29
 make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 ```
 
@@ -322,14 +322,14 @@ make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 ## よくある質問（FAQ）
 
 ### Q. `judeccaFIR` は本当に Rust 0% ですか？
-**はい。** `v1.4.1` の `judeccaFIR` スタンドアロン・バイナリに対するフォレンジック検証結果は以下の通りです。
+**はい。** `v1.4.2` の `judeccaFIR` スタンドアロン・バイナリに対するフォレンジック検証結果は以下の通りです。
 
 | 検証項目 | 結果 |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` のみ |
 | `nm -C` による Rust シンボル検出（`std::`, `core::`, `alloc::`, `panicking`） | **0**（純粋な `judecca_fn_*` 関数 `865` 個） |
 | `strings` による Rust 痕跡検出（`rustc`, `library/std`, `cargo`, `.rs:`） | **0** |
-| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `f41db11cf70529b6de3d828d6661f084ec7279c1a813e32ca0d91050b26dc494` |
+| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `31f3e6845e454bd3f3615d696973e9acd08f27b8d67b89932e952e2eb25e3c29` |
 | トラップテスト（`rustc` / `cargo` を `exit 99` スタブに置換） | **呼び出し 0 回 — 全ビルド成功** |
 
 外部ホストへの依存は、Go / Zig / Rust が OS バインディングのためにシステムリンカを利用するのと同じく、薄い OS 境界ドライバ（`runtime/*.c`）をリンクするためのシステム C リンカ（`cc` + `libc`）のみです。歴史的な Rust ステージ0シードは出自証明のため [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) ブランチにアーカイブされています。

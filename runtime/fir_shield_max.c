@@ -142,8 +142,10 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
     src[nread] = '\0';
     len = nread;
 
-    /* Idempotent: already injected */
-    if (strstr(src, "fir_runtime_integrity_ok") != NULL) {
+    /* Idempotent: check V2 header sentinel at offset 0 (never strstr over user string literals) */
+    const char *sentinel = "/* @JUDECCA_SHIELD_GUARD_V2@ */";
+    size_t sentinel_len = strlen(sentinel);
+    if (len >= sentinel_len && strncmp(src, sentinel, sentinel_len) == 0) {
         free(src);
         return 0;
     }
@@ -157,13 +159,49 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
 
     uint64_t decoy_val = (seed ^ 0x4040ULL) & 0x7FFFULL;
 
-    char guard_block[2048];
+    const char *top_preamble =
+        "/* @JUDECCA_SHIELD_GUARD_V2@ */\n"
+        "#if defined(__linux__)\n"
+        "#ifndef _GNU_SOURCE\n"
+        "#define _GNU_SOURCE\n"
+        "#endif\n"
+        "#ifndef _DEFAULT_SOURCE\n"
+        "#define _DEFAULT_SOURCE\n"
+        "#endif\n"
+        "#endif\n";
+    size_t pre_len = strlen(top_preamble);
+
+    char guard_block[4096];
     int gn = snprintf(
         guard_block, sizeof(guard_block),
-        "\n/* === JUDECCA FIR Runtime Anti-Tamper Silent-Decoy Guard === */\n"
+        "\n/* === JUDECCA FIR Runtime Anti-Tamper Silent-Decoy Guard V2 === */\n"
         "#include <stddef.h>\n"
         "#include <stdint.h>\n"
         "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "#if defined(__linux__)\n"
+        "#include <fcntl.h>\n"
+        "#include <unistd.h>\n"
+        "#include <sys/prctl.h>\n"
+        "#include <sys/resource.h>\n"
+        "#include <sys/syscall.h>\n"
+        "#ifndef PR_SET_DUMPABLE\n"
+        "#define PR_SET_DUMPABLE 4\n"
+        "#endif\n"
+        "#ifndef AT_FDCWD\n"
+        "#define AT_FDCWD -100\n"
+        "#endif\n"
+        "#ifndef O_CLOEXEC\n"
+        "#define O_CLOEXEC 02000000\n"
+        "#endif\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((constructor))\n"
+        "#endif\n"
+        "static void fir_runtime_shield_ctor(void) {\n"
+        "    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);\n"
+        "    (void)setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});\n"
+        "}\n"
+        "#endif\n"
         "#if defined(__GNUC__) || defined(__clang__)\n"
         "__attribute__((noinline))\n"
         "#endif\n"
@@ -175,25 +213,47 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "__attribute__((noinline))\n"
         "#endif\n"
         "static int fir_runtime_integrity_ok(uintptr_t entry_addr) {\n"
-        "    FILE *_fp = fopen(\"/proc/self/status\", \"r\");\n"
-        "    if (_fp) {\n"
-        "        char _ln[256];\n"
-        "        while (fgets(_ln, (int)sizeof(_ln), _fp)) {\n"
-        "            if (_ln[0] == 'T' && _ln[1] == 'r' && _ln[2] == 'a' &&\n"
-        "                _ln[3] == 'c' && _ln[4] == 'e' && _ln[5] == 'r' &&\n"
-        "                _ln[6] == 'P' && _ln[7] == 'i' && _ln[8] == 'd' &&\n"
-        "                _ln[9] == ':') {\n"
-        "                const char *_p = _ln + 10;\n"
-        "                while (*_p == ' ' || *_p == '\\t') _p++;\n"
-        "                if (*_p != '0' || (_p[1] >= '0' && _p[1] <= '9')) {\n"
-        "                    fclose(_fp);\n"
-        "                    return 0;\n"
-        "                }\n"
-        "                break;\n"
-        "            }\n"
+        "    const char *_ldp = getenv(\"LD_PRELOAD\");\n"
+        "    if (_ldp && _ldp[0] != '\\0') return 0;\n"
+        "    const char *_lda = getenv(\"LD_AUDIT\");\n"
+        "    if (_lda && _lda[0] != '\\0') return 0;\n"
+        "#if defined(__linux__)\n"
+        "    long _sfd = syscall(SYS_openat, AT_FDCWD, \"/proc/self/status\", O_RDONLY | O_CLOEXEC, 0);\n"
+        "    if (_sfd < 0) return 0;\n"
+        "    char _sbuf[4096];\n"
+        "    size_t _sgot = 0;\n"
+        "    while (_sgot + 1u < sizeof(_sbuf)) {\n"
+        "        long _sr = syscall(SYS_read, (int)_sfd, _sbuf + _sgot, sizeof(_sbuf) - 1u - _sgot);\n"
+        "        if (_sr < 0) {\n"
+        "            (void)syscall(SYS_close, (int)_sfd);\n"
+        "            return 0;\n"
         "        }\n"
-        "        fclose(_fp);\n"
+        "        if (_sr == 0) break;\n"
+        "        _sgot += (size_t)_sr;\n"
         "    }\n"
+        "    (void)syscall(SYS_close, (int)_sfd);\n"
+        "    _sbuf[_sgot] = '\\0';\n"
+        "    int _found_tp = 0;\n"
+        "    for (size_t _i = 0; _i < _sgot; ) {\n"
+        "        size_t _ls = _i;\n"
+        "        while (_i < _sgot && _sbuf[_i] != '\\n') _i++;\n"
+        "        if (_i - _ls >= 10u &&\n"
+        "            _sbuf[_ls] == 'T' && _sbuf[_ls + 1] == 'r' && _sbuf[_ls + 2] == 'a' &&\n"
+        "            _sbuf[_ls + 3] == 'c' && _sbuf[_ls + 4] == 'e' && _sbuf[_ls + 5] == 'r' &&\n"
+        "            _sbuf[_ls + 6] == 'P' && _sbuf[_ls + 7] == 'i' && _sbuf[_ls + 8] == 'd' &&\n"
+        "            _sbuf[_ls + 9] == ':') {\n"
+        "            const char *_p = _sbuf + _ls + 10;\n"
+        "            while (_p < _sbuf + _i && (*_p == ' ' || *_p == '\\t')) _p++;\n"
+        "            if (_p >= _sbuf + _i || *_p != '0' || (_p + 1 < _sbuf + _i && _p[1] >= '0' && _p[1] <= '9')) {\n"
+        "                return 0;\n"
+        "            }\n"
+        "            _found_tp = 1;\n"
+        "            break;\n"
+        "        }\n"
+        "        if (_i < _sgot && _sbuf[_i] == '\\n') _i++;\n"
+        "    }\n"
+        "    if (!_found_tp) return 0;\n"
+        "#endif\n"
         "#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)\n"
         "    if (entry_addr != (uintptr_t)0) {\n"
         "        const volatile unsigned char *_code = (const volatile unsigned char *)entry_addr;\n"
@@ -225,7 +285,8 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
     }
 
     int ok = 1;
-    if (main_start > 0 && fwrite(src, 1u, main_start, out) != main_start) ok = 0;
+    if (fwrite(top_preamble, 1u, pre_len, out) != pre_len) ok = 0;
+    if (ok && main_start > 0 && fwrite(src, 1u, main_start, out) != main_start) ok = 0;
     if (ok && fwrite(guard_block, 1u, (size_t)gn, out) != (size_t)gn) ok = 0;
     size_t sig_len = (brace_pos + 1u) - main_start;
     if (ok && fwrite(src + main_start, 1u, sig_len, out) != sig_len) ok = 0;
@@ -345,8 +406,10 @@ static int fir_bg_is_c_type_kw(const char *w) {
 
 static int fir_bg_is_jds_kw(const char *w) {
     static const char *const kws[] = {
-        "fn", "let", "mut", "word", "if", "else", "while", "max",
-        "return", "true", "false", "lib", "sym", NULL
+        "fn", "function", "let", "mut", "const", "var", "word",
+        "if", "else", "while", "for", "in", "break", "continue",
+        "max", "return", "true", "false", "lib", "sym",
+        "import", "export", "pub", "async", NULL
     };
     int i;
     for (i = 0; kws[i]; i++) {
@@ -355,7 +418,7 @@ static int fir_bg_is_jds_kw(const char *w) {
     return 0;
 }
 
-/* Preprocess header text: strip comments and `#...` directives into a flat buffer. */
+/* Preprocess header text: strip comments and `#...` directives into a flat buffer while preserving string/char literals. */
 static char *fir_bg_strip_header(const char *src, size_t len, size_t *out_len) {
     char *buf = (char *)malloc(len + 1u);
     if (!buf) return NULL;
@@ -373,6 +436,10 @@ static char *fir_bg_strip_header(const char *src, size_t len, size_t *out_len) {
                         i += 2;
                         continue;
                     }
+                    if (src[i] == '\\' && i + 2 < len && src[i + 1] == '\r' && src[i + 2] == '\n') {
+                        i += 3;
+                        continue;
+                    }
                     if (src[i] == '\n') {
                         i++;
                         break;
@@ -383,6 +450,28 @@ static char *fir_bg_strip_header(const char *src, size_t len, size_t *out_len) {
                 at_line_start = 1;
                 continue;
             }
+        }
+        /* String or character literal: skip without misinterpreting comments or # inside */
+        if (src[i] == '"' || src[i] == '\'') {
+            char q = src[i];
+            buf[o++] = src[i++];
+            at_line_start = 0;
+            while (i < len) {
+                char sc = src[i++];
+                buf[o++] = sc;
+                if (sc == '\\' && i < len) {
+                    char nc = src[i++];
+                    buf[o++] = nc;
+                    if (nc == '\n') at_line_start = 1;
+                    continue;
+                }
+                if (sc == q) break;
+                if (sc == '\n') {
+                    at_line_start = 1;
+                    break;
+                }
+            }
+            continue;
         }
         /* Line comment */
         if (src[i] == '/' && i + 1 < len && src[i + 1] == '/') {
@@ -396,6 +485,7 @@ static char *fir_bg_strip_header(const char *src, size_t len, size_t *out_len) {
             i += 2;
             while (i + 1 < len && !(src[i] == '*' && src[i + 1] == '/')) i++;
             if (i + 1 < len) i += 2;
+            else i = len;
             buf[o++] = ' ';
             continue;
         }
@@ -540,18 +630,20 @@ static int fir_bg_parse_decl(const char *decl, size_t dlen, fir_bg_func_t *fn) {
         fn->arity = arity;
     }
 
-    /* Save clean single-line signature comment */
+    /* Save clean single-line signature comment (strip control chars < 0x20 and 0x7F) */
     size_t cpos = 0;
     size_t slen = (size_t)(rp + 1 - p);
     size_t k;
     int prev_ws = 0;
     for (k = 0; k < slen && cpos + 1 < sizeof(fn->sig_comment); k++) {
-        char ch = p[k];
-        if (isspace((unsigned char)ch)) {
-            if (!prev_ws) fn->sig_comment[cpos++] = ' ';
+        unsigned char uch = (unsigned char)p[k];
+        if (uch == ' ' || uch == '\t' || uch == '\n' || uch == '\r') {
+            if (!prev_ws && cpos > 0) fn->sig_comment[cpos++] = ' ';
             prev_ws = 1;
+        } else if (uch < 0x20u || uch == 0x7Fu) {
+            continue;
         } else {
-            fn->sig_comment[cpos++] = ch;
+            fn->sig_comment[cpos++] = (char)uch;
             prev_ws = 0;
         }
     }
@@ -674,8 +766,15 @@ int fir_cmd_bindgen(const char *header_path, const char *lib_name, const char *o
         int is_f64_2 = (fn->ret_is_double && fn->arity == 2 &&
                         fn->param_is_double[0] && fn->param_is_double[1]);
 
+        char jds_fn_name[FIR_BINDGEN_NAME_LEN + 4];
+        if (fir_bg_is_jds_kw(fn->name)) {
+            snprintf(jds_fn_name, sizeof(jds_fn_name), "c_%s", fn->name);
+        } else {
+            snprintf(jds_fn_name, sizeof(jds_fn_name), "%s", fn->name);
+        }
+
         fprintf(out, "// C: %s\n", fn->sig_comment);
-        fprintf(out, "fn %s(", fn->name);
+        fprintf(out, "fn %s(", jds_fn_name);
         int a;
         for (a = 0; a < fn->arity; a++) {
             if (a > 0) fprintf(out, ", ");

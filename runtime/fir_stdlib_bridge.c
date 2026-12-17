@@ -8,6 +8,11 @@
  * real native ELF64 executables with zero Rust dependency.
  */
 
+#include <fcntl.h>
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+
 extern void judecca_fn_fir_stdlib_hostcall_table(void) __attribute__((weak));
 extern void judecca_fn_fir_stdlib_mask_f64_bits(void) __attribute__((weak));
 
@@ -155,10 +160,24 @@ static int jud_tokenize(const char *src, size_t len, JTokVec *out) {
         if (c == '"') {
             size_t p = i + 1;
             while (p < len && src[p] != '"') {
-                if (src[p] == '\\' && p + 1 < len) p += 2;
-                else p++;
+                if (src[p] == '\\') {
+                    if (p + 1 >= len) {
+                        fprintf(stderr, "jud_tokenize: unterminated string escape at offset %zu\n", i);
+                        free(out->items);
+                        out->items = NULL;
+                        return 1;
+                    }
+                    p += 2;
+                } else {
+                    p++;
+                }
             }
-            if (p >= len) return 1;
+            if (p >= len) {
+                fprintf(stderr, "jud_tokenize: unterminated string literal at offset %zu\n", i);
+                free(out->items);
+                out->items = NULL;
+                return 1;
+            }
             p++;
             t.kind = JTOK_STR;
             t.ptr = src + i;
@@ -169,12 +188,38 @@ static int jud_tokenize(const char *src, size_t len, JTokVec *out) {
         }
         if (c == '$' && i + 4 < len && memcmp(src + i, "$hc<", 4) == 0) {
             size_t p = i + 4;
+            size_t id_start = p;
             uint64_t id = 0, argc = 0;
-            while (p < len && src[p] >= '0' && src[p] <= '9') { id = id * 10 + (uint64_t)(src[p++] - '0'); }
-            if (p >= len || src[p] != ',') return 1;
+            while (p < len && src[p] >= '0' && src[p] <= '9') {
+                id = id * 10 + (uint64_t)(src[p++] - '0');
+                if (id > 255) {
+                    fprintf(stderr, "jud_tokenize: $hc id exceeds 255 at offset %zu\n", i);
+                    free(out->items);
+                    out->items = NULL;
+                    return 1;
+                }
+            }
+            if (p == id_start || p >= len || src[p] != ',') {
+                free(out->items);
+                out->items = NULL;
+                return 1;
+            }
             p++;
-            while (p < len && src[p] >= '0' && src[p] <= '9') { argc = argc * 10 + (uint64_t)(src[p++] - '0'); }
-            if (p >= len || src[p] != '>') return 1;
+            size_t argc_start = p;
+            while (p < len && src[p] >= '0' && src[p] <= '9') {
+                argc = argc * 10 + (uint64_t)(src[p++] - '0');
+                if (argc > 5) {
+                    fprintf(stderr, "jud_tokenize: $hc argc exceeds 5 at offset %zu\n", i);
+                    free(out->items);
+                    out->items = NULL;
+                    return 1;
+                }
+            }
+            if (p == argc_start || p >= len || src[p] != '>') {
+                free(out->items);
+                out->items = NULL;
+                return 1;
+            }
             p++;
             t.kind = JTOK_HC;
             t.len = p - i;
@@ -202,9 +247,17 @@ static int jud_tokenize(const char *src, size_t len, JTokVec *out) {
         if (c == ':' && i + 1 < len && jtok_is_ident_start(src[i + 1])) {
             size_t p = i + 1;
             while (p < len && jtok_is_ident_char(src[p])) p++;
+            size_t fn_len = p - (i + 1);
+            if (fn_len > 127) {
+                fprintf(stderr, "jud_tokenize: :fn name length (%zu) exceeds 127 chars at offset %zu\n",
+                        fn_len, i);
+                free(out->items);
+                out->items = NULL;
+                return 1;
+            }
             t.kind = JTOK_COLON_IDENT;
             t.ptr = src + i + 1;
-            t.len = p - (i + 1);
+            t.len = fn_len;
             jtv_push(out, t);
             i = p;
             continue;
@@ -239,8 +292,16 @@ static int jud_tokenize(const char *src, size_t len, JTokVec *out) {
         if (jtok_is_ident_start(c)) {
             size_t p = i;
             while (p < len && jtok_is_ident_char(src[p])) p++;
+            size_t id_len = p - i;
+            if (id_len > 63) {
+                fprintf(stderr, "jud_tokenize: identifier length (%zu) exceeds 63 chars at offset %zu\n",
+                        id_len, i);
+                free(out->items);
+                out->items = NULL;
+                return 1;
+            }
             t.kind = JTOK_IDENT;
-            t.len = p - i;
+            t.len = id_len;
             jtv_push(out, t);
             i = p;
             continue;
@@ -324,11 +385,62 @@ static int jns_contains(const JNameSet *s, const char *p, size_t len) {
 
 static void sb_appendf(StrBuf *sb, const char *fmt, ...) {
     char tmp[1024];
-    va_list ap;
+    va_list ap, ap2;
     va_start(ap, fmt);
+    va_copy(ap2, ap);
     int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
     va_end(ap);
-    if (n > 0) sb_append(sb, tmp, (size_t)(n < (int)sizeof(tmp) ? n : (int)sizeof(tmp) - 1));
+    if (n <= 0) {
+        va_end(ap2);
+        return;
+    }
+    if ((size_t)n < sizeof(tmp)) {
+        va_end(ap2);
+        sb_append(sb, tmp, (size_t)n);
+        return;
+    }
+    char *dyn = (char *)malloc((size_t)n + 1);
+    if (!dyn) {
+        va_end(ap2);
+        return;
+    }
+    int n2 = vsnprintf(dyn, (size_t)n + 1, fmt, ap2);
+    va_end(ap2);
+    if (n2 > 0) {
+        sb_append(sb, dyn, (size_t)n2);
+    }
+    free(dyn);
+}
+
+static int jud_hex_nibble(unsigned char c) {
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static void jud_sb_append_c_str_byte(StrBuf *out, unsigned char b) {
+    if (b == '\\') {
+        sb_append_cstr(out, "\\\\");
+    } else if (b == '"') {
+        sb_append_cstr(out, "\\\"");
+    } else if (b == '?') {
+        /* Escape '?' -> '\?' so '??/' and any C99/C11 Phase-1 trigraph can never form! */
+        sb_append_cstr(out, "\\?");
+    } else if (b == '\n') {
+        sb_append_cstr(out, "\\n");
+    } else if (b == '\r') {
+        sb_append_cstr(out, "\\r");
+    } else if (b == '\t') {
+        sb_append_cstr(out, "\\t");
+    } else if (b < 0x20 || b >= 0x7F) {
+        char oct[8];
+        snprintf(oct, sizeof(oct), "\\%03o", (unsigned)b);
+        sb_append_cstr(out, oct);
+    } else {
+        char raw = (char)b;
+        sb_append(out, &raw, 1);
+    }
 }
 
 static int jud_emit_body_c99(
@@ -344,6 +456,7 @@ static int jud_emit_body_c99(
     StrBuf *out
 ) {
     int blk_kind[128]; /* 1 = if/else, 2 = repeat */
+    int blk_has_else[128];
     int blk_sp = 0;
     char let_name[64][64];
     int let_sp = 0;
@@ -420,17 +533,26 @@ static int jud_emit_body_c99(
         }
         if (t->kind == JTOK_QBRACE) {
             if (blk_sp >= 128) return 1;
-            blk_kind[blk_sp++] = 1;
+            blk_kind[blk_sp] = 1;
+            blk_has_else[blk_sp] = 0;
+            blk_sp++;
             sb_append_cstr(out, "    if (FIR_POP()) {\n");
             continue;
         }
         if (t->kind == JTOK_EBRACE) {
+            if (blk_sp <= 0 || blk_kind[blk_sp - 1] != 1 || blk_has_else[blk_sp - 1]) {
+                fprintf(stderr, "jud_emit_c99: unexpected or duplicate '}:{' else clause\n");
+                return 1;
+            }
+            blk_has_else[blk_sp - 1] = 1;
             sb_append_cstr(out, "    } else {\n");
             continue;
         }
         if (t->kind == JTOK_HBRACE) {
             if (blk_sp >= 128) return 1;
-            blk_kind[blk_sp++] = 2;
+            blk_kind[blk_sp] = 2;
+            blk_has_else[blk_sp] = 0;
+            blk_sp++;
             int id = loop_seq++;
             sb_appendf(out, "    { uint64_t _lim_%d = FIR_POP(); for (uint64_t _i_%d = 0; _i_%d < _lim_%d; _i_%d++) {\n",
                        id, id, id, id, id);
@@ -454,55 +576,48 @@ static int jud_emit_body_c99(
                 unsigned char ch = (unsigned char)t->ptr[k];
                 if (ch == '\\' && k + 1 < s_end) {
                     unsigned char nc = (unsigned char)t->ptr[k + 1];
-                    if (nc == 'n') { sb_append_cstr(out, "\\n"); k += 2; continue; }
-                    if (nc == 'r') { sb_append_cstr(out, "\\r"); k += 2; continue; }
-                    if (nc == 't') { sb_append_cstr(out, "\\t"); k += 2; continue; }
-                    if (nc == '\\') { sb_append_cstr(out, "\\\\"); k += 2; continue; }
-                    if (nc == '"') { sb_append_cstr(out, "\\\""); k += 2; continue; }
-                    if (nc == '0') {
-                        sb_append_cstr(out, "\\x00");
-                        if (k + 2 < s_end) {
-                            unsigned char nx = (unsigned char)t->ptr[k + 2];
-                            if ((nx >= '0' && nx <= '9') || (nx >= 'a' && nx <= 'f') || (nx >= 'A' && nx <= 'F')) {
-                                sb_append_cstr(out, "\"\"");
-                            }
+                    if (nc == 'x') {
+                        if (k + 3 >= s_end) {
+                            fprintf(stderr, "jud_emit_c99: truncated \\x escape in string literal\n");
+                            return 1;
                         }
-                        k += 2;
+                        int h1 = jud_hex_nibble((unsigned char)t->ptr[k + 2]);
+                        int h2 = jud_hex_nibble((unsigned char)t->ptr[k + 3]);
+                        if (h1 < 0 || h2 < 0) {
+                            fprintf(stderr, "jud_emit_c99: invalid \\x escape in string literal\n");
+                            return 1;
+                        }
+                        jud_sb_append_c_str_byte(out, (unsigned char)((h1 << 4) | h2));
+                        k += 4;
                         continue;
                     }
-                    sb_append_cstr(out, "\\\\");
-                    k += 1;
+                    unsigned char decoded = nc;
+                    if (nc == 'n') decoded = '\n';
+                    else if (nc == 'r') decoded = '\r';
+                    else if (nc == 't') decoded = '\t';
+                    else if (nc == '\\') decoded = '\\';
+                    else if (nc == '"') decoded = '"';
+                    else if (nc == '0') decoded = '\0';
+                    jud_sb_append_c_str_byte(out, decoded);
+                    k += 2;
                     continue;
                 }
                 if (ch == '\\') {
-                    sb_append_cstr(out, "\\\\");
-                } else if (ch == '"') {
-                    sb_append_cstr(out, "\\\"");
-                } else if (ch == '\n') {
-                    sb_append_cstr(out, "\\n");
-                } else if (ch == '\r') {
-                    sb_append_cstr(out, "\\r");
-                } else if (ch == '\0' || ch < 0x20 || ch == 0x7f) {
-                    char hexbuf[8];
-                    snprintf(hexbuf, sizeof(hexbuf), "\\x%02x", (unsigned)ch);
-                    sb_append_cstr(out, hexbuf);
-                    if (k + 1 < s_end) {
-                        unsigned char nx = (unsigned char)t->ptr[k + 1];
-                        if ((nx >= '0' && nx <= '9') || (nx >= 'a' && nx <= 'f') || (nx >= 'A' && nx <= 'F')) {
-                            sb_append_cstr(out, "\"\"");
-                        }
-                    }
-                } else {
-                    char raw = (char)ch;
-                    sb_append(out, &raw, 1);
+                    fprintf(stderr, "jud_emit_c99: dangling backslash in string literal\n");
+                    return 1;
                 }
+                jud_sb_append_c_str_byte(out, ch);
                 k += 1;
             }
             sb_append_cstr(out, "\");\n");
             continue;
         }
         if (t->kind == JTOK_HC) {
-            uint8_t argc = t->hc_argc <= 5 ? t->hc_argc : 5;
+            if (t->hc_argc > 5) {
+                fprintf(stderr, "jud_emit_c99: $hc argc (%u) > 5\n", (unsigned)t->hc_argc);
+                return 1;
+            }
+            uint8_t argc = t->hc_argc;
             sb_append_cstr(out, "    { uint64_t _ha[5] = {0,0,0,0,0}; ");
             for (int k = (int)argc - 1; k >= 0; k--) {
                 sb_appendf(out, "_ha[%d] = FIR_POP(); ", k);
@@ -849,6 +964,11 @@ static int jud_emit_body_c99(
         }
         fprintf(stderr, "jud_emit_c99: unexpected token kind %d ('%.*s')\n",
                 (int)t->kind, (int)t->len, t->ptr);
+        return 1;
+    }
+    if (blk_sp != 0 || let_sp != 0) {
+        fprintf(stderr, "jud_emit_c99: unclosed block or let binding at end of body (blk_sp=%d, let_sp=%d)\n",
+                blk_sp, let_sp);
         return 1;
     }
     return 0;
@@ -1256,6 +1376,62 @@ static int fir_adapt_jud_for_core(
 static int g_fir_enc_strings_on = 0;
 static int g_fir_shield_guard_on = 0;
 
+static int jud_has_ext_ci(const char *path, const char *ext) {
+    if (!path || !ext) return 0;
+    size_t pl = strlen(path), el = strlen(ext);
+    if (pl < el) return 0;
+    for (size_t i = 0; i < el; i++) {
+        unsigned char a = (unsigned char)path[pl - el + i];
+        unsigned char b = (unsigned char)ext[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static int jud_requires_surface_norm(const char *in_path, const uint8_t *src, size_t len) {
+    if (jud_has_ext_ci(in_path, ".jds") || jud_has_ext_ci(in_path, ".jjs") ||
+        jud_has_ext_ci(in_path, ".jai") || jud_has_ext_ci(in_path, ".j9") ||
+        jud_has_ext_ci(in_path, ".ghost")) {
+        return 1;
+    }
+    if (!src || len == 0) return 0;
+    size_t i = 0;
+    if (len >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF) i = 3;
+    while (i < len) {
+        uint8_t b = src[i];
+        if (b == ' ' || b == '\t' || b == '\r' || b == '\n') { i++; continue; }
+        if (b == '/' && i + 1 < len && src[i + 1] == '/') {
+            i += 2;
+            while (i < len && src[i] != '\n') i++;
+            continue;
+        }
+        if (b == '/' && i + 1 < len && src[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < len && !(src[i] == '*' && src[i + 1] == '/')) i++;
+            i = (i + 1 < len) ? (i + 2) : len;
+            continue;
+        }
+        break;
+    }
+    if (i >= len) return 0;
+    if (src[i] == '(' || src[i] >= 0x80) return 1;
+    if (src[i] == '%' || src[i] == ':') return 0;
+    static const char * const surf_kws[] = {
+        "fn", "function", "let", "const", "var", "if", "while", "for",
+        "return", "print", "println", "import", "export", "pub", "async"
+    };
+    for (size_t k = 0; k < sizeof(surf_kws) / sizeof(surf_kws[0]); k++) {
+        size_t kl = strlen(surf_kws[k]);
+        if (i + kl < len && memcmp(src + i, surf_kws[k], kl) == 0) {
+            char nx = (char)src[i + kl];
+            if (!jtok_is_ident_char(nx)) return 1;
+        }
+    }
+    return 0;
+}
+
 static int cmd_build_or_run(
     int do_run,
     const char *in_path,
@@ -1269,6 +1445,20 @@ static int cmd_build_or_run(
     size_t src_len = 0;
     uint8_t *src = read_entire_file(in_path, &src_len);
     if (!src) return 1;
+
+    int needs_norm = jud_requires_surface_norm(in_path, src, src_len);
+    if (needs_norm && src_len >= 65535) {
+        fprintf(stderr, "surface normalization failed for %s: source size (%zu bytes) >= 65535 byte limit\n",
+                in_path, src_len);
+        free(src);
+        return 1;
+    }
+    if (needs_norm && judecca_fn_surface_normalize_to_jud == NULL) {
+        fprintf(stderr, "surface normalization failed for %s: normalizer is not linked in this binary\n",
+                in_path);
+        free(src);
+        return 1;
+    }
 
     uint8_t *jud = NULL;
     size_t jud_len = 0;
@@ -1329,12 +1519,32 @@ static int cmd_build_or_run(
         final_out = tmp_exe;
     }
 
-    if (write_entire_file(tmp_c, (const uint8_t *)csrc.data, csrc.len) != 0) {
+    {
+        int cfd = open(tmp_c, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (cfd < 0) {
+            fprintf(stderr, "judecca-selfhost: open(%s) failed: %s\n", tmp_c, strerror(errno));
+            free(csrc.data);
+            rmdir(tmp_dir);
+            return 1;
+        }
+        FILE *cfp = fdopen(cfd, "wb");
+        if (!cfp) {
+            close(cfd);
+            unlink(tmp_c);
+            free(csrc.data);
+            rmdir(tmp_dir);
+            return 1;
+        }
+        int werr = (csrc.len > 0 && fwrite(csrc.data, 1, csrc.len, cfp) != csrc.len) || fflush(cfp) != 0;
+        if (fclose(cfp) != 0) werr = 1;
         free(csrc.data);
-        rmdir(tmp_dir);
-        return 1;
+        if (werr) {
+            fprintf(stderr, "judecca-selfhost: failed writing %s\n", tmp_c);
+            unlink(tmp_c);
+            rmdir(tmp_dir);
+            return 1;
+        }
     }
-    free(csrc.data);
     if (g_fir_enc_strings_on) {
         if (fir_enc_strings_c_file(tmp_c, isa_seed) != 0) {
             fprintf(stderr, "judecca-selfhost: --enc-strings failed\n");
@@ -1352,11 +1562,18 @@ static int cmd_build_or_run(
         }
     }
 
-    char *cc_argv[16];
+    char *cc_argv[32];
     int ci = 0;
     cc_argv[ci++] = "cc";
     cc_argv[ci++] = "-O2";
     cc_argv[ci++] = with_stdlib ? "-std=c11" : "-std=c99";
+#ifdef __linux__
+    cc_argv[ci++] = "-g0";
+    cc_argv[ci++] = "-s";
+    cc_argv[ci++] = "-fvisibility=hidden";
+    cc_argv[ci++] = "-fno-ident";
+    cc_argv[ci++] = "-Wl,--build-id=none";
+#endif
     cc_argv[ci++] = "-o";
     cc_argv[ci++] = (char *)final_out;
     cc_argv[ci++] = tmp_c;

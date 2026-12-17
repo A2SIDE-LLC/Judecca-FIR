@@ -13,6 +13,7 @@
  */
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -25,7 +26,12 @@
 #endif
 
 #ifndef JLSP_SERVER_VERSION
-#define JLSP_SERVER_VERSION "1.4.1"
+#define JLSP_SERVER_VERSION "1.4.2"
+#define JLSP_MAX_MSG_BYTES (8u * 1024u * 1024u)
+#define JLSP_MAX_TOTAL_DOC_BYTES (64u * 1024u * 1024u)
+#define JLSP_MAX_URI_LEN 2048u
+#define JLSP_MAX_METHOD_LEN 256u
+#define JLSP_MAX_ID_STR_LEN 256u
 #endif
 
 #ifndef JLSP_DIAG_SOURCE
@@ -242,6 +248,26 @@ static int jlsp_hex_val(char c) {
     return -1;
 }
 
+static void jlsp_buf_append_utf8_cp(jlsp_buf_t *b, uint32_t cp) {
+    if (cp < 0x80u) {
+        jlsp_buf_append_ch(b, (char)cp);
+    } else if (cp < 0x800u) {
+        jlsp_buf_append_ch(b, (char)(0xC0u | (cp >> 6)));
+        jlsp_buf_append_ch(b, (char)(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        jlsp_buf_append_ch(b, (char)(0xE0u | (cp >> 12)));
+        jlsp_buf_append_ch(b, (char)(0x80u | ((cp >> 6) & 0x3Fu)));
+        jlsp_buf_append_ch(b, (char)(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        jlsp_buf_append_ch(b, (char)(0xF0u | (cp >> 18)));
+        jlsp_buf_append_ch(b, (char)(0x80u | ((cp >> 12) & 0x3Fu)));
+        jlsp_buf_append_ch(b, (char)(0x80u | ((cp >> 6) & 0x3Fu)));
+        jlsp_buf_append_ch(b, (char)(0x80u | (cp & 0x3Fu)));
+    } else {
+        jlsp_buf_append_n(b, "\xEF\xBF\xBD", 3);
+    }
+}
+
 static char *jlsp_json_unescape(const char *s, const char *e, size_t *out_len) {
     if (!s || !e || e - s < 2 || *s != '"' || *(e - 1) != '"') return NULL;
     jlsp_buf_t b;
@@ -267,19 +293,37 @@ static char *jlsp_json_unescape(const char *s, const char *e, size_t *out_len) {
                         int h2 = jlsp_hex_val(p[3]);
                         int h3 = jlsp_hex_val(p[4]);
                         if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
-                            unsigned int cp = (unsigned int)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
-                            if (cp < 0x80) {
-                                jlsp_buf_append_ch(&b, (char)cp);
-                            } else if (cp < 0x800) {
-                                jlsp_buf_append_ch(&b, (char)(0xC0 | (cp >> 6)));
-                                jlsp_buf_append_ch(&b, (char)(0x80 | (cp & 0x3F)));
+                            uint32_t cp = (uint32_t)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+                            if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                                /* High UTF-16 surrogate: pair with trailing low surrogate \uDC00..\uDFFF */
+                                if (p + 11 <= lim && p[5] == '\\' && p[6] == 'u') {
+                                    int l0 = jlsp_hex_val(p[7]);
+                                    int l1 = jlsp_hex_val(p[8]);
+                                    int l2 = jlsp_hex_val(p[9]);
+                                    int l3 = jlsp_hex_val(p[10]);
+                                    if (l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0) {
+                                        uint32_t low = (uint32_t)((l0 << 12) | (l1 << 8) | (l2 << 4) | l3);
+                                        if (low >= 0xDC00u && low <= 0xDFFFu) {
+                                            uint32_t full = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                                            jlsp_buf_append_utf8_cp(&b, full);
+                                            p += 11;
+                                            break;
+                                        }
+                                    }
+                                }
+                                jlsp_buf_append_utf8_cp(&b, 0xFFFDu);
+                                p += 5;
+                                break;
+                            } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                                /* Lone low UTF-16 surrogate -> U+FFFD */
+                                jlsp_buf_append_utf8_cp(&b, 0xFFFDu);
+                                p += 5;
+                                break;
                             } else {
-                                jlsp_buf_append_ch(&b, (char)(0xE0 | (cp >> 12)));
-                                jlsp_buf_append_ch(&b, (char)(0x80 | ((cp >> 6) & 0x3F)));
-                                jlsp_buf_append_ch(&b, (char)(0x80 | (cp & 0x3F)));
+                                jlsp_buf_append_utf8_cp(&b, cp);
+                                p += 5;
+                                break;
                             }
-                            p += 5;
-                            break;
                         }
                     }
                     jlsp_buf_append_ch(&b, 'u');
@@ -295,11 +339,83 @@ static char *jlsp_json_unescape(const char *s, const char *e, size_t *out_len) {
         }
     }
     if (!b.data) {
+        if (lim > s + 1) return NULL;
         b.data = (char *)calloc(1, 1);
+        if (!b.data) return NULL;
         b.len = 0;
     }
     if (out_len) *out_len = b.len;
     return b.data;
+}
+
+/* Unescape a JSON string that must not contain embedded NULs and must be 1..max_len bytes. */
+static char *jlsp_json_unescape_strict(const char *s, const char *e, size_t max_len) {
+    size_t ulen = 0;
+    char *str = jlsp_json_unescape(s, e, &ulen);
+    if (!str) return NULL;
+    if (ulen == 0 || ulen > max_len || memchr(str, '\0', ulen) != NULL) {
+        free(str);
+        return NULL;
+    }
+    return str;
+}
+
+static char *jlsp_unescape_uri(const char *s, const char *e) {
+    return jlsp_json_unescape_strict(s, e, JLSP_MAX_URI_LEN);
+}
+
+static char *jlsp_unescape_method(const char *s, const char *e) {
+    return jlsp_json_unescape_strict(s, e, JLSP_MAX_METHOD_LEN);
+}
+
+/* Validate JSON-RPC 2.0 request id: string (<= 256B, valid escapes, no control chars), number, or null. */
+static int jlsp_validate_id_raw(const char *s, const char *e) {
+    if (!s || !e || s >= e) return 0;
+    size_t raw_len = (size_t)(e - s);
+    if (raw_len == 4 && memcmp(s, "null", 4) == 0) return 1;
+    if (*s == '"') {
+        if (raw_len < 2 || raw_len > JLSP_MAX_ID_STR_LEN + 2u) return 0;
+        if (jlsp_skip_string(s, e) != e) return 0;
+        for (const char *p = s + 1; p < e - 1; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c < 0x20u) return 0;
+        }
+        size_t ulen = 0;
+        char *u = jlsp_json_unescape(s, e, &ulen);
+        if (!u) return 0;
+        int ok = (ulen <= JLSP_MAX_ID_STR_LEN && memchr(u, '\0', ulen) == NULL);
+        free(u);
+        return ok;
+    }
+    if (*s == '-' || isdigit((unsigned char)*s)) {
+        if (raw_len > 64u) return 0;
+        const char *p = s;
+        if (*p == '-') {
+            p++;
+            if (p >= e) return 0;
+        }
+        if (*p == '0') {
+            p++;
+            if (p < e && isdigit((unsigned char)*p)) return 0;
+        } else if (isdigit((unsigned char)*p)) {
+            while (p < e && isdigit((unsigned char)*p)) p++;
+        } else {
+            return 0;
+        }
+        if (p < e && *p == '.') {
+            p++;
+            if (p >= e || !isdigit((unsigned char)*p)) return 0;
+            while (p < e && isdigit((unsigned char)*p)) p++;
+        }
+        if (p < e && (*p == 'e' || *p == 'E')) {
+            p++;
+            if (p < e && (*p == '+' || *p == '-')) p++;
+            if (p >= e || !isdigit((unsigned char)*p)) return 0;
+            while (p < e && isdigit((unsigned char)*p)) p++;
+        }
+        return (p == e) ? 1 : 0;
+    }
+    return 0;
 }
 
 static int jlsp_obj_get(const char *obj, const char *end, const char *key,
@@ -527,7 +643,7 @@ static jlsp_doc_t *jlsp_doc_find(jlsp_state_t *st, const char *uri) {
 }
 
 static jlsp_doc_t *jlsp_doc_upsert(jlsp_state_t *st, const char *uri, const char *text, size_t len) {
-    if (!uri) return NULL;
+    if (!uri || len > JLSP_MAX_TOTAL_DOC_BYTES) return NULL;
     jlsp_doc_t *d = jlsp_doc_find(st, uri);
     if (!d) {
         for (int i = 0; i < JLSP_MAX_DOCS; i++) {
@@ -538,6 +654,15 @@ static jlsp_doc_t *jlsp_doc_upsert(jlsp_state_t *st, const char *uri, const char
         }
     }
     if (!d) d = &st->docs[0];
+    size_t other_bytes = 0;
+    for (int i = 0; i < JLSP_MAX_DOCS; i++) {
+        if (&st->docs[i] != d && st->docs[i].uri && st->docs[i].text) {
+            other_bytes += st->docs[i].len;
+        }
+    }
+    if (len > JLSP_MAX_TOTAL_DOC_BYTES - other_bytes) {
+        return NULL;
+    }
     if (d->uri && strcmp(d->uri, uri) != 0) {
         free(d->uri);
         d->uri = NULL;
@@ -1123,24 +1248,63 @@ static int jlsp_strncaseeq(const char *a, const char *b, size_t n) {
 static char *jlsp_read_message(size_t *out_len) {
     char line[1024];
     size_t content_length = 0;
-    int got_header = 0;
+    int have_cl = 0;
+    int saw_header_line = 0;
+    int hdr_count = 0;
 
-    while (fgets(line, (int)sizeof(line), stdin) != NULL) {
-        got_header = 1;
+    for (;;) {
+        if (fgets(line, (int)sizeof(line), stdin) == NULL) {
+            return NULL;
+        }
         size_t l = strlen(line);
+        if (l == 0 || line[l - 1] != '\n') {
+            /* Truncated/oversized header line or mid-header EOF */
+            return NULL;
+        }
         while (l > 0 && (line[l - 1] == '\r' || line[l - 1] == '\n')) line[--l] = '\0';
         if (l == 0) {
-            if (content_length > 0) break;
-            continue;
+            if (!saw_header_line) continue;
+            if (!have_cl) return NULL;
+            break;
         }
-        if (l > 15 && jlsp_strncaseeq(line, "Content-Length:", 15)) {
+        saw_header_line = 1;
+        if (++hdr_count > 64) return NULL;
+        if (l >= 15 && jlsp_strncaseeq(line, "Content-Length:", 15)) {
+            if (have_cl) {
+                /* Reject duplicate Content-Length */
+                return NULL;
+            }
             const char *p = line + 15;
             while (*p == ' ' || *p == '\t') p++;
-            content_length = (size_t)strtoul(p, NULL, 10);
+            const char *ve = line + l;
+            while (ve > p && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+            if (p >= ve) return NULL;
+            for (const char *d = p; d < ve; d++) {
+                if (*d < '0' || *d > '9') return NULL;
+            }
+            char num_buf[32];
+            size_t nlen = (size_t)(ve - p);
+            if (nlen >= sizeof(num_buf)) return NULL;
+            memcpy(num_buf, p, nlen);
+            num_buf[nlen] = '\0';
+            errno = 0;
+            char *endp = NULL;
+            unsigned long cl = strtoul(num_buf, &endp, 10);
+            if (errno == ERANGE || !endp || *endp != '\0' || cl > (unsigned long)JLSP_MAX_MSG_BYTES) {
+                return NULL;
+            }
+            content_length = (size_t)cl;
+            have_cl = 1;
         }
     }
-    if (!got_header || content_length == 0 || content_length > (32u * 1024u * 1024u)) {
+    if (!have_cl || content_length > JLSP_MAX_MSG_BYTES) {
         return NULL;
+    }
+    if (content_length == 0) {
+        char *empty = (char *)calloc(1, 1);
+        if (!empty) return NULL;
+        if (out_len) *out_len = 0;
+        return empty;
     }
 
     char *body = (char *)malloc(content_length + 1);
@@ -1166,6 +1330,10 @@ static void jlsp_write_message(const char *json, size_t len) {
 }
 
 static void jlsp_send_result(const char *id_raw, size_t id_len, const char *result_json) {
+    if (!id_raw || !jlsp_validate_id_raw(id_raw, id_raw + id_len)) {
+        id_raw = "null";
+        id_len = 4;
+    }
     jlsp_buf_t b;
     jlsp_buf_init(&b);
     jlsp_buf_append(&b, "{\"jsonrpc\":\"2.0\",\"id\":");
@@ -1173,11 +1341,16 @@ static void jlsp_send_result(const char *id_raw, size_t id_len, const char *resu
     jlsp_buf_append(&b, ",\"result\":");
     jlsp_buf_append(&b, result_json ? result_json : "null");
     jlsp_buf_append_ch(&b, '}');
+    if (!b.data) return;
     jlsp_write_message(b.data, b.len);
     jlsp_buf_free(&b);
 }
 
 static void jlsp_send_error(const char *id_raw, size_t id_len, int code, const char *msg) {
+    if (!id_raw || !jlsp_validate_id_raw(id_raw, id_raw + id_len)) {
+        id_raw = "null";
+        id_len = 4;
+    }
     jlsp_buf_t b;
     jlsp_buf_init(&b);
     jlsp_buf_append(&b, "{\"jsonrpc\":\"2.0\",\"id\":");
@@ -1185,6 +1358,7 @@ static void jlsp_send_error(const char *id_raw, size_t id_len, int code, const c
     jlsp_buf_appendf(&b, ",\"error\":{\"code\":%d,\"message\":", code);
     jlsp_buf_append_json_str(&b, msg);
     jlsp_buf_append(&b, "}}");
+    if (!b.data) return;
     jlsp_write_message(b.data, b.len);
     jlsp_buf_free(&b);
 }
@@ -1212,6 +1386,7 @@ static void jlsp_publish_diagnostics(const char *uri, const char *text, size_t l
         jlsp_buf_append_ch(&b, '}');
     }
     jlsp_buf_append(&b, "]}}");
+    if (!b.data) return;
     jlsp_write_message(b.data, b.len);
     jlsp_buf_free(&b);
 }
@@ -1227,7 +1402,7 @@ static int jlsp_extract_doc_pos(const char *params_s, const char *params_e,
     const char *ch_s = NULL, *ch_e = NULL;
     if (!jlsp_obj_get(params_s, params_e, "textDocument", &td_s, &td_e)) return 0;
     if (!jlsp_obj_get(td_s, td_e, "uri", &uri_s, &uri_e)) return 0;
-    *out_uri = jlsp_json_unescape(uri_s, uri_e, NULL);
+    *out_uri = jlsp_unescape_uri(uri_s, uri_e);
     if (!*out_uri) return 0;
     if (out_line && out_col) {
         if (!jlsp_obj_get(params_s, params_e, "position", &pos_s, &pos_e) ||
@@ -1489,15 +1664,22 @@ static int cmd_lsp(int argc, char **argv) {
         const char *params_s = NULL, *params_e = NULL;
 
         int has_id = jlsp_obj_get(msg, end, "id", &id_s, &id_e);
+        if (has_id && !jlsp_validate_id_raw(id_s, id_e)) {
+            jlsp_send_error("null", 4, -32600, "Invalid Request");
+            free(msg);
+            continue;
+        }
         int has_meth = jlsp_obj_get(msg, end, "method", &meth_s, &meth_e);
         int has_params = jlsp_obj_get(msg, end, "params", &params_s, &params_e);
 
         if (!has_meth) {
+            if (has_id) jlsp_send_error(id_s, (size_t)(id_e - id_s), -32600, "Invalid Request");
             free(msg);
             continue;
         }
-        char *method = jlsp_json_unescape(meth_s, meth_e, NULL);
+        char *method = jlsp_unescape_method(meth_s, meth_e);
         if (!method) {
+            if (has_id) jlsp_send_error(id_s, (size_t)(id_e - id_s), -32600, "Invalid Request");
             free(msg);
             continue;
         }
@@ -1537,11 +1719,12 @@ static int cmd_lsp(int argc, char **argv) {
                 jlsp_obj_get(td_s, td_e, "uri", &uri_s, &uri_e) &&
                 jlsp_obj_get(td_s, td_e, "text", &txt_s, &txt_e)) {
                 size_t tlen = 0;
-                char *uri = jlsp_json_unescape(uri_s, uri_e, NULL);
+                char *uri = jlsp_unescape_uri(uri_s, uri_e);
                 char *txt = jlsp_json_unescape(txt_s, txt_e, &tlen);
                 if (uri && txt) {
-                    jlsp_doc_upsert(&st, uri, txt, tlen);
-                    jlsp_publish_diagnostics(uri, txt, tlen);
+                    if (jlsp_doc_upsert(&st, uri, txt, tlen)) {
+                        jlsp_publish_diagnostics(uri, txt, tlen);
+                    }
                 }
                 free(uri);
                 free(txt);
@@ -1558,11 +1741,12 @@ static int cmd_lsp(int argc, char **argv) {
                 jlsp_arr_last(cc_s, cc_e, &last_s, &last_e) &&
                 jlsp_obj_get(last_s, last_e, "text", &txt_s, &txt_e)) {
                 size_t tlen = 0;
-                char *uri = jlsp_json_unescape(uri_s, uri_e, NULL);
+                char *uri = jlsp_unescape_uri(uri_s, uri_e);
                 char *txt = jlsp_json_unescape(txt_s, txt_e, &tlen);
                 if (uri && txt) {
-                    jlsp_doc_upsert(&st, uri, txt, tlen);
-                    jlsp_publish_diagnostics(uri, txt, tlen);
+                    if (jlsp_doc_upsert(&st, uri, txt, tlen)) {
+                        jlsp_publish_diagnostics(uri, txt, tlen);
+                    }
                 }
                 free(uri);
                 free(txt);
@@ -1573,7 +1757,7 @@ static int cmd_lsp(int argc, char **argv) {
             const char *txt_s = NULL, *txt_e = NULL;
             if (jlsp_obj_get(params_s, params_e, "textDocument", &td_s, &td_e) &&
                 jlsp_obj_get(td_s, td_e, "uri", &uri_s, &uri_e)) {
-                char *uri = jlsp_json_unescape(uri_s, uri_e, NULL);
+                char *uri = jlsp_unescape_uri(uri_s, uri_e);
                 if (uri) {
                     if (jlsp_obj_get(params_s, params_e, "text", &txt_s, &txt_e)) {
                         size_t tlen = 0;
@@ -1593,7 +1777,7 @@ static int cmd_lsp(int argc, char **argv) {
             const char *uri_s = NULL, *uri_e = NULL;
             if (jlsp_obj_get(params_s, params_e, "textDocument", &td_s, &td_e) &&
                 jlsp_obj_get(td_s, td_e, "uri", &uri_s, &uri_e)) {
-                char *uri = jlsp_json_unescape(uri_s, uri_e, NULL);
+                char *uri = jlsp_unescape_uri(uri_s, uri_e);
                 if (uri) {
                     jlsp_doc_remove(&st, uri);
                     jlsp_publish_diagnostics(uri, NULL, 0);

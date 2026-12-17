@@ -36,6 +36,12 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <dirent.h>
+#endif
+
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
 #endif
 
 #ifndef FIR_STDLIB_ISA_SEED
@@ -137,7 +143,7 @@ static uint64_t fir_impl_f64_unmask(uint64_t masked_bits, uint64_t k0, uint64_t 
     return masked_bits ^ pad[0] ^ pad[1];
 }
 
-/* --- Cross-platform lightweight filesystem --- */
+/* --- Cross-platform lightweight filesystem (O_NOFOLLOW + 0600 regular files) --- */
 static int64_t fir_impl_fs_read(const char *path, void *buf, size_t max_len) {
     if (!path || (!buf && max_len > 0)) return -1;
 #ifdef _WIN32
@@ -156,8 +162,13 @@ static int64_t fir_impl_fs_read(const char *path, void *buf, size_t max_len) {
     _close(fd);
     return (int64_t)total;
 #else
-    int fd = open(path, O_RDONLY);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
     if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
     size_t total = 0;
     uint8_t *dst = (uint8_t *)buf;
     while (total < max_len) {
@@ -192,8 +203,14 @@ static int64_t fir_impl_fs_write(const char *path, const void *buf, size_t len) 
     _close(fd);
     return (int64_t)total;
 #else
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    (void)fchmod(fd, 0600);
     size_t total = 0;
     const uint8_t *src = (const uint8_t *)buf;
     while (total < len) {
@@ -217,7 +234,7 @@ static int64_t fir_impl_fs_exists(const char *path) {
     return (_stat(path, &st) == 0) ? 1 : 0;
 #else
     struct stat st;
-    return (stat(path, &st) == 0) ? 1 : 0;
+    return (lstat(path, &st) == 0 && !S_ISLNK(st.st_mode)) ? 1 : 0;
 #endif
 }
 
@@ -229,7 +246,7 @@ static int64_t fir_impl_fs_size(const char *path) {
     return (int64_t)st.st_size;
 #else
     struct stat st;
-    if (stat(path, &st) != 0) return -1;
+    if (lstat(path, &st) != 0 || S_ISLNK(st.st_mode)) return -1;
     return (int64_t)st.st_size;
 #endif
 }
@@ -412,6 +429,14 @@ typedef struct {
 } FirGuiCanvas;
 
 static FirGuiCanvas fir_gui_table[FIR_GUI_MAX_CANVASES];
+#ifndef _WIN32
+static pthread_mutex_t g_fir_gui_mu = PTHREAD_MUTEX_INITIALIZER;
+#define FIR_GUI_LOCK()   pthread_mutex_lock(&g_fir_gui_mu)
+#define FIR_GUI_UNLOCK() pthread_mutex_unlock(&g_fir_gui_mu)
+#else
+#define FIR_GUI_LOCK()   ((void)0)
+#define FIR_GUI_UNLOCK() ((void)0)
+#endif
 
 static int fir_gui_is_headless(void) {
     const char *ppm = getenv("FIR_GUI_HEADLESS_PPM");
@@ -427,17 +452,22 @@ static int fir_gui_is_headless(void) {
 
 static int64_t fir_impl_gui_open(int32_t width, int32_t height, const char *title) {
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return -1;
-    int slot = -1;
-    for (int i = 0; i < FIR_GUI_MAX_CANVASES; i++) {
-        if (!fir_gui_table[i].in_use) { slot = i; break; }
-    }
-    if (slot < 0) return -1;
-
     size_t npix = (size_t)width * (size_t)height;
     uint8_t *buf = (uint8_t *)calloc(npix, 4u);
     if (!buf) return -1;
     for (size_t i = 0; i < npix; i++) {
         buf[i * 4u + 3u] = 255u;
+    }
+
+    FIR_GUI_LOCK();
+    int slot = -1;
+    for (int i = 0; i < FIR_GUI_MAX_CANVASES; i++) {
+        if (!fir_gui_table[i].in_use) { slot = i; break; }
+    }
+    if (slot < 0) {
+        FIR_GUI_UNLOCK();
+        free(buf);
+        return -1;
     }
 
     FirGuiCanvas *c = &fir_gui_table[slot];
@@ -491,46 +521,73 @@ static int64_t fir_impl_gui_open(int32_t width, int32_t height, const char *titl
         }
 #endif
     }
+    FIR_GUI_UNLOCK();
     return (int64_t)(slot + 1);
 }
 
-static FirGuiCanvas *fir_gui_get(int64_t id) {
+/* Caller MUST hold FIR_GUI_LOCK(). */
+static FirGuiCanvas *fir_gui_get_locked(int64_t id) {
     if (id < 1 || id > FIR_GUI_MAX_CANVASES) return NULL;
     FirGuiCanvas *c = &fir_gui_table[id - 1];
     return c->in_use ? c : NULL;
 }
 
 static int64_t fir_impl_gui_pixel(int64_t id, int32_t x, int32_t y, uint32_t rgba) {
-    FirGuiCanvas *c = fir_gui_get(id);
-    if (!c) return -1;
-    if (x < 0 || y < 0 || x >= c->width || y >= c->height) return 0;
+    FIR_GUI_LOCK();
+    FirGuiCanvas *c = fir_gui_get_locked(id);
+    if (!c || !c->rgba) {
+        FIR_GUI_UNLOCK();
+        return -1;
+    }
+    if (x < 0 || y < 0 || x >= c->width || y >= c->height) {
+        FIR_GUI_UNLOCK();
+        return 0;
+    }
     size_t idx = ((size_t)y * (size_t)c->width + (size_t)x) * 4u;
     c->rgba[idx + 0u] = (uint8_t)((rgba >> 24) & 0xffu);
     c->rgba[idx + 1u] = (uint8_t)((rgba >> 16) & 0xffu);
     c->rgba[idx + 2u] = (uint8_t)((rgba >> 8) & 0xffu);
     c->rgba[idx + 3u] = (uint8_t)(rgba & 0xffu);
+    FIR_GUI_UNLOCK();
     return 0;
 }
 
 static int64_t fir_impl_gui_rect(
     int64_t id, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgba
 ) {
-    FirGuiCanvas *c = fir_gui_get(id);
-    if (!c) return -1;
-    if (w <= 0 || h <= 0) return 0;
-    int32_t x0 = x < 0 ? 0 : x;
-    int32_t y0 = y < 0 ? 0 : y;
-    int32_t x1 = x + w;
-    int32_t y1 = y + h;
-    if (x1 > c->width) x1 = c->width;
-    if (y1 > c->height) y1 = c->height;
+    FIR_GUI_LOCK();
+    FirGuiCanvas *c = fir_gui_get_locked(id);
+    if (!c || !c->rgba) {
+        FIR_GUI_UNLOCK();
+        return -1;
+    }
+    int64_t ww = (int64_t)w;
+    int64_t hh = (int64_t)h;
+    if (ww <= 0 || hh <= 0) {
+        FIR_GUI_UNLOCK();
+        return 0;
+    }
+    int64_t cw = (int64_t)c->width;
+    int64_t ch = (int64_t)c->height;
+    int64_t x0 = (int64_t)x;
+    int64_t y0 = (int64_t)y;
+    int64_t x1 = x0 + ww;
+    int64_t y1 = y0 + hh;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > cw) x1 = cw;
+    if (y1 > ch) y1 = ch;
+    if (x0 >= x1 || y0 >= y1) {
+        FIR_GUI_UNLOCK();
+        return 0;
+    }
     uint8_t r = (uint8_t)((rgba >> 24) & 0xffu);
     uint8_t g = (uint8_t)((rgba >> 16) & 0xffu);
     uint8_t b = (uint8_t)((rgba >> 8) & 0xffu);
     uint8_t a = (uint8_t)(rgba & 0xffu);
-    for (int32_t py = y0; py < y1; py++) {
-        size_t row = (size_t)py * (size_t)c->width;
-        for (int32_t px = x0; px < x1; px++) {
+    for (int64_t py = y0; py < y1; py++) {
+        size_t row = (size_t)py * (size_t)cw;
+        for (int64_t px = x0; px < x1; px++) {
             size_t idx = (row + (size_t)px) * 4u;
             c->rgba[idx + 0u] = r;
             c->rgba[idx + 1u] = g;
@@ -538,50 +595,86 @@ static int64_t fir_impl_gui_rect(
             c->rgba[idx + 3u] = a;
         }
     }
+    FIR_GUI_UNLOCK();
     return 0;
 }
 
 static int64_t fir_impl_gui_save_ppm(int64_t id, const char *path) {
-    FirGuiCanvas *c = fir_gui_get(id);
-    if (!c || !path) return -1;
-    FILE *fp = fopen(path, "wb");
-    if (!fp) return -1;
-    fprintf(fp, "P6\n%d %d\n255\n", c->width, c->height);
-    size_t npix = (size_t)c->width * (size_t)c->height;
+    if (!path || path[0] == '\0') return -1;
+    FIR_GUI_LOCK();
+    FirGuiCanvas *c = fir_gui_get_locked(id);
+    if (!c || !c->rgba) {
+        FIR_GUI_UNLOCK();
+        return -1;
+    }
+    int32_t width = c->width;
+    int32_t height = c->height;
+    size_t npix = (size_t)width * (size_t)height;
     uint8_t *rgb = (uint8_t *)malloc(npix * 3u);
-    if (!rgb) { fclose(fp); return -1; }
+    if (!rgb) {
+        FIR_GUI_UNLOCK();
+        return -1;
+    }
     for (size_t i = 0; i < npix; i++) {
         rgb[i * 3u + 0u] = c->rgba[i * 4u + 0u];
         rgb[i * 3u + 1u] = c->rgba[i * 4u + 1u];
         rgb[i * 3u + 2u] = c->rgba[i * 4u + 2u];
     }
-    size_t written = fwrite(rgb, 1, npix * 3u, fp);
+    FIR_GUI_UNLOCK();
+
+#ifdef _WIN32
+    FILE *fp = fopen(path, "wb");
+    if (!fp) { free(rgb); return -1; }
+#else
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) { free(rgb); return -1; }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        free(rgb);
+        return -1;
+    }
+    (void)fchmod(fd, 0600);
+    FILE *fp = fdopen(fd, "wb");
+    if (!fp) {
+        close(fd);
+        free(rgb);
+        return -1;
+    }
+#endif
+    int hdr_ok = (fprintf(fp, "P6\n%d %d\n255\n", width, height) > 0);
+    size_t written = hdr_ok ? fwrite(rgb, 1, npix * 3u, fp) : 0u;
     free(rgb);
-    fclose(fp);
-    return (written == npix * 3u) ? 0 : -1;
+    if (fclose(fp) != 0) return -1;
+    return (hdr_ok && written == npix * 3u) ? 0 : -1;
 }
 
 static int64_t fir_impl_gui_close(int64_t id) {
-    FirGuiCanvas *c = fir_gui_get(id);
-    if (!c) return -1;
+    FIR_GUI_LOCK();
+    FirGuiCanvas *c = fir_gui_get_locked(id);
+    if (!c) {
+        FIR_GUI_UNLOCK();
+        return -1;
+    }
+    FirGuiCanvas snap = *c;
+    memset(c, 0, sizeof(*c));
+    FIR_GUI_UNLOCK();
 #ifdef _WIN32
-    if (c->hwnd) {
-        DestroyWindow(c->hwnd);
-        c->hwnd = NULL;
+    if (snap.hwnd) {
+        DestroyWindow(snap.hwnd);
     }
 #else
-    if (c->x11_lib && c->x11_dpy) {
+    if (snap.x11_lib && snap.x11_dpy) {
         typedef int (*fn_destroy_win)(void *, unsigned long);
         typedef int (*fn_close_dpy)(void *);
-        fn_destroy_win p_destroy = (fn_destroy_win)dlsym(c->x11_lib, "XDestroyWindow");
-        fn_close_dpy p_close = (fn_close_dpy)dlsym(c->x11_lib, "XCloseDisplay");
-        if (p_destroy && c->x11_win) p_destroy(c->x11_dpy, c->x11_win);
-        if (p_close) p_close(c->x11_dpy);
-        dlclose(c->x11_lib);
+        fn_destroy_win p_destroy = (fn_destroy_win)dlsym(snap.x11_lib, "XDestroyWindow");
+        fn_close_dpy p_close = (fn_close_dpy)dlsym(snap.x11_lib, "XCloseDisplay");
+        if (p_destroy && snap.x11_win) p_destroy(snap.x11_dpy, snap.x11_win);
+        if (p_close) p_close(snap.x11_dpy);
+        dlclose(snap.x11_lib);
     }
 #endif
-    free(c->rgba);
-    memset(c, 0, sizeof(*c));
+    free(snap.rgba);
     return 0;
 }
 
@@ -789,24 +882,30 @@ static void fir_vm_gui_draw_num(int32_t x, int32_t y, uint64_t val, uint64_t rgb
 
 static void fir_vm_gui_draw_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t rgba) {
     if (fir_vm_gui_canvas <= 0) return;
-    int32_t dx = x1 >= x0 ? (x1 - x0) : (x0 - x1);
-    int32_t sx = x0 < x1 ? 1 : -1;
-    int32_t dy = -(y1 >= y0 ? (y1 - y0) : (y0 - y1));
-    int32_t sy = y0 < y1 ? 1 : -1;
-    int32_t err = dx + dy;
-    for (;;) {
-        (void)fir_hostcall(
-            FIR_HC_GUI_PIXEL,
-            (uint64_t)fir_vm_gui_canvas,
-            (uint64_t)(uint32_t)x0,
-            (uint64_t)(uint32_t)y0,
-            (uint64_t)rgba,
-            0ULL, 0ULL
-        );
-        if (x0 == x1 && y0 == y1) break;
-        int32_t e2 = 2 * err;
-        if (e2 >= dy) { err += dy; x0 += sx; }
-        if (e2 <= dx) { err += dx; y0 += sy; }
+    int64_t cx = (int64_t)x0;
+    int64_t cy = (int64_t)y0;
+    int64_t tx = (int64_t)x1;
+    int64_t ty = (int64_t)y1;
+    int64_t dx = (tx >= cx) ? (tx - cx) : (cx - tx);
+    int64_t sx = (cx < tx) ? 1 : -1;
+    int64_t dy = -((ty >= cy) ? (ty - cy) : (cy - ty));
+    int64_t sy = (cy < ty) ? 1 : -1;
+    int64_t err = dx + dy;
+    for (int64_t step = 0; step < 32768; step++) {
+        if (cx >= 0 && cy >= 0 && cx <= 16384 && cy <= 16384) {
+            (void)fir_hostcall(
+                FIR_HC_GUI_PIXEL,
+                (uint64_t)fir_vm_gui_canvas,
+                (uint64_t)(uint32_t)(int32_t)cx,
+                (uint64_t)(uint32_t)(int32_t)cy,
+                (uint64_t)rgba,
+                0ULL, 0ULL
+            );
+        }
+        if (cx == tx && cy == ty) break;
+        int64_t e2 = 2 * err;
+        if (e2 >= dy) { err += dy; cx += sx; }
+        if (e2 <= dx) { err += dx; cy += sy; }
     }
 }
 
@@ -904,9 +1003,15 @@ static uint64_t fir_vm_gui_present(void) {
             memcpy(&ev_type, ev, sizeof(ev_type));
             if (ev_type == 0x100u) fir_vm_gui_quit = 1;
         }
-        FirGuiCanvas *c = fir_gui_get(fir_vm_gui_canvas);
+        FIR_GUI_LOCK();
+        FirGuiCanvas *c = fir_gui_get_locked(fir_vm_gui_canvas);
+        int updated = 0;
         if (c && c->rgba && fir_sdl_update_tex_fn) {
             fir_sdl_update_tex_fn(fir_sdl_tex, NULL, c->rgba, c->width * 4);
+            updated = 1;
+        }
+        FIR_GUI_UNLOCK();
+        if (updated) {
             if (fir_sdl_render_clear_fn) fir_sdl_render_clear_fn(fir_sdl_ren);
             if (fir_sdl_render_copy_fn) fir_sdl_render_copy_fn(fir_sdl_ren, fir_sdl_tex, NULL, NULL);
             if (fir_sdl_render_present_fn) fir_sdl_render_present_fn(fir_sdl_ren);
@@ -975,6 +1080,58 @@ static uint64_t fir_vm_gui_close(void) {
     return 0ULL;
 }
 
+#ifndef _WIN32
+static pthread_mutex_t g_fir_vm_fs_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_fir_vm_fs_dir[64];
+static int g_fir_vm_fs_dir_state = 0; /* 0=uninit, 1=ok, -1=failed */
+static pid_t g_fir_vm_fs_owner_pid = 0;
+
+static void fir_vm_cleanup_fs_dir(void) {
+    if (g_fir_vm_fs_dir_state != 1 || g_fir_vm_fs_dir[0] == '\0') return;
+    if (getpid() != g_fir_vm_fs_owner_pid) return;
+    DIR *d = opendir(g_fir_vm_fs_dir);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (strncmp(de->d_name, "slot_", 5) == 0) {
+                char fp[384];
+                snprintf(fp, sizeof(fp), "%s/%s", g_fir_vm_fs_dir, de->d_name);
+                (void)unlink(fp);
+            }
+        }
+        closedir(d);
+    }
+    (void)rmdir(g_fir_vm_fs_dir);
+}
+
+static const char *fir_vm_ensure_fs_dir(void) {
+    pthread_mutex_lock(&g_fir_vm_fs_mu);
+    pid_t cur_pid = getpid();
+    if (g_fir_vm_fs_dir_state == 1 && g_fir_vm_fs_owner_pid == cur_pid) {
+        const char *res = g_fir_vm_fs_dir;
+        pthread_mutex_unlock(&g_fir_vm_fs_mu);
+        return res;
+    }
+    char tmpl[] = "/tmp/judecca_rt_XXXXXX";
+    if (!mkdtemp(tmpl)) {
+        g_fir_vm_fs_dir_state = -1;
+        pthread_mutex_unlock(&g_fir_vm_fs_mu);
+        return NULL;
+    }
+    (void)chmod(tmpl, 0700);
+    int first_init = (g_fir_vm_fs_dir_state == 0);
+    snprintf(g_fir_vm_fs_dir, sizeof(g_fir_vm_fs_dir), "%s", tmpl);
+    g_fir_vm_fs_owner_pid = cur_pid;
+    g_fir_vm_fs_dir_state = 1;
+    if (first_init) {
+        (void)atexit(fir_vm_cleanup_fs_dir);
+    }
+    const char *res = g_fir_vm_fs_dir;
+    pthread_mutex_unlock(&g_fir_vm_fs_mu);
+    return res;
+}
+#endif
+
 static const char *fir_vm_slot_path(uint64_t slot, char *buf, size_t cap) {
     if (slot >= 4096ULL) {
         return (const char *)(uintptr_t)slot;
@@ -982,11 +1139,13 @@ static const char *fir_vm_slot_path(uint64_t slot, char *buf, size_t cap) {
 #ifdef _WIN32
     snprintf(buf, cap, "judecca_fs_%llu_%llu.bin",
              (unsigned long long)GetCurrentProcessId(), (unsigned long long)slot);
-#else
-    snprintf(buf, cap, "/tmp/judecca_fs_%llu_%llu.bin",
-             (unsigned long long)getpid(), (unsigned long long)slot);
-#endif
     return buf;
+#else
+    const char *dir = fir_vm_ensure_fs_dir();
+    if (!dir) return NULL;
+    snprintf(buf, cap, "%s/slot_%llu.bin", dir, (unsigned long long)slot);
+    return buf;
+#endif
 }
 
 #include "fir_net_json_rt.c"

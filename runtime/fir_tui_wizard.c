@@ -1,6 +1,6 @@
 /*
  * fir_tui_wizard.c — Beginner-friendly, zero-dependency, pure-C99 Interactive
- * Terminal Wizard (TUI) for JUDECCA FIR v1.4.1 (`judeccaFIR` / `judeccaFIR wizard`).
+ * Terminal Wizard (TUI) for JUDECCA FIR v1.4.2 (`judeccaFIR` / `judeccaFIR wizard`).
  *
  * Designed to be included directly into runtime/selfhost_driver.c or compiled
  * standalone. Uses only POSIX fork()/execv() — zero system() or popen() calls.
@@ -46,7 +46,7 @@ extern int fir_cmd_native_gui(int argc, char **argv, const char *self_exe);
 #define FIR_WIZ_BOLD    "\033[1m"
 #define FIR_WIZ_RESET   "\033[0m"
 
-#define FIR_WIZ_VERSION   "v1.4.1"
+#define FIR_WIZ_VERSION   "v1.4.2"
 #define FIR_WIZ_MAX_FILES 64
 #define FIR_WIZ_PATH_MAX  256
 
@@ -543,8 +543,31 @@ static int64_t fir_wiz_now_ms(void) {
 
 #define FIR_WIZ_EXEC_TIMEOUT_MS 30000
 
+static void fir_wiz_close_extra_fds(void) {
+    DIR *d = opendir("/proc/self/fd");
+    if (d) {
+        int dfd = dirfd(d);
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            const char *s = de->d_name;
+            if (s[0] < '0' || s[0] > '9') continue;
+            char *end = NULL;
+            long fd = strtol(s, &end, 10);
+            if (end && *end == '\0' && fd >= 3 && fd < 2147483647L && (int)fd != dfd) {
+                close((int)fd);
+            }
+        }
+        closedir(d);
+        return;
+    }
+    for (int fd = 3; fd < 1024; fd++) {
+        close(fd);
+    }
+}
+
 /* Execute a child process strictly with fork() + execv() — zero system()/popen(). */
-static int fir_wiz_run_exec(const char *exe, char *const argv[]) {
+static int fir_wiz_run_exec_env(const char *exe, char *const argv[],
+                                const char *env_key, const char *env_val) {
     pid_t pid;
     int status = 0;
     int64_t deadline;
@@ -557,8 +580,14 @@ static int fir_wiz_run_exec(const char *exe, char *const argv[]) {
     }
     if (pid == 0) {
         (void)setpgid(0, 0);
-        for (int fd = 3; fd < 1024; fd++) {
-            close(fd);
+        fir_wiz_close_extra_fds();
+        if (!env_key || strcmp(env_key, "JUDECCA_FORGE_SEED") != 0) {
+            (void)unsetenv("JUDECCA_FORGE_SEED");
+        }
+        if (env_key && env_key[0] && env_val) {
+            if (setenv(env_key, env_val, 1) != 0) {
+                _exit(127);
+            }
         }
         execv(exe, argv);
         perror("execv");
@@ -588,6 +617,10 @@ static int fir_wiz_run_exec(const char *exe, char *const argv[]) {
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
+}
+
+static int fir_wiz_run_exec(const char *exe, char *const argv[]) {
+    return fir_wiz_run_exec_env(exe, argv, NULL, NULL);
 }
 
 /* Execute via pipe() + fork() + execv() and capture stdout into out_buf. */
@@ -622,8 +655,9 @@ static int fir_wiz_run_exec_capture(const char *exe, char *const argv[],
         if (dup2(pfd[1], STDOUT_FILENO) < 0) {
             _exit(127);
         }
-        for (int fd = 3; fd < 1024; fd++) {
-            close(fd);
+        fir_wiz_close_extra_fds();
+        if (!env_key || strcmp(env_key, "JUDECCA_FORGE_SEED") != 0) {
+            (void)unsetenv("JUDECCA_FORGE_SEED");
         }
         if (env_key && env_key[0] && env_val) {
             if (setenv(env_key, env_val, 1) != 0) {
@@ -901,11 +935,10 @@ static int fir_wiz_action_build(FirWizLang lang, const char *self_exe) {
         snprintf(bound_path, sizeof(bound_path), "%s_bound.jds", stem);
         printf("\n  " FIR_WIZ_YELLOW "%s:" FIR_WIZ_RESET " %s\n", s->bind_seed_auto, seed_hex);
         {
-            char arg_fb[]   = "forge-bind";
-            char arg_seed[] = "--seed";
-            char *fargv[]   = { exe_buf, arg_fb, in_path, bound_path, arg_seed, seed_hex, NULL };
+            char arg_fb[] = "forge-bind";
+            char *fargv[] = { exe_buf, arg_fb, in_path, bound_path, NULL };
             fir_wiz_print_cmd(lang, fargv);
-            rc = fir_wiz_run_exec(exe_buf, fargv);
+            rc = fir_wiz_run_exec_env(exe_buf, fargv, "JUDECCA_FORGE_SEED", seed_hex);
         }
         if (rc != 0) {
             fir_2fa_memzero(seed_hex, sizeof(seed_hex));
@@ -919,7 +952,6 @@ static int fir_wiz_action_build(FirWizLang lang, const char *self_exe) {
         char arg_build[]  = "build";
         char arg_enc[]    = "--enc-strings";
         char arg_shield[] = "--shield=max";
-        char arg_seed[]   = "--seed";
         char arg_pr[]     = "--print-result";
         char arg_o[]      = "-o";
         char *bargv[12];
@@ -933,8 +965,6 @@ static int fir_wiz_action_build(FirWizLang lang, const char *self_exe) {
         }
         if (preset >= 2) {
             bargv[k++] = arg_enc;
-            bargv[k++] = arg_seed;
-            bargv[k++] = seed_hex;
         }
         bargv[k++] = arg_pr;
         bargv[k++] = arg_o;
@@ -942,7 +972,9 @@ static int fir_wiz_action_build(FirWizLang lang, const char *self_exe) {
         bargv[k]   = NULL;
 
         fir_wiz_print_cmd(lang, bargv);
-        rc = fir_wiz_run_exec(exe_buf, bargv);
+        rc = fir_wiz_run_exec_env(exe_buf, bargv,
+                                  (preset >= 2) ? "JUDECCA_FORGE_SEED" : NULL,
+                                  (preset >= 2) ? seed_hex : NULL);
     }
 
     if (preset >= 2) {
@@ -1021,11 +1053,10 @@ static int fir_wiz_action_forge_bind(FirWizLang lang, const char *self_exe) {
 
     printf("\n");
     {
-        char arg_fb[]   = "forge-bind";
-        char arg_seed[] = "--seed";
-        char *fargv[]   = { exe_buf, arg_fb, in_path, out_path, arg_seed, seed_hex, NULL };
+        char arg_fb[] = "forge-bind";
+        char *fargv[] = { exe_buf, arg_fb, in_path, out_path, NULL };
         fir_wiz_print_cmd(lang, fargv);
-        rc = fir_wiz_run_exec(exe_buf, fargv);
+        rc = fir_wiz_run_exec_env(exe_buf, fargv, "JUDECCA_FORGE_SEED", seed_hex);
     }
 
     if (rc != 0) {

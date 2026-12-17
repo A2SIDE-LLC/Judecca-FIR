@@ -3,9 +3,13 @@
  *
  * Serves 2-of-2 Speck128/128 server key shares for --fir-shield WebAssembly
  * modules with:
- *   - Strict CORS Origin enforcement (403 Forbidden on mismatch)
+ *   - Default loopback bind (127.0.0.1) with explicit --bind <ipv4> override
+ *   - Fail-closed key loading (--key-hex 32/64-hex, FIRL_KEY_HEX, --key-file)
+ *   - Fail-closed /dev/urandom CSPRNG (no weak time/pid fallback)
+ *   - Strict CORS Origin enforcement (wildcard rejected without --allow-wildcard-origin)
+ *   - Trusted local reverse-proxy client IP extraction (IPv4 & IPv6) + FIRL_PROXY_SECRET
  *   - Single-use random 64-bit challenge nonces with short TTL (replay rejected)
- *   - Per-IP sliding 10-second window rate limiting (429 Too Many Requests)
+ *   - Per-client sliding 10-second window rate limiting (429 Too Many Requests)
  *   - Clean OPTIONS CORS preflight for the allowed Origin only
  *
  * Endpoints:
@@ -33,27 +37,41 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
-#define FIRL_WEB_MAX_CHALLENGES 1024
-#define FIRL_WEB_MAX_IPS        256
-#define FIRL_WEB_MAX_HITS       256
-#define FIRL_WEB_RATE_WINDOW    10
+#ifndef FIR_2FA_C_INCLUDED
+#include "fir_2fa.c"
+#endif
+
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+
+#define FIRL_WEB_MAX_CHALLENGES   1024
+#define FIRL_WEB_MAX_IPS          256
+#define FIRL_WEB_RATE_WINDOW      10
+#define FIRL_WEB_HDR_DEADLINE_MS  1500LL
+#define FIRL_WEB_BODY_DEADLINE_MS 3000LL
 
 #ifndef JUDECCA_FIR_CT_EQ_DEFINED
 #define JUDECCA_FIR_CT_EQ_DEFINED
 static int fir_ct_eq(const void *a, const void *b, size_t n) {
-    const uint8_t *pa = (const uint8_t *)a;
-    const uint8_t *pb = (const uint8_t *)b;
-    volatile uint8_t diff = 0;
-    for (size_t i = 0; i < n; i++) {
-        diff |= (uint8_t)(pa[i] ^ pb[i]);
-    }
-    return diff == 0;
+    return fir_2fa_ct_eq((const uint8_t *)a, (const uint8_t *)b, n);
 }
 #endif
+
+static void firl_web_sha256_bytes(const uint8_t *data, size_t len, uint8_t out[32]) {
+    fir_2fa_sha256_ctx ctx;
+    fir_2fa_sha256_init(&ctx);
+    if (len > 0) {
+        fir_2fa_sha256_update(&ctx, data, len);
+    }
+    fir_2fa_sha256_final(&ctx, out);
+    fir_2fa_memzero(&ctx, sizeof(ctx));
+}
 
 static uint64_t firl_web_fnv1a64(const char *s) {
     uint64_t h = 0xcbf29ce484222325ULL;
@@ -76,16 +94,22 @@ static uint64_t fir_proof_mix(uint64_t x) {
 
 typedef struct {
     uint64_t nonce;
-    uint32_t client_ip;
+    uint64_t client_key;
     time_t expires_at;
     int used;
     int active;
 } FirlWebChallenge;
 
 typedef struct {
-    uint32_t ip;
+    time_t sec;
+    int count;
+} FirlWebHitBin;
+
+typedef struct {
+    uint64_t client_key;
     int in_use;
-    time_t hits[FIRL_WEB_MAX_HITS];
+    FirlWebHitBin bins[FIRL_WEB_RATE_WINDOW + 2];
+    int bin_count;
     int hit_count;
 } FirlWebRateBucket;
 
@@ -96,10 +120,15 @@ typedef struct {
     int bucket_next_evict;
     uint64_t share_lo;
     uint64_t share_hi;
+    uint64_t secret_salt;
     char allowed_origin[512];
+    char trust_proxy_header[128];
+    uint8_t proxy_secret_hash[32];
+    char proxy_secret[256];
+    size_t proxy_secret_len;
+    int has_proxy_secret;
     int ttl_sec;
     int rate_limit;
-    uint64_t rng_state;
 } FirlWebState;
 
 static volatile sig_atomic_t g_firl_web_stop = 0;
@@ -116,66 +145,134 @@ static int firl_web_hex_nibble(char ch) {
     return -1;
 }
 
-static void firl_web_parse_key_hex_128(const char *key_hex, uint64_t *out_lo, uint64_t *out_hi) {
-    /* Must match wasm_parse_key_hex_128 in fir_wasm_emit.c */
-    uint64_t def_lo = 0x4a55444543434153ULL;
-    uint64_t def_hi = 0x4849454c444b4559ULL;
-    if (!key_hex || key_hex[0] == '\0') {
-        *out_lo = def_lo;
-        *out_hi = def_hi;
-        return;
-    }
+/*
+ * Strict fail-closed 32-hex (128-bit) or 64-hex (256-bit -> SHA-256 derived 128-bit)
+ * key parser. Must match wasm_parse_key_hex_128 in fir_wasm_emit.c identically.
+ * Returns 0 on success, -1 on missing or invalid key.
+ */
+static int firl_web_parse_key_hex_128(const char *key_hex, uint64_t *out_lo, uint64_t *out_hi) {
+    if (!key_hex || !out_lo || !out_hi) return -1;
     const char *p = key_hex;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
-    uint8_t raw[16];
+
+    size_t hex_len = 0;
+    while (p[hex_len] && p[hex_len] != ' ' && p[hex_len] != '\t' &&
+           p[hex_len] != '\r' && p[hex_len] != '\n') {
+        if (firl_web_hex_nibble(p[hex_len]) < 0) return -1;
+        hex_len++;
+    }
+    const char *tail = p + hex_len;
+    while (*tail == ' ' || *tail == '\t' || *tail == '\r' || *tail == '\n') tail++;
+    if (*tail != '\0') return -1;
+
+    if (hex_len != 32u && hex_len != 64u) {
+        return -1;
+    }
+
+    uint8_t raw[32];
     memset(raw, 0, sizeof(raw));
-    size_t nbytes = 0;
-    while (nbytes < 16 && p[0] && p[1]) {
-        int hi = firl_web_hex_nibble(p[0]);
-        int lo = firl_web_hex_nibble(p[1]);
-        if (hi < 0 || lo < 0) break;
-        raw[nbytes++] = (uint8_t)((hi << 4) | lo);
-        p += 2;
+    size_t nbytes = hex_len / 2u;
+    for (size_t i = 0; i < nbytes; i++) {
+        int hi = firl_web_hex_nibble(p[i * 2u]);
+        int lo = firl_web_hex_nibble(p[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) {
+            fir_2fa_memzero(raw, sizeof(raw));
+            return -1;
+        }
+        raw[i] = (uint8_t)((hi << 4) | lo);
     }
-    if (nbytes == 0) {
-        *out_lo = def_lo;
-        *out_hi = def_hi;
-        return;
+
+    uint8_t key16[16];
+    if (nbytes == 32u) {
+        uint8_t digest[32];
+        firl_web_sha256_bytes(raw, 32u, digest);
+        memcpy(key16, digest, 16u);
+        fir_2fa_memzero(digest, sizeof(digest));
+    } else {
+        memcpy(key16, raw, 16u);
     }
+    fir_2fa_memzero(raw, sizeof(raw));
+
     uint64_t klo = 0, khi = 0;
     for (int i = 0; i < 8; i++) {
-        klo |= ((uint64_t)raw[i]) << (i * 8);
-        khi |= ((uint64_t)raw[8 + i]) << (i * 8);
+        klo |= ((uint64_t)key16[i]) << (i * 8);
+        khi |= ((uint64_t)key16[8 + i]) << (i * 8);
     }
+    fir_2fa_memzero(key16, sizeof(key16));
     *out_lo = klo;
     *out_hi = khi;
+    return 0;
 }
 
-static uint64_t firl_web_splitmix64(uint64_t x) {
-    x += 0x9e3779b97f4a7c15ULL;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-    return x ^ (x >> 31);
+static int firl_web_read_key_file(const char *path, char *out_buf, size_t out_cap) {
+    if (!path || path[0] == '\0' || !out_buf || out_cap < 68u) return -1;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        fprintf(stderr, "firl-web-serve: failed to open --key-file '%s': %s\n",
+                path, strerror(errno));
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "firl-web-serve: --key-file '%s' must be a regular file\n", path);
+        close(fd);
+        return -1;
+    }
+    if ((st.st_mode & 0077) != 0) {
+        fprintf(stderr, "firl-web-serve: warning: --key-file '%s' has mode %04o (0600 recommended)\n",
+                path, (unsigned)(st.st_mode & 0777));
+    }
+    size_t got = 0;
+    while (got + 1u < out_cap) {
+        ssize_t r = read(fd, out_buf + got, out_cap - 1u - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            fprintf(stderr, "firl-web-serve: failed reading --key-file '%s': %s\n",
+                    path, strerror(errno));
+            fir_2fa_memzero(out_buf, out_cap);
+            close(fd);
+            return -1;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    char extra = 0;
+    ssize_t rem = read(fd, &extra, 1);
+    close(fd);
+    if (rem > 0) {
+        fprintf(stderr, "firl-web-serve: --key-file '%s' is too large\n", path);
+        fir_2fa_memzero(out_buf, out_cap);
+        return -1;
+    }
+    out_buf[got] = '\0';
+    return 0;
 }
 
-static uint64_t firl_web_rand64(FirlWebState *st) {
+static uint64_t firl_web_rand64(void) {
     uint64_t v = 0;
     int fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) {
-        uint8_t *dst = (uint8_t *)&v;
-        size_t got = 0;
-        while (got < sizeof(v)) {
-            ssize_t r = read(fd, dst + got, sizeof(v) - got);
-            if (r <= 0) break;
-            got += (size_t)r;
-        }
-        close(fd);
-        if (got == sizeof(v)) {
-            return v ? v : 0x4649524c57454231ULL;
-        }
+    if (fd < 0) {
+        fprintf(stderr, "firl-web-serve: fatal: open(/dev/urandom) failed: %s\n", strerror(errno));
+        exit(1);
     }
-    st->rng_state = firl_web_splitmix64(st->rng_state ^ (uint64_t)time(NULL) ^ (uint64_t)getpid());
-    return st->rng_state ? st->rng_state : 0x4649524c57454231ULL;
+    uint8_t *dst = (uint8_t *)&v;
+    size_t got = 0;
+    while (got < sizeof(v)) {
+        ssize_t r = read(fd, dst + got, sizeof(v) - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    if (got != sizeof(v)) {
+        fprintf(stderr, "firl-web-serve: fatal: short read from /dev/urandom\n");
+        exit(1);
+    }
+    return v ? v : 0x4649524c57454231ULL;
 }
 
 static int firl_web_strncasecmp(const char *a, const char *b, size_t n) {
@@ -242,10 +339,66 @@ static int firl_web_count_header(const char *req, size_t hdr_len, const char *na
     return count;
 }
 
+static int firl_web_header_name_is_valid(const char *hdr_name) {
+    if (!hdr_name || hdr_name[0] == '\0') return 0;
+    size_t len = strlen(hdr_name);
+    if (len >= 128u) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)hdr_name[i];
+        if (!(isalnum(c) || c == '-' || c == '_')) return 0;
+    }
+    return 1;
+}
+
+/*
+ * Validates serialized HTTP Origin syntax:
+ *   http://<host>[:<port>] or https://<host>[:<port>]
+ * Rejects NULL, empty, wildcard '*', paths/queries/fragments, whitespace, and control chars.
+ */
 static int firl_web_origin_is_valid_syntax(const char *origin_hdr) {
-    if (!origin_hdr) return 1;
-    for (const unsigned char *p = (const unsigned char *)origin_hdr; *p; p++) {
-        if (*p < 0x21 || *p >= 0x7F) return 0;
+    if (!origin_hdr || origin_hdr[0] == '\0') return 0;
+    size_t len = strlen(origin_hdr);
+    if (len >= 512u) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)origin_hdr[i];
+        if (c < 0x21u || c >= 0x7Fu) return 0;
+    }
+    const char *host = NULL;
+    if (strncmp(origin_hdr, "https://", 8) == 0) {
+        host = origin_hdr + 8;
+    } else if (strncmp(origin_hdr, "http://", 7) == 0) {
+        host = origin_hdr + 7;
+    } else {
+        return 0;
+    }
+    if (host[0] == '\0' || host[0] == ':') return 0;
+    for (const char *p = host; *p; p++) {
+        if (*p == '/' || *p == '?' || *p == '#' || *p == '\\' || *p == '@') {
+            return 0;
+        }
+    }
+    const char *port_sep = NULL;
+    if (host[0] == '[') {
+        const char *rb = strchr(host, ']');
+        if (!rb || rb == host + 1) return 0;
+        if (rb[1] == ':') {
+            port_sep = rb + 1;
+        } else if (rb[1] != '\0') {
+            return 0;
+        }
+    } else {
+        port_sep = strchr(host, ':');
+    }
+    if (port_sep) {
+        const char *digits = port_sep + 1;
+        if (*digits == '\0') return 0;
+        long port_v = 0;
+        for (const char *d = digits; *d; d++) {
+            if (*d < '0' || *d > '9') return 0;
+            port_v = port_v * 10L + (*d - '0');
+            if (port_v > 65535L) return 0;
+        }
+        if (port_v <= 0L) return 0;
     }
     return 1;
 }
@@ -256,19 +409,98 @@ static int firl_web_origin_allowed(const FirlWebState *st, const char *origin_hd
     size_t alen = strlen(st->allowed_origin);
     size_t olen = strlen(origin_hdr);
     if (olen != alen) return 0;
-    return fir_ct_eq(origin_hdr, st->allowed_origin, alen);
+    return fir_2fa_ct_eq((const uint8_t *)origin_hdr, (const uint8_t *)st->allowed_origin, alen);
 }
 
-static int firl_web_check_rate_limit(FirlWebState *st, uint32_t ip, time_t now) {
-    if (st->rate_limit <= 0) return 1;
+/*
+ * Canonicalizes an IPv4 or IPv6 address string (optionally comma-separated list
+ * from proxy headers, taking the left-most client token; optionally bracketed IPv6)
+ * into canon_out and returns 1 on valid IPv4/IPv6, 0 otherwise.
+ */
+static int firl_web_canonicalize_ip(const char *raw_hdr, char *canon_out, size_t canon_cap) {
+    if (!raw_hdr || !canon_out || canon_cap < INET6_ADDRSTRLEN) return 0;
+    const char *p = raw_hdr;
+    while (*p == ' ' || *p == '\t') p++;
+    const char *comma = strchr(p, ',');
+    const char *end = comma ? comma : (p + strlen(p));
+    while (end > p && (end[-1] == ' ' || end[-1] == '\t')) end--;
+    if (end <= p) return 0;
+
+    char tok[128];
+    size_t tlen = (size_t)(end - p);
+    if (tlen >= sizeof(tok)) return 0;
+    memcpy(tok, p, tlen);
+    tok[tlen] = '\0';
+
+    if (tok[0] == '[') {
+        char *rb = strchr(tok, ']');
+        if (!rb) return 0;
+        size_t inner = (size_t)(rb - (tok + 1));
+        memmove(tok, tok + 1, inner);
+        tok[inner] = '\0';
+    }
+
+    struct in_addr v4;
+    if (inet_pton(AF_INET, tok, &v4) == 1) {
+        return inet_ntop(AF_INET, &v4, canon_out, (socklen_t)canon_cap) != NULL ? 1 : 0;
+    }
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, tok, &v6) == 1) {
+        return inet_ntop(AF_INET6, &v6, canon_out, (socklen_t)canon_cap) != NULL ? 1 : 0;
+    }
+    return 0;
+}
+
+static uint64_t firl_web_client_key_from_ip(const FirlWebState *st, const char *ip_str) {
+    return firl_web_fnv1a64(ip_str) ^ st->secret_salt;
+}
+
+static int firl_web_verify_proxy_secret(const FirlWebState *st, const char *got) {
+    if (!got) return 0;
+    size_t got_len = strlen(got);
+    uint8_t got_hash[32];
+    firl_web_sha256_bytes((const uint8_t *)got, got_len, got_hash);
+    int hash_ok = fir_2fa_ct_eq(got_hash, st->proxy_secret_hash, 32u);
+    fir_2fa_memzero(got_hash, sizeof(got_hash));
+
+    uint8_t got_pad[sizeof(st->proxy_secret)];
+    memset(got_pad, 0, sizeof(got_pad));
+    size_t copy_len = got_len < sizeof(got_pad) ? got_len : sizeof(got_pad);
+    memcpy(got_pad, got, copy_len);
+    int pad_ok = fir_2fa_ct_eq(got_pad, (const uint8_t *)st->proxy_secret, sizeof(got_pad));
+    fir_2fa_memzero(got_pad, sizeof(got_pad));
+
+    return (hash_ok && pad_ok && got_len == st->proxy_secret_len) ? 1 : 0;
+}
+
+static int firl_web_check_rate_limit(FirlWebState *st, uint64_t client_key, time_t now) {
+    if (st->rate_limit <= 0) return 0;
 
     FirlWebRateBucket *b = NULL;
     for (int i = 0; i < FIRL_WEB_MAX_IPS; i++) {
-        if (st->buckets[i].in_use && st->buckets[i].ip == ip) {
-            b = &st->buckets[i];
-            break;
+        FirlWebRateBucket *cur = &st->buckets[i];
+        if (!cur->in_use) continue;
+        int kept = 0;
+        int total_hits = 0;
+        for (int j = 0; j < cur->bin_count; j++) {
+            if (now >= cur->bins[j].sec &&
+                (now - cur->bins[j].sec) < FIRL_WEB_RATE_WINDOW &&
+                cur->bins[j].count > 0) {
+                cur->bins[kept++] = cur->bins[j];
+                total_hits += cur->bins[j].count;
+            }
+        }
+        cur->bin_count = kept;
+        cur->hit_count = total_hits;
+        if (kept == 0) {
+            cur->in_use = 0;
+            continue;
+        }
+        if (cur->client_key == client_key) {
+            b = cur;
         }
     }
+
     if (!b) {
         for (int i = 0; i < FIRL_WEB_MAX_IPS; i++) {
             if (!st->buckets[i].in_use) {
@@ -281,35 +513,65 @@ static int firl_web_check_rate_limit(FirlWebState *st, uint32_t ip, time_t now) 
             st->bucket_next_evict = (st->bucket_next_evict + 1) % FIRL_WEB_MAX_IPS;
         }
         memset(b, 0, sizeof(*b));
-        b->ip = ip;
+        b->client_key = client_key;
         b->in_use = 1;
     }
-
-    /* Compact timestamps within the sliding 10s window */
-    int kept = 0;
-    for (int i = 0; i < b->hit_count; i++) {
-        if (now >= b->hits[i] && (now - b->hits[i]) < FIRL_WEB_RATE_WINDOW) {
-            b->hits[kept++] = b->hits[i];
-        }
-    }
-    b->hit_count = kept;
 
     if (b->hit_count >= st->rate_limit) {
         return 0;
     }
-    if (b->hit_count < FIRL_WEB_MAX_HITS) {
-        b->hits[b->hit_count++] = now;
+
+    for (int j = 0; j < b->bin_count; j++) {
+        if (b->bins[j].sec == now) {
+            b->bins[j].count++;
+            b->hit_count++;
+            return 1;
+        }
+    }
+    if (b->bin_count < FIRL_WEB_RATE_WINDOW + 2) {
+        b->bins[b->bin_count].sec = now;
+        b->bins[b->bin_count].count = 1;
+        b->bin_count++;
+        b->hit_count++;
     }
     return 1;
 }
 
-static uint64_t firl_web_issue_challenge(FirlWebState *st, uint32_t client_ip, time_t now, time_t *out_exp) {
-    uint64_t nonce = firl_web_rand64(st);
+static uint64_t firl_web_issue_challenge(FirlWebState *st, uint64_t client_key, time_t now, time_t *out_exp) {
+    uint64_t nonce = firl_web_rand64();
     time_t exp = now + (time_t)(st->ttl_sec > 0 ? st->ttl_sec : 5);
-    FirlWebChallenge *slot = &st->challenges[st->chal_head % FIRL_WEB_MAX_CHALLENGES];
-    st->chal_head = (st->chal_head + 1) % FIRL_WEB_MAX_CHALLENGES;
+    FirlWebChallenge *slot = NULL;
+
+    /* Prefer inactive or expired slots first so recent used nonces still report nonce_reused */
+    for (int i = 0; i < FIRL_WEB_MAX_CHALLENGES; i++) {
+        int idx = (st->chal_head + i) % FIRL_WEB_MAX_CHALLENGES;
+        FirlWebChallenge *cand = &st->challenges[idx];
+        if (!cand->active || now >= cand->expires_at) {
+            slot = cand;
+            st->chal_head = (idx + 1) % FIRL_WEB_MAX_CHALLENGES;
+            break;
+        }
+    }
+    /* Next recycle any already-consumed (!active || used || expired) slot before live challenges */
+    if (!slot) {
+        for (int i = 0; i < FIRL_WEB_MAX_CHALLENGES; i++) {
+            int idx = (st->chal_head + i) % FIRL_WEB_MAX_CHALLENGES;
+            FirlWebChallenge *cand = &st->challenges[idx];
+            if (!cand->active || cand->used || now >= cand->expires_at) {
+                slot = cand;
+                st->chal_head = (idx + 1) % FIRL_WEB_MAX_CHALLENGES;
+                break;
+            }
+        }
+    }
+    /* Fallback to FIFO overwrite only when all 1024 slots are live and unconsumed */
+    if (!slot) {
+        slot = &st->challenges[st->chal_head % FIRL_WEB_MAX_CHALLENGES];
+        st->chal_head = (st->chal_head + 1) % FIRL_WEB_MAX_CHALLENGES;
+    }
+
     slot->nonce = nonce;
-    slot->client_ip = client_ip;
+    slot->client_key = client_key;
     slot->expires_at = exp;
     slot->used = 0;
     slot->active = 1;
@@ -318,12 +580,14 @@ static uint64_t firl_web_issue_challenge(FirlWebState *st, uint32_t client_ip, t
 }
 
 /* Returns: 0 = ok, -1 = not found, -2 = already used (replay), -3 = expired, -4 = ip mismatch */
-static int firl_web_consume_challenge(FirlWebState *st, uint64_t nonce, uint32_t client_ip, time_t now) {
+static int firl_web_consume_challenge(FirlWebState *st, uint64_t nonce, uint64_t client_key, time_t now) {
     if (nonce == 0) return -1;
     for (int i = 0; i < FIRL_WEB_MAX_CHALLENGES; i++) {
         FirlWebChallenge *slot = &st->challenges[i];
-        if (slot->active && fir_ct_eq(&slot->nonce, &nonce, sizeof(nonce))) {
-            if (slot->client_ip != client_ip) return -4;
+        if (slot->active && fir_2fa_ct_eq((const uint8_t *)&slot->nonce, (const uint8_t *)&nonce, sizeof(nonce))) {
+            if (!fir_2fa_ct_eq((const uint8_t *)&slot->client_key, (const uint8_t *)&client_key, sizeof(client_key))) {
+                return -4;
+            }
             if (slot->used) return -2;
             if (now >= slot->expires_at) {
                 slot->used = 1;
@@ -336,25 +600,162 @@ static int firl_web_consume_challenge(FirlWebState *st, uint64_t nonce, uint32_t
     return -1;
 }
 
-static int firl_web_parse_json_u64(const char *body, const char *key, uint64_t *out_val) {
-    char pat[64];
-    snprintf(pat, sizeof(pat), "\"%s\"", key);
-    const char *p = strstr(body, pat);
-    if (!p) return 0;
-    p += strlen(pat);
+static const char *firl_web_json_skip_ws(const char *p) {
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    if (*p != ':') return 0;
+    return p;
+}
+
+/* Parses a JSON string starting at opening '"'; writes unescaped ASCII key if out != NULL */
+static const char *firl_web_json_scan_string(const char *p, char *out, size_t out_cap) {
+    if (*p != '"') return NULL;
     p++;
-    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-    int quoted = 0;
-    if (*p == '"') { quoted = 1; p++; }
-    if (!*p) return 0;
-    char *endp = NULL;
-    unsigned long long v = strtoull(p, &endp, 0);
-    if (endp == p) return 0;
-    if (quoted && *endp != '"') return 0;
-    *out_val = (uint64_t)v;
-    return 1;
+    size_t w = 0;
+    while (*p) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x20u) return NULL;
+        if (c == '"') {
+            if (out && out_cap > 0) out[w] = '\0';
+            return p + 1;
+        }
+        if (c == '\\') {
+            p++;
+            char esc = *p;
+            if (!esc) return NULL;
+            char decoded = esc;
+            switch (esc) {
+                case '"': case '\\': case '/': decoded = esc; break;
+                case 'b': decoded = '\b'; break;
+                case 'f': decoded = '\f'; break;
+                case 'n': decoded = '\n'; break;
+                case 'r': decoded = '\r'; break;
+                case 't': decoded = '\t'; break;
+                case 'u':
+                    for (int k = 1; k <= 4; k++) {
+                        if (firl_web_hex_nibble(p[k]) < 0) return NULL;
+                    }
+                    p += 4;
+                    decoded = '?';
+                    break;
+                default:
+                    return NULL;
+            }
+            if (out && out_cap > 0) {
+                if (w + 1u >= out_cap) return NULL;
+                out[w++] = decoded;
+            }
+            p++;
+            continue;
+        }
+        if (out && out_cap > 0) {
+            if (w + 1u >= out_cap) return NULL;
+            out[w++] = (char)c;
+        }
+        p++;
+    }
+    return NULL;
+}
+
+static const char *firl_web_json_skip_value(const char *p) {
+    p = firl_web_json_skip_ws(p);
+    if (!*p) return NULL;
+    if (*p == '"') {
+        return firl_web_json_scan_string(p, NULL, 0);
+    }
+    if (*p == '{' || *p == '[') {
+        int depth = 1;
+        p++;
+        while (*p && depth > 0) {
+            if (*p == '"') {
+                p = firl_web_json_scan_string(p, NULL, 0);
+                if (!p) return NULL;
+                continue;
+            }
+            if (*p == '{' || *p == '[') depth++;
+            else if (*p == '}' || *p == ']') depth--;
+            p++;
+        }
+        return depth == 0 ? p : NULL;
+    }
+    const char *start = p;
+    while (*p && *p != ',' && *p != '}' && *p != ']' &&
+           *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+        p++;
+    }
+    return (p > start) ? p : NULL;
+}
+
+/*
+ * Quote-aware top-level JSON object key scanner for u64 fields ("nonce" / "proof").
+ * Rejects leading '-' / '+' / whitespace before strtoull and rejects duplicate keys.
+ */
+static int firl_web_parse_json_u64(const char *body, const char *key, uint64_t *out_val) {
+    if (!body || !key || !out_val) return 0;
+    const char *p = firl_web_json_skip_ws(body);
+    if (*p != '{') return 0;
+    p = firl_web_json_skip_ws(p + 1);
+    if (*p == '}') return 0;
+
+    int found = 0;
+    uint64_t parsed_val = 0;
+
+    while (*p) {
+        p = firl_web_json_skip_ws(p);
+        if (*p != '"') return 0;
+        char kbuf[64];
+        p = firl_web_json_scan_string(p, kbuf, sizeof(kbuf));
+        if (!p) return 0;
+        p = firl_web_json_skip_ws(p);
+        if (*p != ':') return 0;
+        p = firl_web_json_skip_ws(p + 1);
+        if (!*p) return 0;
+
+        if (strcmp(kbuf, key) == 0) {
+            if (found) return 0; /* duplicate key rejected */
+            int quoted = 0;
+            const char *vp = p;
+            if (*vp == '"') {
+                quoted = 1;
+                vp++;
+            }
+            if (!*vp || *vp == '-' || *vp == '+' || isspace((unsigned char)*vp)) {
+                return 0;
+            }
+            errno = 0;
+            char *endp = NULL;
+            unsigned long long v = strtoull(vp, &endp, 0);
+            if (errno == ERANGE || endp == vp) return 0;
+            if (quoted) {
+                if (*endp != '"') return 0;
+                p = endp + 1;
+            } else {
+                if (*endp != '\0' && *endp != ',' && *endp != '}' &&
+                    *endp != ' ' && *endp != '\t' && *endp != '\r' && *endp != '\n') {
+                    return 0;
+                }
+                p = endp;
+            }
+            parsed_val = (uint64_t)v;
+            found = 1;
+        } else {
+            p = firl_web_json_skip_value(p);
+            if (!p) return 0;
+        }
+
+        p = firl_web_json_skip_ws(p);
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p == '}') {
+            p = firl_web_json_skip_ws(p + 1);
+            if (*p != '\0') return 0;
+            if (!found) return 0;
+            *out_val = parsed_val;
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
 }
 
 static void firl_web_send_all(int fd, const char *data, size_t len) {
@@ -406,10 +807,10 @@ static void firl_web_send_json(int fd, int status, const char *reason,
     }
 }
 
-static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip) {
+static void firl_web_handle_client(FirlWebState *st, int cfd, const struct sockaddr_in *cli_addr) {
     char req[8192];
     size_t total = 0;
-    const char *hdr_end = NULL;
+    char *hdr_end = NULL;
     size_t content_length = 0;
     int cl_parsed = 0;
     int timed_out = 0;
@@ -421,11 +822,12 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
         clock_gettime(CLOCK_MONOTONIC, &now_ts);
         int64_t elapsed_ms = (int64_t)(now_ts.tv_sec - start_ts.tv_sec) * 1000LL
                            + (int64_t)(now_ts.tv_nsec - start_ts.tv_nsec) / 1000000LL;
-        if (elapsed_ms >= 5000LL) {
+        int64_t limit_ms = hdr_end ? FIRL_WEB_BODY_DEADLINE_MS : FIRL_WEB_HDR_DEADLINE_MS;
+        if (elapsed_ms >= limit_ms) {
             timed_out = 1;
             break;
         }
-        int64_t rem_ms = 5000LL - elapsed_ms;
+        int64_t rem_ms = limit_ms - elapsed_ms;
         struct timeval rtv;
         rtv.tv_sec = (time_t)(rem_ms / 1000LL);
         rtv.tv_usec = (suseconds_t)((rem_ms % 1000LL) * 1000LL);
@@ -502,6 +904,10 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
         }
     }
 
+    size_t hdr_len = (size_t)(hdr_end - req);
+    char *req_body = hdr_end + 4;
+    req_body[content_length] = '\0';
+
     char method[16] = {0};
     char path[256] = {0};
     if (sscanf(req, "%15s %255s", method, path) != 2) {
@@ -513,19 +919,76 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
     char *q = strchr(path, '?');
     if (q) *q = '\0';
 
-    char origin_hdr[512];
-    firl_web_find_header(req, (size_t)(hdr_end - req), "Origin", origin_hdr, sizeof(origin_hdr));
-    if (origin_hdr[0] != '\0' && !firl_web_origin_is_valid_syntax(origin_hdr)) {
-        firl_web_send_json(cfd, 403, "Forbidden", NULL, NULL, "{\"error\":\"invalid_origin\"}");
-        return;
+    time_t now = time(NULL);
+    uint32_t tcp_peer_ip = ntohl(cli_addr->sin_addr.s_addr);
+    char peer_ip_str[INET6_ADDRSTRLEN];
+    if (!inet_ntop(AF_INET, &cli_addr->sin_addr, peer_ip_str, sizeof(peer_ip_str))) {
+        snprintf(peer_ip_str, sizeof(peer_ip_str), "0.0.0.0");
     }
+    uint64_t client_key = firl_web_client_key_from_ip(st, peer_ip_str);
+
+    /* Enforce FIRL_PROXY_SECRET before trusting proxy headers */
+    if (st->has_proxy_secret) {
+        char got_secret[256];
+        int sec_cnt = firl_web_count_header(req, hdr_len, "X-FIRL-Proxy-Secret");
+        int has_hdr = (sec_cnt == 1) &&
+                      firl_web_find_header(req, hdr_len, "X-FIRL-Proxy-Secret", got_secret, sizeof(got_secret));
+        int ok = has_hdr && firl_web_verify_proxy_secret(st, got_secret);
+        fir_2fa_memzero(got_secret, sizeof(got_secret));
+        if (!ok) {
+            (void)firl_web_check_rate_limit(st, client_key, now);
+            firl_web_send_json(cfd, 403, "Forbidden", NULL, NULL, "{\"error\":\"invalid_proxy_secret\"}");
+            return;
+        }
+    }
+
+    /* Extract client IP (IPv4 or IPv6) from trusted proxy header when TCP peer is 127.0.0.1 */
+    if (tcp_peer_ip == INADDR_LOOPBACK && st->trust_proxy_header[0] != '\0') {
+        int ph_cnt = firl_web_count_header(req, hdr_len, st->trust_proxy_header);
+        if (ph_cnt > 1) {
+            (void)firl_web_check_rate_limit(st, client_key, now);
+            firl_web_send_json(cfd, 400, "Bad Request", NULL, NULL, "{\"error\":\"duplicate_proxy_header\"}");
+            return;
+        }
+        if (ph_cnt == 1) {
+            char raw_ip[128];
+            char canon_ip[INET6_ADDRSTRLEN];
+            if (!firl_web_find_header(req, hdr_len, st->trust_proxy_header, raw_ip, sizeof(raw_ip)) ||
+                !firl_web_canonicalize_ip(raw_ip, canon_ip, sizeof(canon_ip))) {
+                (void)firl_web_check_rate_limit(st, client_key, now);
+                firl_web_send_json(cfd, 400, "Bad Request", NULL, NULL, "{\"error\":\"invalid_client_ip\"}");
+                return;
+            }
+            client_key = firl_web_client_key_from_ip(st, canon_ip);
+        }
+    }
+
+    char origin_hdr[512];
+    firl_web_find_header(req, hdr_len, "Origin", origin_hdr, sizeof(origin_hdr));
+    int origin_syntax_ok = (origin_hdr[0] == '\0') || firl_web_origin_is_valid_syntax(origin_hdr);
     const char *cors_allow = (strcmp(st->allowed_origin, "*") == 0)
         ? "*"
         : st->allowed_origin;
+    const char *cors_if_allowed = (origin_syntax_ok && firl_web_origin_allowed(st, origin_hdr))
+        ? cors_allow
+        : NULL;
+
+    /* Enforce per-client sliding 10-second rate limit BEFORE OPTIONS / Origin branches */
+    if (!firl_web_check_rate_limit(st, client_key, now)) {
+        firl_web_send_json(cfd, 429, "Too Many Requests", cors_if_allowed,
+                           "Retry-After: 10\r\n",
+                           "{\"error\":\"rate_limited\"}");
+        return;
+    }
+
+    if (!origin_syntax_ok) {
+        firl_web_send_json(cfd, 403, "Forbidden", NULL, NULL, "{\"error\":\"invalid_origin\"}");
+        return;
+    }
 
     /* Health endpoint */
     if (strcmp(method, "GET") == 0 && strcmp(path, "/health") == 0) {
-        firl_web_send_json(cfd, 200, "OK", cors_allow, NULL,
+        firl_web_send_json(cfd, 200, "OK", cors_if_allowed, NULL,
                            "{\"status\":\"ok\",\"service\":\"firl-web-serve\"}");
         return;
     }
@@ -558,19 +1021,9 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
         return;
     }
 
-    time_t now = time(NULL);
-
-    /* Enforce per-IP sliding 10-second rate limit */
-    if (!firl_web_check_rate_limit(st, client_ip, now)) {
-        firl_web_send_json(cfd, 429, "Too Many Requests", cors_allow,
-                           "Retry-After: 10\r\n",
-                           "{\"error\":\"rate_limited\"}");
-        return;
-    }
-
     if (strcmp(method, "GET") == 0 && strcmp(path, "/challenge") == 0) {
         time_t exp = 0;
-        uint64_t nonce = firl_web_issue_challenge(st, client_ip, now, &exp);
+        uint64_t nonce = firl_web_issue_challenge(st, client_key, now, &exp);
         char body[256];
         snprintf(body, sizeof(body),
                  "{\"nonce\":\"0x%016llx\",\"ttl\":%d,\"exp\":%lld}",
@@ -580,7 +1033,6 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
     }
 
     if (strcmp(method, "POST") == 0 && strcmp(path, "/lease") == 0) {
-        const char *req_body = hdr_end + 4;
         uint64_t nonce = 0;
         if (!firl_web_parse_json_u64(req_body, "nonce", &nonce)) {
             firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL, "{\"error\":\"missing_nonce\"}");
@@ -596,11 +1048,11 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
             : st->allowed_origin;
         uint64_t origin_hash = firl_web_fnv1a64(proof_origin);
         uint64_t expected_proof = fir_proof_mix(nonce ^ origin_hash);
-        if (!fir_ct_eq(&expected_proof, &req_proof, sizeof(expected_proof))) {
+        if (!fir_2fa_ct_eq((const uint8_t *)&expected_proof, (const uint8_t *)&req_proof, sizeof(expected_proof))) {
             firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL, "{\"error\":\"invalid_proof\"}");
             return;
         }
-        int cr = firl_web_consume_challenge(st, nonce, client_ip, now);
+        int cr = firl_web_consume_challenge(st, nonce, client_key, now);
         if (cr == -1) {
             firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL, "{\"error\":\"invalid_nonce\"}");
             return;
@@ -623,6 +1075,7 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
                  "{\"share_lo\":\"0x%016llx\",\"share_hi\":\"0x%016llx\"}",
                  (unsigned long long)st->share_lo, (unsigned long long)st->share_hi);
         firl_web_send_json(cfd, 200, "OK", cors_allow, NULL, body);
+        fir_2fa_memzero(body, sizeof(body));
         return;
     }
 
@@ -630,50 +1083,184 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, uint32_t client_ip
 }
 
 int cmd_firl_web_serve(int argc, char **argv) {
+    const char *bind_str = "127.0.0.1";
     int port = 9460;
-    const char *origin = "*";
+    const char *origin = NULL;
+    int allow_wildcard_origin = 0;
+    const char *trust_proxy_header = NULL;
     int ttl_sec = 5;
     int rate_limit = 20;
-    const char *key_hex = NULL;
+    char key_buf[256];
+    memset(key_buf, 0, sizeof(key_buf));
+    int have_cli_key = 0;
+    int cli_key_overflow = 0;
+    const char *key_file = NULL;
 
     for (int i = 0; i < argc; i++) {
-        if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
+            bind_str = argv[++i];
+        } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             port = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--origin") == 0 && i + 1 < argc) {
             origin = argv[++i];
+        } else if (strcmp(argv[i], "--allow-wildcard-origin") == 0) {
+            allow_wildcard_origin = 1;
+        } else if (strcmp(argv[i], "--trust-proxy-header") == 0 && i + 1 < argc) {
+            trust_proxy_header = argv[++i];
         } else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
             ttl_sec = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--rate-limit") == 0 && i + 1 < argc) {
             rate_limit = atoi(argv[++i]);
         } else if ((strcmp(argv[i], "--key-hex") == 0 || strcmp(argv[i], "--fir-key-hex") == 0) && i + 1 < argc) {
-            key_hex = argv[++i];
+            char *karg = argv[++i];
+            size_t klen = strlen(karg);
+            if (klen < sizeof(key_buf)) {
+                memcpy(key_buf, karg, klen + 1u);
+                cli_key_overflow = 0;
+            } else {
+                key_buf[0] = '\0';
+                cli_key_overflow = 1;
+            }
+            fir_2fa_memzero(karg, klen);
+            have_cli_key = 1;
+            key_file = NULL;
+        } else if (strcmp(argv[i], "--key-file") == 0 && i + 1 < argc) {
+            key_file = argv[++i];
+            fir_2fa_memzero(key_buf, sizeof(key_buf));
+            have_cli_key = 0;
+            cli_key_overflow = 0;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            printf("Usage: firl-web-serve [--port 9460] [--origin <origin|*>] [--ttl 5] [--rate-limit 20] [--key-hex <32-hex>]\n");
+            fir_2fa_memzero(key_buf, sizeof(key_buf));
+            printf("Usage: firl-web-serve [--bind 127.0.0.1] [--port 9460] --origin <https://app.example.com> "
+                   "[--allow-wildcard-origin] [--trust-proxy-header <hdr>] [--ttl 5] [--rate-limit 20] "
+                   "[--key-hex <32-or-64-hex> | --key-file <path>]\n");
             return 0;
+        } else if (argv[i][0] == '-') {
+            fir_2fa_memzero(key_buf, sizeof(key_buf));
+            fprintf(stderr, "firl-web-serve: unknown or incomplete option '%s'\n", argv[i]);
+            return 2;
         }
     }
 
     if (port <= 0 || port > 65535) {
+        fir_2fa_memzero(key_buf, sizeof(key_buf));
         fprintf(stderr, "firl-web-serve: invalid port %d\n", port);
-        return 1;
+        return 2;
+    }
+    if (rate_limit < 1) {
+        fir_2fa_memzero(key_buf, sizeof(key_buf));
+        fprintf(stderr, "firl-web-serve: --rate-limit must be >= 1\n");
+        return 2;
     }
     if (ttl_sec < 1) ttl_sec = 1;
 
+    struct in_addr bind_in;
+    if (!bind_str || inet_pton(AF_INET, bind_str, &bind_in) != 1) {
+        fir_2fa_memzero(key_buf, sizeof(key_buf));
+        fprintf(stderr, "firl-web-serve: invalid --bind IPv4 address '%s'\n", bind_str ? bind_str : "");
+        return 2;
+    }
+
+    if (!origin) {
+        if (allow_wildcard_origin) {
+            origin = "*";
+        } else {
+            fir_2fa_memzero(key_buf, sizeof(key_buf));
+            fprintf(stderr, "firl-web-serve: --origin <http(s)://host[:port]> is required "
+                            "(or pass --origin '*' --allow-wildcard-origin)\n");
+            return 2;
+        }
+    }
+    if (strcmp(origin, "*") == 0) {
+        if (!allow_wildcard_origin) {
+            fir_2fa_memzero(key_buf, sizeof(key_buf));
+            fprintf(stderr, "firl-web-serve: wildcard --origin '*' is forbidden without --allow-wildcard-origin\n");
+            return 2;
+        }
+    } else if (!firl_web_origin_is_valid_syntax(origin)) {
+        fir_2fa_memzero(key_buf, sizeof(key_buf));
+        fprintf(stderr, "firl-web-serve: invalid --origin syntax '%s' (expected http(s)://host[:port])\n", origin);
+        return 2;
+    }
+
+    if (trust_proxy_header && !firl_web_header_name_is_valid(trust_proxy_header)) {
+        fir_2fa_memzero(key_buf, sizeof(key_buf));
+        fprintf(stderr, "firl-web-serve: invalid --trust-proxy-header '%s'\n", trust_proxy_header);
+        return 2;
+    }
+
+    if (cli_key_overflow) {
+        fir_2fa_memzero(key_buf, sizeof(key_buf));
+        fprintf(stderr, "firl-web-serve: --key-hex must be 32 or 64 hex characters\n");
+        return 2;
+    }
+    if (key_file) {
+        if (firl_web_read_key_file(key_file, key_buf, sizeof(key_buf)) != 0) {
+            fir_2fa_memzero(key_buf, sizeof(key_buf));
+            return 2;
+        }
+    } else if (!have_cli_key) {
+        const char *env_k = getenv("FIRL_KEY_HEX");
+        if (!env_k || env_k[0] == '\0') {
+            fprintf(stderr, "firl-web-serve: missing key; supply --key-hex <32-or-64-hex>, "
+                            "--key-file <path>, or FIRL_KEY_HEX\n");
+            return 2;
+        }
+        size_t elen = strlen(env_k);
+        if (elen >= sizeof(key_buf)) {
+            fprintf(stderr, "firl-web-serve: FIRL_KEY_HEX must be 32 or 64 hex characters\n");
+            return 2;
+        }
+        memcpy(key_buf, env_k, elen + 1u);
+    }
+
+    uint64_t share_lo = 0, share_hi = 0;
+    if (firl_web_parse_key_hex_128(key_buf, &share_lo, &share_hi) != 0) {
+        fir_2fa_memzero(key_buf, sizeof(key_buf));
+        fprintf(stderr, "firl-web-serve: invalid key (expected 32 or 64 hex characters)\n");
+        return 2;
+    }
+    fir_2fa_memzero(key_buf, sizeof(key_buf));
+
+    const char *proxy_secret_env = getenv("FIRL_PROXY_SECRET");
+    if (proxy_secret_env && strlen(proxy_secret_env) >= 256u) {
+        fir_2fa_memzero(&share_lo, sizeof(share_lo));
+        fir_2fa_memzero(&share_hi, sizeof(share_hi));
+        fprintf(stderr, "firl-web-serve: FIRL_PROXY_SECRET exceeds maximum length (255 bytes)\n");
+        return 2;
+    }
+
     FirlWebState *st = (FirlWebState *)calloc(1, sizeof(FirlWebState));
     if (!st) {
+        fir_2fa_memzero(&share_lo, sizeof(share_lo));
+        fir_2fa_memzero(&share_hi, sizeof(share_hi));
         fprintf(stderr, "firl-web-serve: out of memory\n");
         return 1;
     }
 
-    snprintf(st->allowed_origin, sizeof(st->allowed_origin), "%s", origin ? origin : "*");
+    st->share_lo = share_lo;
+    st->share_hi = share_hi;
+    fir_2fa_memzero(&share_lo, sizeof(share_lo));
+    fir_2fa_memzero(&share_hi, sizeof(share_hi));
+
+    st->secret_salt = firl_web_rand64();
+    snprintf(st->allowed_origin, sizeof(st->allowed_origin), "%s", origin);
+    if (trust_proxy_header) {
+        snprintf(st->trust_proxy_header, sizeof(st->trust_proxy_header), "%s", trust_proxy_header);
+    }
+    if (proxy_secret_env && proxy_secret_env[0] != '\0') {
+        st->proxy_secret_len = strlen(proxy_secret_env);
+        memcpy(st->proxy_secret, proxy_secret_env, st->proxy_secret_len);
+        firl_web_sha256_bytes((const uint8_t *)st->proxy_secret, st->proxy_secret_len, st->proxy_secret_hash);
+        st->has_proxy_secret = 1;
+    }
     st->ttl_sec = ttl_sec;
     st->rate_limit = rate_limit;
-    st->rng_state = firl_web_splitmix64((uint64_t)time(NULL) ^ ((uint64_t)getpid() << 16));
-    firl_web_parse_key_hex_128(key_hex, &st->share_lo, &st->share_hi);
 
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) {
         fprintf(stderr, "firl-web-serve: socket() failed: %s\n", strerror(errno));
+        fir_2fa_memzero(st, sizeof(*st));
         free(st);
         return 1;
     }
@@ -684,12 +1271,13 @@ int cmd_firl_web_serve(int argc, char **argv) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_addr = bind_in;
     addr.sin_port = htons((uint16_t)port);
 
     if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        fprintf(stderr, "firl-web-serve: bind(:%d) failed: %s\n", port, strerror(errno));
+        fprintf(stderr, "firl-web-serve: bind(%s:%d) failed: %s\n", bind_str, port, strerror(errno));
         close(sfd);
+        fir_2fa_memzero(st, sizeof(*st));
         free(st);
         return 1;
     }
@@ -697,6 +1285,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     if (listen(sfd, 64) != 0) {
         fprintf(stderr, "firl-web-serve: listen() failed: %s\n", strerror(errno));
         close(sfd);
+        fir_2fa_memzero(st, sizeof(*st));
         free(st);
         return 1;
     }
@@ -706,8 +1295,8 @@ int cmd_firl_web_serve(int argc, char **argv) {
     signal(SIGINT, firl_web_on_signal);
     signal(SIGTERM, firl_web_on_signal);
 
-    printf("firl-web-serve: listening on 0.0.0.0:%d (origin=%s, ttl=%ds, rate_limit=%d/10s)\n",
-           port, st->allowed_origin, st->ttl_sec, st->rate_limit);
+    printf("firl-web-serve: listening on %s:%d (origin=%s, ttl=%ds, rate_limit=%d/10s)\n",
+           bind_str, port, st->allowed_origin, st->ttl_sec, st->rate_limit);
     fflush(stdout);
 
     while (!g_firl_web_stop) {
@@ -718,15 +1307,15 @@ int cmd_firl_web_serve(int argc, char **argv) {
             if (errno == EINTR) continue;
             break;
         }
-        struct timeval tv = {3, 0};
+        struct timeval tv = {2, 0};
         setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        uint32_t cip = ntohl(cli.sin_addr.s_addr);
-        firl_web_handle_client(st, cfd, cip);
+        firl_web_handle_client(st, cfd, &cli);
         close(cfd);
     }
 
     close(sfd);
+    fir_2fa_memzero(st, sizeof(*st));
     free(st);
     return 0;
 }

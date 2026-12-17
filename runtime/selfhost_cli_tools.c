@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.4.1"
+#define JUDECCA_SELFHOST_VERSION "1.4.2"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -494,14 +494,15 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     int owned_temp = 0;
     const char *work = work_dir_arg;
     if (!work) {
-        snprintf(temp_work, sizeof(temp_work),
-                 "/tmp/judecca_selfhost_rebuild_%ld", (long)getpid());
-        cli_rm_rf(temp_work);
+        snprintf(temp_work, sizeof(temp_work), "/tmp/judecca_selfhost_XXXXXX");
+        if (!mkdtemp(temp_work)) {
+            fprintf(stderr, "failed to create temporary work directory via mkdtemp\n");
+            return 1;
+        }
+        (void)chmod(temp_work, 0700);
         work = temp_work;
         owned_temp = 1;
-    }
-
-    if (cli_mkdir_p(work) != 0) {
+    } else if (cli_mkdir_p(work) != 0) {
         fprintf(stderr, "failed to create work directory %s\n", work);
         return 1;
     }

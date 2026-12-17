@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -27,19 +28,32 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+
 /* =========================================================================
- * Constants
+ * Constants (J2FA1 legacy 108B + J2FA2 hardened 136B)
  * ========================================================================= */
 
-#define FIR_2FA_VAULT_MAGIC      "J2FA1\0\0\0"
-#define FIR_2FA_VAULT_MAGIC_LEN  8u
-#define FIR_2FA_SALT_LEN         16u
-#define FIR_2FA_TOTP_SECRET_LEN  20u
-#define FIR_2FA_SEED_LEN         32u
-#define FIR_2FA_PLAIN_LEN        (FIR_2FA_TOTP_SECRET_LEN + FIR_2FA_SEED_LEN) /* 52 */
-#define FIR_2FA_TAG_LEN          32u
-#define FIR_2FA_VAULT_SIZE       (FIR_2FA_VAULT_MAGIC_LEN + FIR_2FA_SALT_LEN + FIR_2FA_PLAIN_LEN + FIR_2FA_TAG_LEN) /* 108 */
-#define FIR_2FA_KDF_ROUNDS       10000u
+#define FIR_2FA_VAULT_MAGIC         "J2FA1\0\0\0"
+#define FIR_2FA_V2_VAULT_MAGIC      "J2FA2\0\0\0"
+#define FIR_2FA_VAULT_MAGIC_LEN     8u
+#define FIR_2FA_SALT_LEN            16u
+#define FIR_2FA_NONCE_LEN           16u
+#define FIR_2FA_TOTP_SECRET_LEN     20u
+#define FIR_2FA_SEED_LEN            32u
+#define FIR_2FA_STEP_LEN            8u
+#define FIR_2FA_PLAIN_LEN           (FIR_2FA_TOTP_SECRET_LEN + FIR_2FA_SEED_LEN) /* 52 (J2FA1) */
+#define FIR_2FA_V2_PLAIN_LEN        (FIR_2FA_TOTP_SECRET_LEN + FIR_2FA_SEED_LEN + FIR_2FA_STEP_LEN) /* 60 (J2FA2) */
+#define FIR_2FA_TAG_LEN             32u
+#define FIR_2FA_VAULT_SIZE          (FIR_2FA_VAULT_MAGIC_LEN + FIR_2FA_SALT_LEN + FIR_2FA_PLAIN_LEN + FIR_2FA_TAG_LEN) /* 108 */
+#define FIR_2FA_V2_AUTH_LEN         (FIR_2FA_VAULT_MAGIC_LEN + 4u + FIR_2FA_SALT_LEN + FIR_2FA_NONCE_LEN + FIR_2FA_V2_PLAIN_LEN) /* 104 */
+#define FIR_2FA_V2_VAULT_SIZE       (FIR_2FA_V2_AUTH_LEN + FIR_2FA_TAG_LEN) /* 136 */
+#define FIR_2FA_KDF_ROUNDS          10000u
+#define FIR_2FA_V2_DEFAULT_ROUNDS   600000u
+#define FIR_2FA_V2_MIN_ROUNDS       200000u
+#define FIR_2FA_V2_MAX_ROUNDS       10000000u
 
 /* =========================================================================
  * Constant-time helpers & secure memory wiping
@@ -53,7 +67,7 @@ static void fir_2fa_memzero(void *ptr, size_t len) {
 }
 
 static int fir_2fa_ct_eq(const uint8_t *a, const uint8_t *b, size_t len) {
-    uint8_t diff = 0;
+    volatile uint8_t diff = 0;
     for (size_t i = 0; i < len; i++) {
         diff |= (uint8_t)(a[i] ^ b[i]);
     }
@@ -90,6 +104,17 @@ static void fir_2fa_store_be32(uint8_t *p, uint32_t v) {
     p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8);
     p[3] = (uint8_t)(v);
+}
+
+static uint64_t fir_2fa_load_be64(const uint8_t *p) {
+    return ((uint64_t)p[0] << 56) |
+           ((uint64_t)p[1] << 48) |
+           ((uint64_t)p[2] << 40) |
+           ((uint64_t)p[3] << 32) |
+           ((uint64_t)p[4] << 24) |
+           ((uint64_t)p[5] << 16) |
+           ((uint64_t)p[6] << 8)  |
+           ((uint64_t)p[7]);
 }
 
 static void fir_2fa_store_be64(uint8_t *p, uint64_t v) {
@@ -284,7 +309,7 @@ static const uint32_t fir_2fa_sha256_k[64] = {
     0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
 };
 
-static void fir_2fa_sha256_compress(uint32_t state[8], const uint8_t block[64]) {
+static void fir_2fa_sha256_compress_fast(uint32_t state[8], const uint8_t block[64]) {
     uint32_t w[64];
     for (int i = 0; i < 16; i++) {
         w[i] = fir_2fa_load_be32(block + (size_t)i * 4u);
@@ -330,8 +355,19 @@ static void fir_2fa_sha256_compress(uint32_t state[8], const uint8_t block[64]) 
     state[5] += f;
     state[6] += g;
     state[7] += h;
+}
 
-    fir_2fa_memzero(w, sizeof(w));
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void fir_2fa_scrub_compress_stack(void) {
+    uint8_t scrub[320];
+    fir_2fa_memzero(scrub, sizeof(scrub));
+}
+
+static void fir_2fa_sha256_compress(uint32_t state[8], const uint8_t block[64]) {
+    fir_2fa_sha256_compress_fast(state, block);
+    fir_2fa_scrub_compress_stack();
 }
 
 static void fir_2fa_sha256_init(fir_2fa_sha256_ctx *ctx) {
@@ -533,12 +569,126 @@ static void fir_2fa_expand_keys(const uint8_t master_key[32],
     fir_2fa_memzero(blk1, sizeof(blk1));
 }
 
+/* PBKDF2-HMAC-SHA256 (dkLen = 32) with ipad/opad SHA-256 midstate caching. */
+static void fir_2fa_pbkdf2_sha256(const char *pin,
+                                  const uint8_t salt[FIR_2FA_SALT_LEN],
+                                  uint32_t rounds,
+                                  uint8_t out_key[32]) {
+    size_t pin_len = pin ? strlen(pin) : 0u;
+    uint8_t k_block[64];
+    uint8_t ipad[64];
+    uint8_t opad[64];
+    uint32_t ipad_state[8];
+    uint32_t opad_state[8];
+    fir_2fa_sha256_ctx ctx;
+
+    memset(k_block, 0, sizeof(k_block));
+    if (pin_len > 64u) {
+        fir_2fa_sha256_init(&ctx);
+        fir_2fa_sha256_update(&ctx, (const uint8_t *)pin, pin_len);
+        fir_2fa_sha256_final(&ctx, k_block);
+    } else if (pin_len > 0u) {
+        memcpy(k_block, pin, pin_len);
+    }
+
+    for (size_t i = 0; i < 64u; i++) {
+        ipad[i] = (uint8_t)(k_block[i] ^ 0x36u);
+        opad[i] = (uint8_t)(k_block[i] ^ 0x5Cu);
+    }
+
+    fir_2fa_sha256_init(&ctx);
+    memcpy(ipad_state, ctx.state, sizeof(ipad_state));
+    memcpy(opad_state, ctx.state, sizeof(opad_state));
+    fir_2fa_sha256_compress_fast(ipad_state, ipad);
+    fir_2fa_sha256_compress_fast(opad_state, opad);
+
+    /* U_1 = HMAC-SHA256(pin, salt[16] || INT_32_BE(1)) */
+    uint8_t int1[4] = { 0u, 0u, 0u, 1u };
+    uint8_t inner[32];
+    memcpy(ctx.state, ipad_state, sizeof(ipad_state));
+    ctx.total_len = 64u;
+    ctx.buflen = 0u;
+    fir_2fa_sha256_update(&ctx, salt, FIR_2FA_SALT_LEN);
+    fir_2fa_sha256_update(&ctx, int1, sizeof(int1));
+    fir_2fa_sha256_final(&ctx, inner);
+
+    /* Padded 64-byte block template for 32-byte payload after a 64-byte ipad/opad block (total 96B = 768 bits) */
+    uint8_t blk[64];
+    memset(blk, 0, sizeof(blk));
+    memcpy(blk, inner, 32u);
+    blk[32] = 0x80u;
+    fir_2fa_store_be64(blk + 56u, (64ull + 32ull) * 8ull);
+
+    uint32_t st[8];
+    uint32_t acc[8];
+    memcpy(st, opad_state, sizeof(st));
+    fir_2fa_sha256_compress_fast(st, blk);
+    for (int j = 0; j < 8; j++) {
+        acc[j] = st[j];
+        fir_2fa_store_be32(blk + (size_t)j * 4u, st[j]);
+    }
+
+    /* U_2 .. U_rounds using cached midstates and pre-padded 64B single-block buffer */
+    for (uint32_t r = 1u; r < rounds; r++) {
+        memcpy(st, ipad_state, sizeof(st));
+        fir_2fa_sha256_compress_fast(st, blk);
+        for (int j = 0; j < 8; j++) {
+            fir_2fa_store_be32(blk + (size_t)j * 4u, st[j]);
+        }
+
+        memcpy(st, opad_state, sizeof(st));
+        fir_2fa_sha256_compress_fast(st, blk);
+        for (int j = 0; j < 8; j++) {
+            acc[j] ^= st[j];
+            fir_2fa_store_be32(blk + (size_t)j * 4u, st[j]);
+        }
+    }
+    fir_2fa_scrub_compress_stack();
+
+    for (int j = 0; j < 8; j++) {
+        fir_2fa_store_be32(out_key + (size_t)j * 4u, acc[j]);
+    }
+
+    fir_2fa_memzero(k_block, sizeof(k_block));
+    fir_2fa_memzero(ipad, sizeof(ipad));
+    fir_2fa_memzero(opad, sizeof(opad));
+    fir_2fa_memzero(ipad_state, sizeof(ipad_state));
+    fir_2fa_memzero(opad_state, sizeof(opad_state));
+    fir_2fa_memzero(inner, sizeof(inner));
+    fir_2fa_memzero(blk, sizeof(blk));
+    fir_2fa_memzero(st, sizeof(st));
+    fir_2fa_memzero(acc, sizeof(acc));
+}
+
+static void fir_2fa_expand_keys_v2(const uint8_t master_key[32],
+                                   const uint8_t enc_nonce[FIR_2FA_NONCE_LEN],
+                                   uint8_t enc_ks[FIR_2FA_V2_PLAIN_LEN],
+                                   uint8_t mac_key[32]) {
+    uint8_t msg[FIR_2FA_NONCE_LEN + 10u];
+    uint8_t blk[32];
+
+    memcpy(msg, enc_nonce, FIR_2FA_NONCE_LEN);
+
+    memcpy(msg + FIR_2FA_NONCE_LEN, "J2FA2-ENC\x01", 10u);
+    fir_2fa_hmac_sha256(master_key, 32u, msg, sizeof(msg), blk);
+    memcpy(enc_ks, blk, 32u);
+
+    memcpy(msg + FIR_2FA_NONCE_LEN, "J2FA2-ENC\x02", 10u);
+    fir_2fa_hmac_sha256(master_key, 32u, msg, sizeof(msg), blk);
+    memcpy(enc_ks + 32u, blk, FIR_2FA_V2_PLAIN_LEN - 32u);
+
+    memcpy(msg + FIR_2FA_NONCE_LEN, "J2FA2-MAC\x01", 10u);
+    fir_2fa_hmac_sha256(master_key, 32u, msg, sizeof(msg), mac_key);
+
+    fir_2fa_memzero(msg, sizeof(msg));
+    fir_2fa_memzero(blk, sizeof(blk));
+}
+
 /* =========================================================================
  * Public API: RFC 6238 TOTP
  * ========================================================================= */
 
-uint32_t fir_2fa_totp_code(const uint8_t *secret, size_t secret_len, uint64_t unix_time) {
-    uint64_t counter = unix_time / 30u;
+static uint32_t fir_2fa_totp_code_step(const uint8_t *secret, size_t secret_len, uint64_t counter) {
     uint8_t msg[8];
     uint8_t digest[20];
 
@@ -556,23 +706,48 @@ uint32_t fir_2fa_totp_code(const uint8_t *secret, size_t secret_len, uint64_t un
     return bin_code % 1000000u;
 }
 
-/* Returns 1 if user_code matches TOTP at now-30, now, or now+30 (constant time); 0 otherwise. */
-int fir_2fa_verify_totp(const uint8_t *secret, size_t secret_len, uint32_t user_code, uint64_t now) {
+uint32_t fir_2fa_totp_code(const uint8_t *secret, size_t secret_len, uint64_t unix_time) {
+    return fir_2fa_totp_code_step(secret, secret_len, unix_time / 30u);
+}
+
+/* Match TOTP in [now-30, now, now+30] (constant-time comparisons) and enforce replay protection:
+ * requires (int64_t)matched_step > last_totp_step. */
+static int fir_2fa_match_totp_step(const uint8_t *secret, size_t secret_len,
+                                   uint32_t user_code, uint64_t now,
+                                   int64_t last_totp_step, uint64_t *out_matched_step) {
     if (!secret || secret_len == 0) return 0;
 
-    uint64_t t_prev = (now >= 30u) ? (now - 30u) : 0u;
-    uint64_t t_curr = now;
-    uint64_t t_next = now + 30u;
+    int has_prev = (now >= 30u) ? 1 : 0;
+    uint64_t s_prev = has_prev ? ((now - 30u) / 30u) : 0u;
+    uint64_t s_curr = now / 30u;
+    uint64_t s_next = s_curr + 1u;
 
-    uint32_t c_prev = fir_2fa_totp_code(secret, secret_len, t_prev);
-    uint32_t c_curr = fir_2fa_totp_code(secret, secret_len, t_curr);
-    uint32_t c_next = fir_2fa_totp_code(secret, secret_len, t_next);
+    uint32_t c_prev = fir_2fa_totp_code_step(secret, secret_len, s_prev);
+    uint32_t c_curr = fir_2fa_totp_code_step(secret, secret_len, s_curr);
+    uint32_t c_next = fir_2fa_totp_code_step(secret, secret_len, s_next);
 
-    int m_prev = fir_2fa_ct_eq_u32(c_prev, user_code) & (now >= 30u ? 1 : 0);
+    int m_prev = fir_2fa_ct_eq_u32(c_prev, user_code) & has_prev;
     int m_curr = fir_2fa_ct_eq_u32(c_curr, user_code);
     int m_next = fir_2fa_ct_eq_u32(c_next, user_code);
 
-    return (m_prev | m_curr | m_next) != 0 ? 1 : 0;
+    if (m_prev && (int64_t)s_prev > last_totp_step) {
+        if (out_matched_step) *out_matched_step = s_prev;
+        return 1;
+    }
+    if (m_curr && (int64_t)s_curr > last_totp_step) {
+        if (out_matched_step) *out_matched_step = s_curr;
+        return 1;
+    }
+    if (m_next && (int64_t)s_next > last_totp_step) {
+        if (out_matched_step) *out_matched_step = s_next;
+        return 1;
+    }
+    return 0;
+}
+
+/* Returns 1 if user_code matches TOTP at now-30, now, or now+30 (constant time); 0 otherwise. */
+int fir_2fa_verify_totp(const uint8_t *secret, size_t secret_len, uint32_t user_code, uint64_t now) {
+    return fir_2fa_match_totp_step(secret, secret_len, user_code, now, -1, NULL);
 }
 
 /* =========================================================================
@@ -599,71 +774,49 @@ static int fir_2fa_url_encode(const char *src, char *dst, size_t dst_cap) {
     return 0;
 }
 
-int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pin,
-                       char *out_uri, size_t uri_cap,
-                       char *out_seed_hex, size_t seed_cap) {
-    if (!vault_path || !label || !pin || pin[0] == '\0' || !out_uri || uri_cap == 0 || !out_seed_hex || seed_cap < 65u) {
+/* Atomically seal/re-seal a J2FA2 (136-byte) vault with a fresh random 16-byte enc_nonce. */
+static int fir_2fa_seal_v2_vault_atomic(const char *vault_path,
+                                        uint32_t rounds,
+                                        const uint8_t salt[FIR_2FA_SALT_LEN],
+                                        const uint8_t master_key[32],
+                                        const uint8_t totp_secret[FIR_2FA_TOTP_SECRET_LEN],
+                                        const uint8_t forge_seed[FIR_2FA_SEED_LEN],
+                                        uint64_t last_totp_step) {
+    if (!vault_path || rounds < FIR_2FA_V2_MIN_ROUNDS || rounds > FIR_2FA_V2_MAX_ROUNDS) {
         return -1;
     }
-    out_uri[0] = '\0';
-    out_seed_hex[0] = '\0';
 
-    uint8_t totp_secret[FIR_2FA_TOTP_SECRET_LEN];
-    uint8_t forge_seed[FIR_2FA_SEED_LEN];
-    uint8_t salt[FIR_2FA_SALT_LEN];
-    uint8_t master_key[32];
-    uint8_t keystream[FIR_2FA_PLAIN_LEN];
+    uint8_t enc_nonce[FIR_2FA_NONCE_LEN];
+    uint8_t enc_ks[FIR_2FA_V2_PLAIN_LEN];
     uint8_t mac_key[32];
-    uint8_t plain[FIR_2FA_PLAIN_LEN];
-    uint8_t vault[FIR_2FA_VAULT_SIZE];
-    char b32[64];
+    uint8_t plain[FIR_2FA_V2_PLAIN_LEN];
+    uint8_t vault[FIR_2FA_V2_VAULT_SIZE];
     char tmp_path[1024];
     int tmp_created = 0;
-    int rc = -1;
     int fd = -1;
+    int rc = -1;
 
-    if (fir_2fa_urandom(totp_secret, sizeof(totp_secret)) != 0 ||
-        fir_2fa_urandom(forge_seed, sizeof(forge_seed)) != 0 ||
-        fir_2fa_urandom(salt, sizeof(salt)) != 0) {
+    if (fir_2fa_urandom(enc_nonce, sizeof(enc_nonce)) != 0) {
         goto cleanup;
     }
 
-    if (fir_2fa_base32_encode(totp_secret, sizeof(totp_secret), b32, sizeof(b32)) != 0) {
-        goto cleanup;
-    }
-
-    char enc_label[256];
-    if (fir_2fa_url_encode(label, enc_label, sizeof(enc_label)) != 0) {
-        goto cleanup;
-    }
-    int n = snprintf(out_uri, uri_cap, "otpauth://totp/Judecca:%s?secret=%s&issuer=Judecca", enc_label, b32);
-    if (n < 0 || (size_t)n >= uri_cap) {
-        fir_2fa_memzero(out_uri, uri_cap);
-        goto cleanup;
-    }
-
-    fir_2fa_derive_key(pin, salt, master_key);
-    fir_2fa_expand_keys(master_key, keystream, mac_key);
+    fir_2fa_expand_keys_v2(master_key, enc_nonce, enc_ks, mac_key);
 
     memcpy(plain, totp_secret, FIR_2FA_TOTP_SECRET_LEN);
     memcpy(plain + FIR_2FA_TOTP_SECRET_LEN, forge_seed, FIR_2FA_SEED_LEN);
+    fir_2fa_store_be64(plain + FIR_2FA_TOTP_SECRET_LEN + FIR_2FA_SEED_LEN, last_totp_step);
 
-    memcpy(vault, FIR_2FA_VAULT_MAGIC, FIR_2FA_VAULT_MAGIC_LEN);
-    memcpy(vault + FIR_2FA_VAULT_MAGIC_LEN, salt, FIR_2FA_SALT_LEN);
+    memcpy(vault, FIR_2FA_V2_VAULT_MAGIC, FIR_2FA_VAULT_MAGIC_LEN);
+    fir_2fa_store_be32(vault + 8u, rounds);
+    memcpy(vault + 12u, salt, FIR_2FA_SALT_LEN);
+    memcpy(vault + 28u, enc_nonce, FIR_2FA_NONCE_LEN);
 
-    uint8_t *ct = vault + FIR_2FA_VAULT_MAGIC_LEN + FIR_2FA_SALT_LEN;
-    for (size_t i = 0; i < FIR_2FA_PLAIN_LEN; i++) {
-        ct[i] = (uint8_t)(plain[i] ^ keystream[i]);
+    uint8_t *ct = vault + 44u;
+    for (size_t i = 0; i < FIR_2FA_V2_PLAIN_LEN; i++) {
+        ct[i] = (uint8_t)(plain[i] ^ enc_ks[i]);
     }
 
-    uint8_t *tag = ct + FIR_2FA_PLAIN_LEN;
-    fir_2fa_hmac_sha256(mac_key, sizeof(mac_key),
-                        vault, FIR_2FA_VAULT_MAGIC_LEN + FIR_2FA_SALT_LEN + FIR_2FA_PLAIN_LEN,
-                        tag);
-
-    if (fir_2fa_hex_encode(forge_seed, sizeof(forge_seed), out_seed_hex, seed_cap) != 0) {
-        goto cleanup;
-    }
+    fir_2fa_hmac_sha256(mac_key, sizeof(mac_key), vault, FIR_2FA_V2_AUTH_LEN, vault + FIR_2FA_V2_AUTH_LEN);
 
     for (int attempt = 0; attempt < 8; attempt++) {
         uint32_t rnd = 0;
@@ -675,11 +828,7 @@ int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pi
         if (tn < 0 || (size_t)tn >= sizeof(tmp_path)) {
             goto cleanup;
         }
-#ifdef O_NOFOLLOW
         fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-#else
-        fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
-#endif
         if (fd >= 0) {
             tmp_created = 1;
             break;
@@ -710,48 +859,43 @@ int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pi
         goto cleanup;
     }
     tmp_created = 0;
-
     rc = 0;
 
 cleanup:
     if (fd >= 0) close(fd);
     if (tmp_created) unlink(tmp_path);
-    fir_2fa_memzero(totp_secret, sizeof(totp_secret));
-    fir_2fa_memzero(forge_seed, sizeof(forge_seed));
-    fir_2fa_memzero(salt, sizeof(salt));
-    fir_2fa_memzero(master_key, sizeof(master_key));
-    fir_2fa_memzero(keystream, sizeof(keystream));
+    fir_2fa_memzero(enc_nonce, sizeof(enc_nonce));
+    fir_2fa_memzero(enc_ks, sizeof(enc_ks));
     fir_2fa_memzero(mac_key, sizeof(mac_key));
     fir_2fa_memzero(plain, sizeof(plain));
     fir_2fa_memzero(vault, sizeof(vault));
-    fir_2fa_memzero(b32, sizeof(b32));
-    if (rc != 0) {
-        fir_2fa_memzero(out_uri, uri_cap);
-        fir_2fa_memzero(out_seed_hex, seed_cap);
-    }
     return rc;
 }
 
-int fir_2fa_unlock_local(const char *vault_path, const char *pin, uint32_t totp_code, uint64_t now,
-                         char *out_seed_hex, size_t seed_cap) {
-    if (out_seed_hex && seed_cap > 0) fir_2fa_memzero(out_seed_hex, seed_cap);
-    if (!vault_path || !pin || pin[0] == '\0' || !out_seed_hex || seed_cap < 65u) {
-        return -1;
-    }
+typedef struct {
+    int      version; /* 1 = J2FA1 (108B), 2 = J2FA2 (136B) */
+    uint32_t rounds;
+    uint8_t  salt[FIR_2FA_SALT_LEN];
+    uint8_t  master_key[32];
+    uint8_t  totp_secret[FIR_2FA_TOTP_SECRET_LEN];
+    uint8_t  forge_seed[FIR_2FA_SEED_LEN];
+    int64_t  last_totp_step;
+} fir_2fa_opened_vault_t;
 
-    uint8_t vault[FIR_2FA_VAULT_SIZE];
-    uint8_t master_key[32];
-    uint8_t keystream[FIR_2FA_PLAIN_LEN];
+/* Read and authenticate either a J2FA2 (136B) or legacy J2FA1 (108B) vault. */
+static int fir_2fa_read_and_decrypt_vault(const char *vault_path,
+                                          const char *pin,
+                                          const fir_2fa_opened_vault_t *cached,
+                                          fir_2fa_opened_vault_t *out) {
+    memset(out, 0, sizeof(*out));
+    uint8_t vault[FIR_2FA_V2_VAULT_SIZE + 1u];
+    uint8_t keystream[FIR_2FA_V2_PLAIN_LEN];
     uint8_t mac_key[32];
     uint8_t expected_tag[FIR_2FA_TAG_LEN];
-    uint8_t plain[FIR_2FA_PLAIN_LEN];
+    uint8_t plain[FIR_2FA_V2_PLAIN_LEN];
     int rc = -1;
 
-#ifdef O_NOFOLLOW
     int fd = open(vault_path, O_RDONLY | O_NOFOLLOW);
-#else
-    int fd = open(vault_path, O_RDONLY);
-#endif
     if (fd < 0) goto cleanup;
 
     size_t got = 0;
@@ -765,56 +909,251 @@ int fir_2fa_unlock_local(const char *vault_path, const char *pin, uint32_t totp_
         if (r == 0) break;
         got += (size_t)r;
     }
-    uint8_t extra = 0;
-    ssize_t tail = read(fd, &extra, 1);
     close(fd);
-    if (got != sizeof(vault) || tail != 0) {
+
+    if (got == FIR_2FA_V2_VAULT_SIZE &&
+        fir_2fa_ct_eq(vault, (const uint8_t *)FIR_2FA_V2_VAULT_MAGIC, FIR_2FA_VAULT_MAGIC_LEN)) {
+        uint32_t rounds = fir_2fa_load_be32(vault + 8u);
+        if (rounds < FIR_2FA_V2_MIN_ROUNDS || rounds > FIR_2FA_V2_MAX_ROUNDS) {
+            goto cleanup;
+        }
+        const uint8_t *salt = vault + 12u;
+        const uint8_t *enc_nonce = vault + 28u;
+        const uint8_t *ct = vault + 44u;
+        const uint8_t *tag = vault + FIR_2FA_V2_AUTH_LEN;
+
+        if (cached && cached->version == 2 && cached->rounds == rounds &&
+            fir_2fa_ct_eq(cached->salt, salt, FIR_2FA_SALT_LEN)) {
+            memcpy(out->master_key, cached->master_key, 32u);
+        } else {
+            fir_2fa_pbkdf2_sha256(pin, salt, rounds, out->master_key);
+        }
+        fir_2fa_expand_keys_v2(out->master_key, enc_nonce, keystream, mac_key);
+        fir_2fa_hmac_sha256(mac_key, sizeof(mac_key), vault, FIR_2FA_V2_AUTH_LEN, expected_tag);
+        if (!fir_2fa_ct_eq(expected_tag, tag, FIR_2FA_TAG_LEN)) {
+            goto cleanup;
+        }
+        for (size_t i = 0; i < FIR_2FA_V2_PLAIN_LEN; i++) {
+            plain[i] = (uint8_t)(ct[i] ^ keystream[i]);
+        }
+        out->version = 2;
+        out->rounds = rounds;
+        memcpy(out->salt, salt, FIR_2FA_SALT_LEN);
+        memcpy(out->totp_secret, plain, FIR_2FA_TOTP_SECRET_LEN);
+        memcpy(out->forge_seed, plain + FIR_2FA_TOTP_SECRET_LEN, FIR_2FA_SEED_LEN);
+        out->last_totp_step = (int64_t)fir_2fa_load_be64(plain + FIR_2FA_TOTP_SECRET_LEN + FIR_2FA_SEED_LEN);
+        rc = 0;
+    } else if (got == FIR_2FA_VAULT_SIZE &&
+               fir_2fa_ct_eq(vault, (const uint8_t *)FIR_2FA_VAULT_MAGIC, FIR_2FA_VAULT_MAGIC_LEN)) {
+        const uint8_t *salt = vault + FIR_2FA_VAULT_MAGIC_LEN;
+        const uint8_t *ct = salt + FIR_2FA_SALT_LEN;
+        const uint8_t *tag = ct + FIR_2FA_PLAIN_LEN;
+
+        if (cached && cached->version == 1 &&
+            fir_2fa_ct_eq(cached->salt, salt, FIR_2FA_SALT_LEN)) {
+            memcpy(out->master_key, cached->master_key, 32u);
+        } else {
+            fir_2fa_derive_key(pin, salt, out->master_key);
+        }
+        fir_2fa_expand_keys(out->master_key, keystream, mac_key);
+        fir_2fa_hmac_sha256(mac_key, sizeof(mac_key),
+                            vault, FIR_2FA_VAULT_MAGIC_LEN + FIR_2FA_SALT_LEN + FIR_2FA_PLAIN_LEN,
+                            expected_tag);
+        if (!fir_2fa_ct_eq(expected_tag, tag, FIR_2FA_TAG_LEN)) {
+            goto cleanup;
+        }
+        for (size_t i = 0; i < FIR_2FA_PLAIN_LEN; i++) {
+            plain[i] = (uint8_t)(ct[i] ^ keystream[i]);
+        }
+        out->version = 1;
+        out->rounds = FIR_2FA_KDF_ROUNDS;
+        memcpy(out->salt, salt, FIR_2FA_SALT_LEN);
+        memcpy(out->totp_secret, plain, FIR_2FA_TOTP_SECRET_LEN);
+        memcpy(out->forge_seed, plain + FIR_2FA_TOTP_SECRET_LEN, FIR_2FA_SEED_LEN);
+        out->last_totp_step = -1;
+        rc = 0;
+    }
+
+cleanup:
+    fir_2fa_memzero(vault, sizeof(vault));
+    fir_2fa_memzero(keystream, sizeof(keystream));
+    fir_2fa_memzero(mac_key, sizeof(mac_key));
+    fir_2fa_memzero(expected_tag, sizeof(expected_tag));
+    fir_2fa_memzero(plain, sizeof(plain));
+    if (rc != 0) {
+        fir_2fa_memzero(out, sizeof(*out));
+    }
+    return rc;
+}
+
+int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pin,
+                       char *out_uri, size_t uri_cap,
+                       char *out_seed_hex, size_t seed_cap) {
+    if (!vault_path || !label || !pin || pin[0] == '\0' || !out_uri || uri_cap == 0 || !out_seed_hex || seed_cap < 65u) {
+        return -1;
+    }
+    out_uri[0] = '\0';
+    out_seed_hex[0] = '\0';
+
+    uint8_t totp_secret[FIR_2FA_TOTP_SECRET_LEN];
+    uint8_t forge_seed[FIR_2FA_SEED_LEN];
+    uint8_t salt[FIR_2FA_SALT_LEN];
+    uint8_t master_key[32];
+    char b32[64];
+    int rc = -1;
+
+    if (fir_2fa_urandom(totp_secret, sizeof(totp_secret)) != 0 ||
+        fir_2fa_urandom(forge_seed, sizeof(forge_seed)) != 0 ||
+        fir_2fa_urandom(salt, sizeof(salt)) != 0) {
         goto cleanup;
     }
 
-    if (!fir_2fa_ct_eq(vault, (const uint8_t *)FIR_2FA_VAULT_MAGIC, FIR_2FA_VAULT_MAGIC_LEN)) {
+    if (fir_2fa_base32_encode(totp_secret, sizeof(totp_secret), b32, sizeof(b32)) != 0) {
         goto cleanup;
     }
 
-    const uint8_t *salt = vault + FIR_2FA_VAULT_MAGIC_LEN;
-    const uint8_t *ct   = salt + FIR_2FA_SALT_LEN;
-    const uint8_t *tag  = ct + FIR_2FA_PLAIN_LEN;
-
-    fir_2fa_derive_key(pin, salt, master_key);
-    fir_2fa_expand_keys(master_key, keystream, mac_key);
-
-    fir_2fa_hmac_sha256(mac_key, sizeof(mac_key),
-                        vault, FIR_2FA_VAULT_MAGIC_LEN + FIR_2FA_SALT_LEN + FIR_2FA_PLAIN_LEN,
-                        expected_tag);
-
-    if (!fir_2fa_ct_eq(expected_tag, tag, FIR_2FA_TAG_LEN)) {
+    char enc_label[256];
+    if (fir_2fa_url_encode(label, enc_label, sizeof(enc_label)) != 0) {
+        goto cleanup;
+    }
+    int n = snprintf(out_uri, uri_cap, "otpauth://totp/Judecca:%s?secret=%s&issuer=Judecca", enc_label, b32);
+    if (n < 0 || (size_t)n >= uri_cap) {
+        fir_2fa_memzero(out_uri, uri_cap);
         goto cleanup;
     }
 
-    for (size_t i = 0; i < FIR_2FA_PLAIN_LEN; i++) {
-        plain[i] = (uint8_t)(ct[i] ^ keystream[i]);
-    }
+    fir_2fa_pbkdf2_sha256(pin, salt, FIR_2FA_V2_DEFAULT_ROUNDS, master_key);
 
-    const uint8_t *totp_secret = plain;
-    const uint8_t *forge_seed  = plain + FIR_2FA_TOTP_SECRET_LEN;
-
-    if (!fir_2fa_verify_totp(totp_secret, FIR_2FA_TOTP_SECRET_LEN, totp_code, now)) {
+    if (fir_2fa_hex_encode(forge_seed, sizeof(forge_seed), out_seed_hex, seed_cap) != 0) {
         goto cleanup;
     }
 
-    if (fir_2fa_hex_encode(forge_seed, FIR_2FA_SEED_LEN, out_seed_hex, seed_cap) != 0) {
+    if (fir_2fa_seal_v2_vault_atomic(vault_path, FIR_2FA_V2_DEFAULT_ROUNDS, salt, master_key,
+                                     totp_secret, forge_seed, (uint64_t)(int64_t)-1) != 0) {
         goto cleanup;
     }
 
     rc = 0;
 
 cleanup:
-    fir_2fa_memzero(vault, sizeof(vault));
+    fir_2fa_memzero(totp_secret, sizeof(totp_secret));
+    fir_2fa_memzero(forge_seed, sizeof(forge_seed));
+    fir_2fa_memzero(salt, sizeof(salt));
     fir_2fa_memzero(master_key, sizeof(master_key));
-    fir_2fa_memzero(keystream, sizeof(keystream));
-    fir_2fa_memzero(mac_key, sizeof(mac_key));
-    fir_2fa_memzero(expected_tag, sizeof(expected_tag));
-    fir_2fa_memzero(plain, sizeof(plain));
+    fir_2fa_memzero(b32, sizeof(b32));
+    if (rc != 0) {
+        fir_2fa_memzero(out_uri, uri_cap);
+        fir_2fa_memzero(out_seed_hex, seed_cap);
+    }
+    return rc;
+}
+
+/* Non-consuming OTP verification helper (checks PIN, HMAC, TOTP, and step > last_totp_step without mutating vault). */
+int fir_2fa_verify_vault_code_readonly(const char *vault_path, const char *pin, uint32_t totp_code, uint64_t now) {
+    if (!vault_path || !pin || pin[0] == '\0') return -1;
+    fir_2fa_opened_vault_t opened;
+    if (fir_2fa_read_and_decrypt_vault(vault_path, pin, NULL, &opened) != 0) {
+        return -1;
+    }
+    uint64_t matched_step = 0;
+    int ok = fir_2fa_match_totp_step(opened.totp_secret, FIR_2FA_TOTP_SECRET_LEN,
+                                     totp_code, now, opened.last_totp_step, &matched_step);
+    fir_2fa_memzero(&opened, sizeof(opened));
+    return ok ? 0 : -1;
+}
+
+int fir_2fa_unlock_local(const char *vault_path, const char *pin, uint32_t totp_code, uint64_t now,
+                         char *out_seed_hex, size_t seed_cap) {
+    if (out_seed_hex && seed_cap > 0) fir_2fa_memzero(out_seed_hex, seed_cap);
+    if (!vault_path || !pin || pin[0] == '\0' || !out_seed_hex || seed_cap < 65u) {
+        return -1;
+    }
+
+    fir_2fa_opened_vault_t pre_open;
+    fir_2fa_opened_vault_t locked_open;
+    uint8_t upg_salt[FIR_2FA_SALT_LEN];
+    uint8_t upg_mk[32];
+    memset(&pre_open, 0, sizeof(pre_open));
+    memset(&locked_open, 0, sizeof(locked_open));
+    memset(upg_salt, 0, sizeof(upg_salt));
+    memset(upg_mk, 0, sizeof(upg_mk));
+
+    int lock_fd = -1;
+    int locked = 0;
+    int rc = -1;
+
+    /* 1. Pre-check PIN, HMAC, TOTP, and replay step before creating/acquiring lockfile */
+    if (fir_2fa_read_and_decrypt_vault(vault_path, pin, NULL, &pre_open) != 0) {
+        goto cleanup;
+    }
+    uint64_t matched_step = 0;
+    if (!fir_2fa_match_totp_step(pre_open.totp_secret, FIR_2FA_TOTP_SECRET_LEN,
+                                 totp_code, now, pre_open.last_totp_step, &matched_step)) {
+        goto cleanup;
+    }
+
+    /* 2. Acquire exclusive POSIX flock on <vault>.lock and re-verify against disk state */
+    char lock_path[1024];
+    int ln = snprintf(lock_path, sizeof(lock_path), "%s.lock", vault_path);
+    if (ln < 0 || (size_t)ln >= sizeof(lock_path)) {
+        goto cleanup;
+    }
+    lock_fd = open(lock_path, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    if (lock_fd < 0) {
+        goto cleanup;
+    }
+    while (flock(lock_fd, LOCK_EX) != 0) {
+        if (errno == EINTR) continue;
+        goto cleanup;
+    }
+    locked = 1;
+
+    if (fir_2fa_read_and_decrypt_vault(vault_path, pin, &pre_open, &locked_open) != 0) {
+        goto cleanup;
+    }
+    matched_step = 0;
+    if (!fir_2fa_match_totp_step(locked_open.totp_secret, FIR_2FA_TOTP_SECRET_LEN,
+                                 totp_code, now, locked_open.last_totp_step, &matched_step)) {
+        goto cleanup;
+    }
+
+    /* 3. Atomically re-seal as J2FA2 with last_totp_step = matched_step and fresh 16B enc_nonce */
+    uint32_t seal_rounds = locked_open.rounds;
+    const uint8_t *seal_salt = locked_open.salt;
+    const uint8_t *seal_mk = locked_open.master_key;
+    if (locked_open.version != 2) {
+        if (fir_2fa_urandom(upg_salt, sizeof(upg_salt)) != 0) {
+            goto cleanup;
+        }
+        seal_rounds = FIR_2FA_V2_DEFAULT_ROUNDS;
+        fir_2fa_pbkdf2_sha256(pin, upg_salt, seal_rounds, upg_mk);
+        seal_salt = upg_salt;
+        seal_mk = upg_mk;
+    }
+
+    if (fir_2fa_seal_v2_vault_atomic(vault_path, seal_rounds, seal_salt, seal_mk,
+                                     locked_open.totp_secret, locked_open.forge_seed,
+                                     matched_step) != 0) {
+        goto cleanup;
+    }
+
+    if (fir_2fa_hex_encode(locked_open.forge_seed, FIR_2FA_SEED_LEN, out_seed_hex, seed_cap) != 0) {
+        goto cleanup;
+    }
+
+    rc = 0;
+
+cleanup:
+    if (locked && lock_fd >= 0) {
+        (void)flock(lock_fd, LOCK_UN);
+    }
+    if (lock_fd >= 0) {
+        close(lock_fd);
+    }
+    fir_2fa_memzero(&pre_open, sizeof(pre_open));
+    fir_2fa_memzero(&locked_open, sizeof(locked_open));
+    fir_2fa_memzero(upg_salt, sizeof(upg_salt));
+    fir_2fa_memzero(upg_mk, sizeof(upg_mk));
     if (rc != 0) {
         fir_2fa_memzero(out_seed_hex, seed_cap);
     }
@@ -856,14 +1195,34 @@ static int fir_2fa_parse_host_port(const char *hp, char *host, size_t host_cap, 
 
     const char *p = colon + 1;
     size_t plen = 0;
+    unsigned long pnum = 0;
     while (p[plen] && p[plen] != '/') {
         if (!isdigit((unsigned char)p[plen])) return -1;
+        pnum = pnum * 10ul + (unsigned long)(p[plen] - '0');
+        if (pnum > 65535ul) return -1;
         plen++;
     }
-    if (plen == 0 || plen >= port_cap) return -1;
+    if (plen == 0 || plen >= port_cap || pnum < 1ul || pnum > 65535ul) return -1;
     memcpy(port, p, plen);
     port[plen] = '\0';
     return 0;
+}
+
+static int fir_2fa_is_loopback_host(const char *host) {
+    if (!host || !host[0]) return 0;
+    if (strcmp(host, "127.0.0.1") == 0 ||
+        strcmp(host, "::1") == 0 ||
+        strcmp(host, "[::1]") == 0) {
+        return 1;
+    }
+    static const char *lh = "localhost";
+    for (size_t i = 0; ; i++) {
+        unsigned char a = (unsigned char)host[i];
+        unsigned char b = (unsigned char)lh[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (a != b) return 0;
+        if (b == '\0') return 1;
+    }
 }
 
 static int fir_2fa_json_escape(const char *src, char *dst, size_t dst_cap) {
@@ -1157,7 +1516,7 @@ static int fir_2fa_http_request(const char *host, const char *port,
     int req_len;
     if (body && body_len > 0) {
         req_len = snprintf(req, sizeof(req),
-                           "%s %s HTTP/1.1\r\n"
+                           "%s %s HTTP/1.0\r\n"
                            "Host: %s%s%s:%s\r\n"
                            "Content-Type: application/json\r\n"
                            "Content-Length: %zu\r\n"
@@ -1167,7 +1526,7 @@ static int fir_2fa_http_request(const char *host, const char *port,
                            method, path, hl, host, hr, port, body_len, body);
     } else {
         req_len = snprintf(req, sizeof(req),
-                           "%s %s HTTP/1.1\r\n"
+                           "%s %s HTTP/1.0\r\n"
                            "Host: %s%s%s:%s\r\n"
                            "Connection: close\r\n"
                            "\r\n",
@@ -1272,6 +1631,14 @@ int fir_2fa_request_discord(const char *bridge_host_port, const char *project_la
     char host[256];
     char port[16];
     if (fir_2fa_parse_host_port(bridge_host_port, host, sizeof(host), port, sizeof(port)) != 0) {
+        return -1;
+    }
+
+    const char *allow_remote = getenv("JUDECCA_2FA_ALLOW_REMOTE_HTTP");
+    int remote_ok = (allow_remote != NULL && strcmp(allow_remote, "1") == 0);
+    if (!remote_ok && !fir_2fa_is_loopback_host(host)) {
+        fprintf(stderr, "fir_2fa: rejecting non-loopback Discord bridge host '%s' over plaintext HTTP "
+                        "(set JUDECCA_2FA_ALLOW_REMOTE_HTTP=1 to override)\n", host);
         return -1;
     }
 

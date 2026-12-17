@@ -19,6 +19,8 @@ static pthread_mutex_t g_fir_ffi_mu = PTHREAD_MUTEX_INITIALIZER;
 
 /* =========================================================================
  * Part A: Native Dynamic C-ABI FFI (ffi_open / ffi_sym / ffi_call0..4 / ffi_close)
+ * 16-bit generation-tagged handles: ((uint64_t)gen << 16) | (uint64_t)(slot + 1U)
+ * with inflight reference pinning & drain condition variable before dlclose().
  * ========================================================================= */
 
 #define FIR_FFI_MAX_LIBS 64U
@@ -27,18 +29,47 @@ static pthread_mutex_t g_fir_ffi_mu = PTHREAD_MUTEX_INITIALIZER;
 typedef struct {
     void *dl;
     int used;
+    int closing;
+    uint32_t inflight;
+    uint16_t gen;
+#ifndef _WIN32
+    int cv_inited;
+    pthread_cond_t drain_cv;
+#endif
 } FirFfiLibEntry;
 
 typedef struct {
     void *fn;
     uint32_t lib_idx;
+    uint16_t lib_gen;
+    uint16_t gen;
     int used;
 } FirFfiSymEntry;
 
 static FirFfiLibEntry g_ffi_libs[FIR_FFI_MAX_LIBS];
 static FirFfiSymEntry g_ffi_syms[FIR_FFI_MAX_SYMS];
 
+static uint16_t fir_ffi_next_gen(uint16_t prev) {
+    uint16_t g = (uint16_t)(prev + 1U);
+    return (g == 0U) ? 1U : g;
+}
+
+static uint64_t fir_ffi_pack_handle(uint32_t slot, uint16_t gen) {
+    return ((uint64_t)gen << 16) | (uint64_t)(slot + 1U);
+}
+
+static int fir_ffi_unpack_handle(uint64_t h, uint32_t max_slots, uint32_t *out_idx, uint16_t *out_gen) {
+    if ((h >> 32) != 0ULL) return -1;
+    uint16_t gen = (uint16_t)((h >> 16) & 0xFFFFULL);
+    uint32_t raw_slot = (uint32_t)(h & 0xFFFFULL);
+    if (gen == 0U || raw_slot < 1U || raw_slot > max_slots) return -1;
+    *out_idx = raw_slot - 1U;
+    *out_gen = gen;
+    return 0;
+}
+
 uint64_t fir_ffi_open(uint64_t lib_name_ptr) {
+    if (lib_name_ptr < 0x10000ULL) return 0ULL;
     const char *name = (const char *)(uintptr_t)lib_name_ptr;
     if (!name || name[0] == '\0') return 0ULL;
 #ifdef _WIN32
@@ -52,7 +83,7 @@ uint64_t fir_ffi_open(uint64_t lib_name_ptr) {
     FIR_FFI_LOCK();
     uint32_t slot = FIR_FFI_MAX_LIBS;
     for (uint32_t i = 0; i < FIR_FFI_MAX_LIBS; i++) {
-        if (!g_ffi_libs[i].used) {
+        if (!g_ffi_libs[i].used && !g_ffi_libs[i].closing && g_ffi_libs[i].inflight == 0U) {
             slot = i;
             break;
         }
@@ -66,19 +97,34 @@ uint64_t fir_ffi_open(uint64_t lib_name_ptr) {
 #endif
         return 0ULL;
     }
+#ifndef _WIN32
+    if (!g_ffi_libs[slot].cv_inited) {
+        pthread_cond_init(&g_ffi_libs[slot].drain_cv, NULL);
+        g_ffi_libs[slot].cv_inited = 1;
+    }
+#endif
+    uint16_t gen = fir_ffi_next_gen(g_ffi_libs[slot].gen);
     g_ffi_libs[slot].dl = h;
     g_ffi_libs[slot].used = 1;
+    g_ffi_libs[slot].closing = 0;
+    g_ffi_libs[slot].inflight = 0U;
+    g_ffi_libs[slot].gen = gen;
     FIR_FFI_UNLOCK();
-    return (uint64_t)(slot + 1U);
+    return fir_ffi_pack_handle(slot, gen);
 }
 
 uint64_t fir_ffi_sym(uint64_t lib_handle, uint64_t sym_name_ptr) {
+    if (sym_name_ptr < 0x10000ULL) return 0ULL;
     const char *sym = (const char *)(uintptr_t)sym_name_ptr;
     if (!sym || sym[0] == '\0') return 0ULL;
-    if (lib_handle < 1ULL || lib_handle > (uint64_t)FIR_FFI_MAX_LIBS) return 0ULL;
-    uint32_t lib_idx = (uint32_t)(lib_handle - 1ULL);
+    uint32_t lib_idx = 0U;
+    uint16_t lib_gen = 0U;
+    if (fir_ffi_unpack_handle(lib_handle, FIR_FFI_MAX_LIBS, &lib_idx, &lib_gen) != 0) {
+        return 0ULL;
+    }
     FIR_FFI_LOCK();
-    if (!g_ffi_libs[lib_idx].used || !g_ffi_libs[lib_idx].dl) {
+    if (!g_ffi_libs[lib_idx].used || g_ffi_libs[lib_idx].closing ||
+        g_ffi_libs[lib_idx].gen != lib_gen || !g_ffi_libs[lib_idx].dl) {
         FIR_FFI_UNLOCK();
         return 0ULL;
     }
@@ -102,11 +148,14 @@ uint64_t fir_ffi_sym(uint64_t lib_handle, uint64_t sym_name_ptr) {
         FIR_FFI_UNLOCK();
         return 0ULL;
     }
+    uint16_t sym_gen = fir_ffi_next_gen(g_ffi_syms[slot].gen);
     g_ffi_syms[slot].fn = p;
     g_ffi_syms[slot].lib_idx = lib_idx;
+    g_ffi_syms[slot].lib_gen = lib_gen;
+    g_ffi_syms[slot].gen = sym_gen;
     g_ffi_syms[slot].used = 1;
     FIR_FFI_UNLOCK();
-    return (uint64_t)(slot + 1U);
+    return fir_ffi_pack_handle(slot, sym_gen);
 }
 
 typedef uint64_t (*fir_ffi_fn0_t)(void);
@@ -115,14 +164,23 @@ typedef uint64_t (*fir_ffi_fn2_t)(uint64_t, uint64_t);
 typedef uint64_t (*fir_ffi_fn3_t)(uint64_t, uint64_t, uint64_t);
 typedef uint64_t (*fir_ffi_fn4_t)(uint64_t, uint64_t, uint64_t, uint64_t);
 
-static void *fir_ffi_resolve_sym(uint64_t sym_handle) {
-    if (sym_handle < 1ULL || sym_handle > (uint64_t)FIR_FFI_MAX_SYMS) return NULL;
-    uint32_t idx = (uint32_t)(sym_handle - 1ULL);
+static void *fir_ffi_pin_sym(uint64_t sym_handle, uint32_t *out_lib_idx) {
+    uint32_t idx = 0U;
+    uint16_t sym_gen = 0U;
+    if (fir_ffi_unpack_handle(sym_handle, FIR_FFI_MAX_SYMS, &idx, &sym_gen) != 0) {
+        return NULL;
+    }
     void *fn = NULL;
     FIR_FFI_LOCK();
-    if (g_ffi_syms[idx].used && g_ffi_syms[idx].fn) {
+    if (g_ffi_syms[idx].used && g_ffi_syms[idx].gen == sym_gen && g_ffi_syms[idx].fn) {
         uint32_t lib_idx = g_ffi_syms[idx].lib_idx;
-        if (lib_idx < FIR_FFI_MAX_LIBS && g_ffi_libs[lib_idx].used) {
+        if (lib_idx < FIR_FFI_MAX_LIBS &&
+            g_ffi_libs[lib_idx].used &&
+            !g_ffi_libs[lib_idx].closing &&
+            g_ffi_libs[lib_idx].gen == g_ffi_syms[idx].lib_gen &&
+            g_ffi_libs[lib_idx].inflight < UINT32_MAX) {
+            g_ffi_libs[lib_idx].inflight++;
+            *out_lib_idx = lib_idx;
             fn = g_ffi_syms[idx].fn;
         }
     }
@@ -130,65 +188,109 @@ static void *fir_ffi_resolve_sym(uint64_t sym_handle) {
     return fn;
 }
 
+static void fir_ffi_unpin_lib(uint32_t lib_idx) {
+    if (lib_idx >= FIR_FFI_MAX_LIBS) return;
+    FIR_FFI_LOCK();
+    if (g_ffi_libs[lib_idx].inflight > 0U) {
+        g_ffi_libs[lib_idx].inflight--;
+#ifndef _WIN32
+        if (g_ffi_libs[lib_idx].closing && g_ffi_libs[lib_idx].inflight == 0U &&
+            g_ffi_libs[lib_idx].cv_inited) {
+            pthread_cond_broadcast(&g_ffi_libs[lib_idx].drain_cv);
+        }
+#endif
+    }
+    FIR_FFI_UNLOCK();
+}
+
 uint64_t fir_ffi_call0(uint64_t sym_handle) {
-    void *p = fir_ffi_resolve_sym(sym_handle);
+    uint32_t lib_idx = 0U;
+    void *p = fir_ffi_pin_sym(sym_handle, &lib_idx);
     if (!p) return 0ULL;
     fir_ffi_fn0_t fn;
     memcpy(&fn, &p, sizeof(fn));
-    return fn();
+    uint64_t ret = fn();
+    fir_ffi_unpin_lib(lib_idx);
+    return ret;
 }
 
 uint64_t fir_ffi_call1(uint64_t sym_handle, uint64_t a0) {
-    void *p = fir_ffi_resolve_sym(sym_handle);
+    uint32_t lib_idx = 0U;
+    void *p = fir_ffi_pin_sym(sym_handle, &lib_idx);
     if (!p) return 0ULL;
     fir_ffi_fn1_t fn;
     memcpy(&fn, &p, sizeof(fn));
-    return fn(a0);
+    uint64_t ret = fn(a0);
+    fir_ffi_unpin_lib(lib_idx);
+    return ret;
 }
 
 uint64_t fir_ffi_call2(uint64_t sym_handle, uint64_t a0, uint64_t a1) {
-    void *p = fir_ffi_resolve_sym(sym_handle);
+    uint32_t lib_idx = 0U;
+    void *p = fir_ffi_pin_sym(sym_handle, &lib_idx);
     if (!p) return 0ULL;
     fir_ffi_fn2_t fn;
     memcpy(&fn, &p, sizeof(fn));
-    return fn(a0, a1);
+    uint64_t ret = fn(a0, a1);
+    fir_ffi_unpin_lib(lib_idx);
+    return ret;
 }
 
 uint64_t fir_ffi_call3(uint64_t sym_handle, uint64_t a0, uint64_t a1, uint64_t a2) {
-    void *p = fir_ffi_resolve_sym(sym_handle);
+    uint32_t lib_idx = 0U;
+    void *p = fir_ffi_pin_sym(sym_handle, &lib_idx);
     if (!p) return 0ULL;
     fir_ffi_fn3_t fn;
     memcpy(&fn, &p, sizeof(fn));
-    return fn(a0, a1, a2);
+    uint64_t ret = fn(a0, a1, a2);
+    fir_ffi_unpin_lib(lib_idx);
+    return ret;
 }
 
 uint64_t fir_ffi_call4(uint64_t sym_handle, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
-    void *p = fir_ffi_resolve_sym(sym_handle);
+    uint32_t lib_idx = 0U;
+    void *p = fir_ffi_pin_sym(sym_handle, &lib_idx);
     if (!p) return 0ULL;
     fir_ffi_fn4_t fn;
     memcpy(&fn, &p, sizeof(fn));
-    return fn(a0, a1, a2, a3);
+    uint64_t ret = fn(a0, a1, a2, a3);
+    fir_ffi_unpin_lib(lib_idx);
+    return ret;
 }
 
 uint64_t fir_ffi_close(uint64_t lib_handle) {
-    if (lib_handle < 1ULL || lib_handle > (uint64_t)FIR_FFI_MAX_LIBS) return 0ULL;
-    uint32_t lib_idx = (uint32_t)(lib_handle - 1ULL);
+    uint32_t lib_idx = 0U;
+    uint16_t lib_gen = 0U;
+    if (fir_ffi_unpack_handle(lib_handle, FIR_FFI_MAX_LIBS, &lib_idx, &lib_gen) != 0) {
+        return 0ULL;
+    }
     void *dl = NULL;
     FIR_FFI_LOCK();
-    if (!g_ffi_libs[lib_idx].used) {
+    if (!g_ffi_libs[lib_idx].used || g_ffi_libs[lib_idx].closing ||
+        g_ffi_libs[lib_idx].gen != lib_gen) {
         FIR_FFI_UNLOCK();
         return 0ULL;
     }
+    g_ffi_libs[lib_idx].closing = 1;
     for (uint32_t s = 0; s < FIR_FFI_MAX_SYMS; s++) {
-        if (g_ffi_syms[s].used && g_ffi_syms[s].lib_idx == lib_idx) {
+        if (g_ffi_syms[s].used &&
+            g_ffi_syms[s].lib_idx == lib_idx &&
+            g_ffi_syms[s].lib_gen == lib_gen) {
             g_ffi_syms[s].fn = NULL;
             g_ffi_syms[s].lib_idx = 0U;
+            g_ffi_syms[s].lib_gen = 0U;
             g_ffi_syms[s].used = 0;
         }
     }
+#ifndef _WIN32
+    while (g_ffi_libs[lib_idx].inflight > 0U) {
+        pthread_cond_wait(&g_ffi_libs[lib_idx].drain_cv, &g_fir_ffi_mu);
+    }
+#endif
     dl = g_ffi_libs[lib_idx].dl;
     g_ffi_libs[lib_idx].dl = NULL;
     g_ffi_libs[lib_idx].used = 0;
+    g_ffi_libs[lib_idx].closing = 0;
     FIR_FFI_UNLOCK();
     if (!dl) return 0ULL;
 #ifdef _WIN32
@@ -205,19 +307,22 @@ typedef double (*fir_ffi_f64_fn2_t)(double, double);
 
 int64_t fir_ffi_call_f64_1(int64_t sym_h, int64_t a0_bits) {
     if (sym_h < 1) return 0;
-    void *p = fir_ffi_resolve_sym((uint64_t)sym_h);
+    uint32_t lib_idx = 0U;
+    void *p = fir_ffi_pin_sym((uint64_t)sym_h, &lib_idx);
     if (!p) return 0;
     fir_ffi_f64_fn1_t fn;
     memcpy(&fn, &p, sizeof(fn));
     union { int64_t i; double d; } u0, ur;
     u0.i = a0_bits;
     ur.d = fn(u0.d);
+    fir_ffi_unpin_lib(lib_idx);
     return ur.i;
 }
 
 int64_t fir_ffi_call_f64_2(int64_t sym_h, int64_t a0_bits, int64_t a1_bits) {
     if (sym_h < 1) return 0;
-    void *p = fir_ffi_resolve_sym((uint64_t)sym_h);
+    uint32_t lib_idx = 0U;
+    void *p = fir_ffi_pin_sym((uint64_t)sym_h, &lib_idx);
     if (!p) return 0;
     fir_ffi_f64_fn2_t fn;
     memcpy(&fn, &p, sizeof(fn));
@@ -225,6 +330,7 @@ int64_t fir_ffi_call_f64_2(int64_t sym_h, int64_t a0_bits, int64_t a1_bits) {
     u0.i = a0_bits;
     u1.i = a1_bits;
     ur.d = fn(u0.d, u1.d);
+    fir_ffi_unpin_lib(lib_idx);
     return ur.i;
 }
 
@@ -244,7 +350,7 @@ int64_t fir_ffi_f64_to_milli(int64_t f64_bits) {
     return (int64_t)(scaled >= 0.0 ? (scaled + 0.5) : (scaled - 0.5));
 }
 
-/* --- Opaque C Struct/Buffer Handle Table (max 256 live buffers, bounds-checked) --- */
+/* --- Opaque C Struct/Buffer Handle Table (max 256 live buffers, generation-tagged) --- */
 
 #define FIR_FFI_MAX_BUFS     256U
 #define FIR_FFI_MAX_BUF_SIZE 16777216U
@@ -252,15 +358,22 @@ int64_t fir_ffi_f64_to_milli(int64_t f64_bits) {
 typedef struct {
     uint8_t *data;
     size_t size;
+    uint16_t gen;
     int used;
 } FirFfiBufEntry;
 
 static FirFfiBufEntry g_ffi_bufs[FIR_FFI_MAX_BUFS];
 
 static FirFfiBufEntry *fir_ffi_resolve_buf(int64_t buf_h) {
-    if (buf_h < 1 || buf_h > (int64_t)FIR_FFI_MAX_BUFS) return NULL;
-    uint32_t idx = (uint32_t)(buf_h - 1);
-    if (!g_ffi_bufs[idx].used || !g_ffi_bufs[idx].data) return NULL;
+    if (buf_h < 1) return NULL;
+    uint32_t idx = 0U;
+    uint16_t gen = 0U;
+    if (fir_ffi_unpack_handle((uint64_t)buf_h, FIR_FFI_MAX_BUFS, &idx, &gen) != 0) {
+        return NULL;
+    }
+    if (!g_ffi_bufs[idx].used || g_ffi_bufs[idx].gen != gen || !g_ffi_bufs[idx].data) {
+        return NULL;
+    }
     return &g_ffi_bufs[idx];
 }
 
@@ -282,20 +395,26 @@ int64_t fir_ffi_buf_alloc(int64_t size) {
         free(mem);
         return 0;
     }
+    uint16_t gen = fir_ffi_next_gen(g_ffi_bufs[slot].gen);
     g_ffi_bufs[slot].data = mem;
     g_ffi_bufs[slot].size = (size_t)size;
+    g_ffi_bufs[slot].gen = gen;
     g_ffi_bufs[slot].used = 1;
     FIR_FFI_UNLOCK();
-    return (int64_t)(slot + 1U);
+    return (int64_t)fir_ffi_pack_handle(slot, gen);
 }
 
 int64_t fir_ffi_buf_free(int64_t buf_h) {
-    if (buf_h < 1 || buf_h > (int64_t)FIR_FFI_MAX_BUFS) return 0;
-    uint32_t idx = (uint32_t)(buf_h - 1);
+    if (buf_h < 1) return 0;
+    uint32_t idx = 0U;
+    uint16_t gen = 0U;
+    if (fir_ffi_unpack_handle((uint64_t)buf_h, FIR_FFI_MAX_BUFS, &idx, &gen) != 0) {
+        return 0;
+    }
     uint8_t *data = NULL;
     size_t sz = 0U;
     FIR_FFI_LOCK();
-    if (!g_ffi_bufs[idx].used) {
+    if (!g_ffi_bufs[idx].used || g_ffi_bufs[idx].gen != gen) {
         FIR_FFI_UNLOCK();
         return 0;
     }
@@ -353,7 +472,7 @@ int64_t fir_ffi_buf_read_i64(int64_t buf_h, int64_t byte_off) {
 }
 
 int64_t fir_ffi_buf_write_str(int64_t buf_h, int64_t byte_off, const char *s) {
-    if (!s || byte_off < 0) return -1;
+    if (!s || (uintptr_t)s < 0x10000U || byte_off < 0) return -1;
     int64_t res = -1;
     FIR_FFI_LOCK();
     FirFfiBufEntry *b = fir_ffi_resolve_buf(buf_h);

@@ -9,12 +9,24 @@
 #ifndef FIR_SYM_DICT_C_INCLUDED
 #define FIR_SYM_DICT_C_INCLUDED
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
 
 #define FIR_SYMDICT_MAX_WORDS 256
 #define FIR_SYMDICT_MAX_MAP   256
@@ -111,6 +123,20 @@ static int fir_sd_load_words(const char *dict_path, char words[FIR_SYMDICT_MAX_W
     return count;
 }
 
+static int fir_sd_ident_exists_in_src(const char *src, size_t slen, const char *cand) {
+    if (!src || !cand) return 0;
+    size_t clen = strlen(cand);
+    if (clen == 0 || clen > slen) return 0;
+    for (size_t pos = 0; pos + clen <= slen; pos++) {
+        if (src[pos] == cand[0] && memcmp(src + pos, cand, clen) == 0) {
+            int left_ok = (pos == 0) || !fir_sd_is_ident_cont((unsigned char)src[pos - 1]);
+            int right_ok = (pos + clen == slen) || !fir_sd_is_ident_cont((unsigned char)src[pos + clen]);
+            if (left_ok && right_ok) return 1;
+        }
+    }
+    return 0;
+}
+
 static int fir_sym_dict_rewrite_file(const char *in_path, const char *dict_path,
                                      char *out_tmp_path, size_t out_tmp_cap) {
     if (!in_path || !dict_path || !out_tmp_path || out_tmp_cap < 64) return -1;
@@ -144,10 +170,15 @@ static int fir_sym_dict_rewrite_file(const char *in_path, const char *dict_path,
         if (src[i] == '"' || src[i] == '\'') {
             char q = src[i++];
             while (i < slen && src[i] != q) {
-                if (src[i] == '\\' && i + 1 < slen) i += 2;
-                else i++;
+                if (q == '\'' && (src[i] == '\n' || src[i] == '\r')) break;
+                if (src[i] == '\\' && i + 1 < slen) {
+                    if (q == '\'' && (src[i + 1] == '\n' || src[i + 1] == '\r')) { i++; break; }
+                    i += 2;
+                } else {
+                    i++;
+                }
             }
-            if (i < slen) i++;
+            if (i < slen && src[i] == q) i++;
             continue;
         }
         if (fir_sd_is_ident_start((unsigned char)src[i])) {
@@ -176,8 +207,30 @@ static int fir_sym_dict_rewrite_file(const char *in_path, const char *dict_path,
                             if (!dup) {
                                 uint32_t h = fir_sd_fnv32(nm, nl) & 0xFFFFu;
                                 memcpy(orig_names[nmap], nm, nl + 1);
-                                snprintf(mapped_names[nmap], sizeof(mapped_names[nmap]),
-                                         "%s_%04x_%d", words[nmap % nwords], (unsigned)h, nmap);
+                                int salt_seq = 0;
+                                for (;;) {
+                                    if (salt_seq == 0) {
+                                        snprintf(mapped_names[nmap], sizeof(mapped_names[nmap]),
+                                                 "%s_%04x_%d", words[nmap % nwords], (unsigned)h, nmap);
+                                    } else {
+                                        uint32_t h2 = (h ^ ((uint32_t)salt_seq * 0x9e37u)) & 0xFFFFu;
+                                        snprintf(mapped_names[nmap], sizeof(mapped_names[nmap]),
+                                                 "%s_%04x_%d_%d",
+                                                 words[(nmap + salt_seq) % nwords], (unsigned)h2, nmap, salt_seq);
+                                    }
+                                    int collision = fir_sd_is_reserved(mapped_names[nmap]) ||
+                                                    fir_sd_ident_exists_in_src(src, slen, mapped_names[nmap]);
+                                    if (!collision) {
+                                        for (int prev = 0; prev < nmap; prev++) {
+                                            if (strcmp(mapped_names[prev], mapped_names[nmap]) == 0) {
+                                                collision = 1;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (!collision) break;
+                                    salt_seq++;
+                                }
                                 nmap++;
                             }
                         }
@@ -199,8 +252,10 @@ static int fir_sym_dict_rewrite_file(const char *in_path, const char *dict_path,
     if (!tdir) { free(src); return -1; }
     snprintf(out_tmp_path, out_tmp_cap, "%s/src%s", tdir, ext);
 
-    FILE *out = fopen(out_tmp_path, "wb");
-    if (!out) { rmdir(tdir); free(src); return -1; }
+    int ofd = open(out_tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (ofd < 0) { rmdir(tdir); free(src); return -1; }
+    FILE *out = fdopen(ofd, "wb");
+    if (!out) { close(ofd); unlink(out_tmp_path); rmdir(tdir); free(src); return -1; }
 
     /* Pass 2: rewrite whole-identifier occurrences outside comments & strings */
     i = 0;
@@ -224,10 +279,15 @@ static int fir_sym_dict_rewrite_file(const char *in_path, const char *dict_path,
             size_t s0 = i;
             char q = src[i++];
             while (i < slen && src[i] != q) {
-                if (src[i] == '\\' && i + 1 < slen) i += 2;
-                else i++;
+                if (q == '\'' && (src[i] == '\n' || src[i] == '\r')) break;
+                if (src[i] == '\\' && i + 1 < slen) {
+                    if (q == '\'' && (src[i + 1] == '\n' || src[i + 1] == '\r')) { i++; break; }
+                    i += 2;
+                } else {
+                    i++;
+                }
             }
-            if (i < slen) i++;
+            if (i < slen && src[i] == q) i++;
             fwrite(src + s0, 1, i - s0, out);
             continue;
         }

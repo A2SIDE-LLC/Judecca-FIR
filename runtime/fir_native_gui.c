@@ -64,6 +64,13 @@ static void fir_2fa_memzero(void *ptr, size_t len) {
         *p++ = 0;
     }
 }
+static int fir_2fa_ct_eq(const uint8_t *a, const uint8_t *b, size_t len) {
+    volatile uint8_t diff = 0;
+    for (size_t i = 0; i < len; i++) {
+        diff |= (uint8_t)(a[i] ^ b[i]);
+    }
+    return diff == 0 ? 1 : 0;
+}
 #ifndef FIR_NATIVE_GUI_STANDALONE
 int fir_2fa_unlock_local(const char *vault_path, const char *pin,
                          uint32_t totp_code, uint64_t now,
@@ -1313,6 +1320,46 @@ static int ngui_rand_hex(char *out, size_t nbytes) {
     return 0;
 }
 
+static int ngui_validate_user_path(const char *p) {
+    if (!p || p[0] == '\0' || p[0] == '-') return 0;
+    if (strstr(p, "..") != NULL) return 0;
+    const char *seg = p;
+    for (const char *q = p; ; q++) {
+        unsigned char c = (unsigned char)*q;
+        if (c == '\0' || c == '/' || c == '\\') {
+            size_t slen = (size_t)(q - seg);
+            if (slen == 2u && seg[0] == '.' && seg[1] == '.') return 0;
+            if (c == '\0') break;
+            seg = q + 1;
+        } else if (c < 0x20u || c == 0x7fu) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void ngui_close_extra_fds(void) {
+    DIR *d = opendir("/proc/self/fd");
+    if (d) {
+        int dfd = dirfd(d);
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            const char *s = de->d_name;
+            if (s[0] < '0' || s[0] > '9') continue;
+            char *end = NULL;
+            long fd = strtol(s, &end, 10);
+            if (end && *end == '\0' && fd >= 3 && fd < 2147483647L && (int)fd != dfd) {
+                close((int)fd);
+            }
+        }
+        closedir(d);
+        return;
+    }
+    for (int fd = 3; fd < 1024; fd++) {
+        close(fd);
+    }
+}
+
 static int ngui_run_proc(const char *exe, char *const argv[], const char *env_key,
                          const char *env_val, int timeout_sec, char *out, size_t out_cap) {
     if (out && out_cap > 0) out[0] = '\0';
@@ -1341,9 +1388,7 @@ static int ngui_run_proc(const char *exe, char *const argv[], const char *env_ke
         }
         (void)dup2(pfd[1], STDOUT_FILENO);
         (void)dup2(pfd[1], STDERR_FILENO);
-        for (int fd = 3; fd < 1024; fd++) {
-            close(fd);
-        }
+        ngui_close_extra_fds();
         if (!env_key || strcmp(env_key, "JUDECCA_FORGE_SEED") != 0) {
             (void)unsetenv("JUDECCA_FORGE_SEED");
         }
@@ -1759,9 +1804,9 @@ static int ngui_ed_save_file(NguiState *st) {
         snprintf(st->active_file, sizeof(st->active_file), "untitled.jds");
         ngui_sync_out_path_from_file(st, st->active_file);
     }
-    if (st->active_file[0] == '-') {
+    if (!ngui_validate_user_path(st->active_file)) {
         snprintf(st->console_out, sizeof(st->console_out),
-                 "SAVE FAILED: invalid filename starting with '-'");
+                 "SAVE FAILED: invalid filename (rejects '-', '..', and control chars)");
         st->console_status = -1;
         st->con_scroll = 0;
         return -1;
@@ -2485,9 +2530,9 @@ static void ngui_action_check(NguiState *st) {
     if (st->ed_dirty || !st->active_file[0]) {
         if (ngui_ed_save_file(st) != 0) return;
     }
-    if (st->active_file[0] == '-') {
+    if (!ngui_validate_user_path(st->active_file)) {
         snprintf(st->console_out, sizeof(st->console_out),
-                 "CHECK FAILED: invalid filename starting with '-'");
+                 "CHECK FAILED: invalid filename (rejects '-', '..', and control chars)");
         st->console_status = -1;
         st->con_scroll = 0;
         return;
@@ -2510,16 +2555,16 @@ static int ngui_exec_build(NguiState *st, const char *in_file, const char *out_b
     const char *tgt_id = ngui_target_ids[tgt_idx];
     const char *safe_out = (out_bin && out_bin[0]) ? out_bin : "./out";
 
-    if (!in_file || !in_file[0] || in_file[0] == '-') {
+    if (!ngui_validate_user_path(in_file)) {
         snprintf(st->console_out, sizeof(st->console_out),
-                 "BUILD FAILED: invalid input filename (empty or starts with '-')");
+                 "BUILD FAILED: invalid input filename (rejects '-', '..', and control chars)");
         st->console_status = -1;
         st->con_scroll = 0;
         return -1;
     }
-    if (safe_out[0] == '-') {
+    if (!ngui_validate_user_path(safe_out)) {
         snprintf(st->console_out, sizeof(st->console_out),
-                 "BUILD FAILED: invalid output path (starts with '-')");
+                 "BUILD FAILED: invalid output path (rejects '-', '..', and control chars)");
         st->console_status = -1;
         st->con_scroll = 0;
         return -1;
@@ -2667,9 +2712,9 @@ static void ngui_action_ed_run(NguiState *st) {
         ngui_action_ed_build(st, 1);
         return;
     }
-    if (bin[0] == '-') {
+    if (!ngui_validate_user_path(bin)) {
         snprintf(st->console_out, sizeof(st->console_out),
-                 "RUN FAILED: invalid binary path starting with '-'");
+                 "RUN FAILED: invalid binary path (rejects '-', '..', and control chars)");
         st->console_status = -1;
         st->con_scroll = 0;
         return;
@@ -2700,9 +2745,9 @@ static void ngui_action_ed_run(NguiState *st) {
 
 static void ngui_action_tpl_create(NguiState *st) {
     const char *fname = st->tpl_filename[0] ? st->tpl_filename : ngui_tpl_def_names[st->tpl_idx % 4];
-    if (fname[0] == '-') {
+    if (!ngui_validate_user_path(fname)) {
         snprintf(st->console_out, sizeof(st->console_out),
-                 "Failed to write %s: invalid filename starting with '-'", fname);
+                 "Failed to write: invalid filename (rejects '-', '..', and control chars)");
         st->console_status = -1;
         st->con_scroll = 0;
         return;
@@ -2838,8 +2883,9 @@ static void ngui_action_vault_gen(NguiState *st) {
     if (!st->vault_label[0]) {
         snprintf(st->vault_label, sizeof(st->vault_label), "judecca-prod");
     }
-    if (st->vault_path[0] == '-' || st->vault_label[0] == '-') {
-        snprintf(st->vault_status, sizeof(st->vault_status), "ERROR: path/label cannot start with '-'");
+    if (!ngui_validate_user_path(st->vault_path) || st->vault_label[0] == '-') {
+        snprintf(st->vault_status, sizeof(st->vault_status),
+                 "ERROR: invalid vault path or label (rejects '-', '..', and control chars)");
         st->vault_ok = -1;
         return;
     }
@@ -2888,7 +2934,7 @@ static void ngui_action_vault_gen(NguiState *st) {
 }
 
 static void ngui_action_otp_verify(NguiState *st) {
-    if (!st->vault_path[0] || st->vault_path[0] == '-') {
+    if (!ngui_validate_user_path(st->vault_path)) {
         st->otp_verify_state = -1;
         snprintf(st->otp_verify_msg, sizeof(st->otp_verify_msg), "INVALID vault path");
         return;
@@ -2898,11 +2944,15 @@ static void ngui_action_otp_verify(NguiState *st) {
         snprintf(st->otp_verify_msg, sizeof(st->otp_verify_msg), "INVALID (enter 6 digits)");
         return;
     }
+    for (int k = 0; k < 6; k++) {
+        if (st->otp_code[k] < '0' || st->otp_code[k] > '9') {
+            st->otp_verify_state = -1;
+            snprintf(st->otp_verify_msg, sizeof(st->otp_verify_msg), "INVALID (6 digits only)");
+            return;
+        }
+    }
     uint32_t code = (uint32_t)strtoul(st->otp_code, NULL, 10);
-    char unlocked[72];
-    int rc = fir_2fa_unlock_local(st->vault_path, st->pin, code, (uint64_t)time(NULL),
-                                  unlocked, sizeof(unlocked));
-    fir_2fa_memzero(unlocked, sizeof(unlocked));
+    int rc = fir_2fa_verify_vault_code_readonly(st->vault_path, st->pin, code, (uint64_t)time(NULL));
     if (rc == 0) {
         st->otp_verify_state = 1;
         snprintf(st->otp_verify_msg, sizeof(st->otp_verify_msg), "VALID");
@@ -4485,11 +4535,11 @@ static void ngui_render_sidebar(NguiCtx *ctx, NguiState *st, const NguiLayout *l
     if (compact) {
         ngui_draw_hex_emblem(ctx, 26.0, short_sb ? 32.0 : 42.0, short_sb ? 12.0 : 14.0);
         ngui_pango_text(ctx, 46, short_sb ? 14 : 25, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 52);
-        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.4.1 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
+        ngui_pango_text(ctx, 46, short_sb ? 34 : 46, "v1.4.2 · Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 52);
     } else {
         ngui_draw_hex_emblem(ctx, 34.0, short_sb ? 32.0 : 42.0, short_sb ? 14.0 : 17.0);
         ngui_pango_text(ctx, 60, short_sb ? 14 : 24, "JUDECCA FIR", NG_FONT_BRAND, NG_TEXT, sb_w - 70);
-        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.4.1 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
+        ngui_pango_text(ctx, 60, short_sb ? 34 : 46, "v1.4.2 · Native Studio", NG_FONT_SMALL, NG_MUTED, sb_w - 70);
     }
     ngui_hline(ctx, nav_x, div_y, nav_w, NG_DIVIDER);
 
@@ -4979,7 +5029,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     int lang_override = -1;
     int init_w = NGUI_DEFAULT_W;
     int init_h = NGUI_DEFAULT_H;
-    const char *share_arg = NULL;
+    char *share_arg = NULL;
     const char *dump_ppm = NULL;
     int want_web = 0;
 
@@ -5070,6 +5120,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
 
     if (share_arg && strlen(share_arg) >= 16) {
         snprintf(st->share_hex, sizeof(st->share_hex), "%.64s", share_arg);
+        fir_2fa_memzero(share_arg, strlen(share_arg));
     } else if (ngui_rand_hex(st->share_hex, 32) != 0) {
         fprintf(stderr, "[JUDECCA GUI] FATAL: failed to generate cryptographically random Forge seed\n");
         ngui_unload_cairo(&st->cairo);
@@ -5178,7 +5229,7 @@ int fir_cmd_native_gui(int argc, char **argv, const char *self_exe) {
     NguiWindow win = x11.XCreateSimpleWindow(dpy, root, 80, 60,
                                              (unsigned int)st->win_w, (unsigned int)st->win_h,
                                              0, black, black);
-    x11.XStoreName(dpy, win, "JUDECCA FIR v1.4.1 -- Native Studio");
+    x11.XStoreName(dpy, win, "JUDECCA FIR v1.4.2 -- Native Studio");
     x11.XSelectInput(dpy, win,
                      NG_EXPOSURE_MASK | NG_BUTTON_PRESS_MASK |
                      NG_POINTER_MOTION_MASK | NG_KEY_PRESS_MASK | NG_STRUCTURE_MASK);

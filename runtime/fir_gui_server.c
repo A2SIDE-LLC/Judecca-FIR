@@ -55,6 +55,7 @@ typedef struct {
 } FirGuiState;
 
 static volatile sig_atomic_t g_fir_gui_stop = 0;
+static int g_fir_gui_allow_abs_paths = 0;
 
 static void fir_gui_on_signal(int sig) {
     (void)sig;
@@ -105,6 +106,7 @@ static void fir_gui_buf_advance(size_t *pos, size_t cap, int n) {
 
 static int fir_gui_validate_path(const char *p) {
     if (!p || p[0] == '\0' || p[0] == '-') return 0;
+    if (!g_fir_gui_allow_abs_paths && (p[0] == '/' || p[0] == '\\')) return 0;
     const char *seg = p;
     for (const char *q = p; ; q++) {
         unsigned char c = (unsigned char)*q;
@@ -120,32 +122,43 @@ static int fir_gui_validate_path(const char *p) {
     return 1;
 }
 
+/* Returns 1 if header present once, 0 if absent, -2 if value exceeds out_cap, -3 if duplicate. */
 static int fir_gui_get_header(const char *headers, const char *hdr_end,
                               const char *name, char *out, size_t out_cap) {
     if (!headers || !hdr_end || !name || !out || out_cap == 0) return 0;
     out[0] = '\0';
     size_t nlen = strlen(name);
     const char *p = headers;
+    int found = 0;
+    int too_long = 0;
     while (p < hdr_end) {
         const char *le = strstr(p, "\r\n");
         if (!le || le > hdr_end) le = hdr_end;
         size_t ll = (size_t)(le - p);
         if (ll == 0) break;
         if (ll > nlen && fir_gui_strncasecmp(p, name, nlen) == 0 && p[nlen] == ':') {
+            if (found > 0) {
+                out[0] = '\0';
+                return -3;
+            }
             const char *v = p + nlen + 1;
             const char *end = p + ll;
             while (v < end && (*v == ' ' || *v == '\t')) v++;
             while (end > v && (end[-1] == ' ' || end[-1] == '\t')) end--;
             size_t vlen = (size_t)(end - v);
-            if (vlen >= out_cap) return -2;
-            memcpy(out, v, vlen);
-            out[vlen] = '\0';
-            return 1;
+            if (vlen >= out_cap) {
+                too_long = 1;
+            } else {
+                memcpy(out, v, vlen);
+                out[vlen] = '\0';
+            }
+            found = 1;
         }
         if (le >= hdr_end) break;
         p = le + 2;
     }
-    return 0;
+    if (found && too_long) return -2;
+    return found;
 }
 
 static int fir_gui_host_allowed(const char *host, const FirGuiState *st) {
@@ -436,7 +449,7 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     "</style></head><body>",
 
     "<header>"
-    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.4.1 // CONTROL CENTER</span></div>"
+    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.4.2 // CONTROL CENTER</span></div>"
     "<div class=\"top-right\">"
     "<span class=\"status-ind\" id=\"connInd\">CONNECTING</span>"
     "<div class=\"lang-sw\">"
@@ -771,7 +784,7 @@ static void fir_gui_handle_api_status(int fd, FirGuiState *st) {
     }
     size_t pos = 0;
     int wn = snprintf(buf + pos, cap - pos,
-                      "{\"version\":\"1.4.1\",\"share\":\"%s\",\"bind\":\"%s\","
+                      "{\"version\":\"1.4.2\",\"share\":\"%s\",\"bind\":\"%s\","
                       "\"port\":%d,\"ttl\":%d,\"pending\":[",
                       st->share_hex, st->bind_ip, st->port, st->ttl);
     fir_gui_buf_advance(&pos, cap, wn);
@@ -1229,9 +1242,13 @@ static void fir_gui_handle_client(int cfd, FirGuiState *st) {
     char *body = hdr_end + 4;
     body[content_len] = '\0';
 
-    /* Strict Host, Origin, and Sec-Fetch-Site protection (DNS rebinding & CSRF) */
+    /* Strict Host, Origin, and Sec-Fetch-Site protection (DNS rebinding, smuggling & CSRF) */
     char host_hdr[128];
     int has_host = fir_gui_get_header(headers, hdr_end, "Host", host_hdr, sizeof(host_hdr));
+    if (has_host == -3) {
+        fir_gui_send_json(cfd, 400, "Bad Request", "{\"error\":\"duplicate_host\"}");
+        goto cleanup;
+    }
     if (has_host != 1 || !fir_gui_host_allowed(host_hdr, st)) {
         fir_gui_send_json(cfd, 403, "Forbidden", "{\"error\":\"forbidden_host\"}");
         goto cleanup;
@@ -1239,6 +1256,10 @@ static void fir_gui_handle_client(int cfd, FirGuiState *st) {
 
     char origin_hdr[256];
     int has_origin = fir_gui_get_header(headers, hdr_end, "Origin", origin_hdr, sizeof(origin_hdr));
+    if (has_origin == -3) {
+        fir_gui_send_json(cfd, 400, "Bad Request", "{\"error\":\"duplicate_origin\"}");
+        goto cleanup;
+    }
     if (has_origin == -2 ||
         (has_origin == 1 &&
          (fir_gui_strncasecmp(origin_hdr, "http://", 7) != 0 ||
@@ -1249,6 +1270,10 @@ static void fir_gui_handle_client(int cfd, FirGuiState *st) {
 
     char sfs_hdr[64];
     int has_sfs = fir_gui_get_header(headers, hdr_end, "Sec-Fetch-Site", sfs_hdr, sizeof(sfs_hdr));
+    if (has_sfs == -3) {
+        fir_gui_send_json(cfd, 400, "Bad Request", "{\"error\":\"duplicate_fetch_site\"}");
+        goto cleanup;
+    }
     if (has_sfs == -2 ||
         (has_sfs == 1 &&
          fir_gui_strcasecmp(sfs_hdr, "same-origin") != 0 &&
@@ -1335,8 +1360,11 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
     snprintf(st.bind_ip, sizeof(st.bind_ip), "127.0.0.1");
     st.port = 19455;
     st.ttl = 300;
+    g_fir_gui_allow_abs_paths = 0;
 
-    const char *share_arg = NULL;
+    char cli_share_buf[128];
+    memset(cli_share_buf, 0, sizeof(cli_share_buf));
+    int has_cli_share = 0;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
             const char *b = argv[++i];
@@ -1344,6 +1372,7 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
             if (colon) {
                 size_t iplen = (size_t)(colon - b);
                 if (iplen == 0 || iplen >= sizeof(st.bind_ip)) {
+                    fir_2fa_memzero(cli_share_buf, sizeof(cli_share_buf));
                     fprintf(stderr, "error: invalid --bind address\n");
                     return 2;
                 }
@@ -1356,24 +1385,32 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
         } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             st.port = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--share-hex") == 0 && i + 1 < argc) {
-            share_arg = argv[++i];
+            char *raw_arg = argv[++i];
+            snprintf(cli_share_buf, sizeof(cli_share_buf), "%s", raw_arg);
+            fir_2fa_memzero(raw_arg, strlen(raw_arg));
+            has_cli_share = 1;
         } else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
             st.ttl = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--allow-abs-paths") == 0) {
+            g_fir_gui_allow_abs_paths = 1;
         } else if (strcmp(argv[i], "--web") == 0) {
             /* already in web GUI mode; accept as defense-in-depth */
         } else if (strcmp(argv[i], "--lang") == 0 && i + 1 < argc) {
             ++i;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("usage: %s gui [--web] [--bind 127.0.0.1:19455] [--port 19455] [--share-hex <64-hex>] [--ttl 300] [--lang ko|en|ja]\n",
+            fir_2fa_memzero(cli_share_buf, sizeof(cli_share_buf));
+            printf("usage: %s gui [--web] [--bind 127.0.0.1:19455] [--port 19455] [--share-hex <64-hex>] [--ttl 300] [--allow-abs-paths] [--lang ko|en|ja]\n",
                    self_exe ? self_exe : "judeccaFIR");
             return 0;
         } else {
+            fir_2fa_memzero(cli_share_buf, sizeof(cli_share_buf));
             fprintf(stderr, "error: unknown gui option: %s\n", argv[i]);
             return 2;
         }
     }
 
     if (st.port < 1 || st.port > 65535) {
+        fir_2fa_memzero(cli_share_buf, sizeof(cli_share_buf));
         fprintf(stderr, "error: invalid port %d\n", st.port);
         return 2;
     }
@@ -1389,16 +1426,20 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
     }
 
     /* Share hex: CLI -> env -> /dev/urandom */
+    const char *share_arg = has_cli_share ? cli_share_buf : NULL;
     if (!share_arg || !share_arg[0]) {
         share_arg = getenv("JUDECCA_2FA_SHARE_HEX");
     }
     if (share_arg && share_arg[0]) {
         if (!fir_2fa_is_valid_hex64(share_arg)) {
+            fir_2fa_memzero(cli_share_buf, sizeof(cli_share_buf));
             fprintf(stderr, "error: --share-hex / JUDECCA_2FA_SHARE_HEX must be 64 hex characters\n");
             return 2;
         }
         memcpy(st.share_hex, share_arg, 65);
+        fir_2fa_memzero(cli_share_buf, sizeof(cli_share_buf));
     } else {
+        fir_2fa_memzero(cli_share_buf, sizeof(cli_share_buf));
         uint8_t sbytes[32];
         if (fir_2fa_urandom(sbytes, sizeof(sbytes)) != 0) {
             fprintf(stderr, "error: failed to read /dev/urandom for forge share\n");
@@ -1471,7 +1512,7 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
 
     printf("[JUDECCA GUI] Control Center: http://%s:%d/#token=%s\n", st.bind_ip, st.port, st.admin_token);
     printf("[JUDECCA GUI] 2FA Bridge:     --2fa-discord %s:%d\n", st.bind_ip, st.port);
-    printf("[JUDECCA GUI] Forge Share:    %s\n", st.share_hex);
+    printf("[JUDECCA GUI] Forge Share:    [redacted — view in authenticated Control Center]\n");
     fflush(stdout);
 
     while (!g_fir_gui_stop) {
