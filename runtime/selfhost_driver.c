@@ -934,29 +934,61 @@ static int parse_seed32_hex(const char *hex, uint8_t out[32]) {
     return 0;
 }
 
-static uint64_t derive_forge_nonce64(
+static void fir_2fa_memzero(void *ptr, size_t len);
+static void fir_2fa_hmac_sha256(const uint8_t *key, size_t key_len,
+                                const uint8_t *msg, size_t msg_len,
+                                uint8_t out[32]);
+
+static int derive_forge_nonce64(
     const uint8_t seed[32],
     const uint8_t *real_buf,
     size_t real_len,
     const uint8_t *decoy_buf,
-    size_t decoy_len
+    size_t decoy_len,
+    uint64_t *out_nonce64
 ) {
-    uint64_t h = 0xcbf29ce484222325ULL;
-    for (size_t i = 0; i < 32; i++) {
-        h ^= (uint64_t)seed[i];
-        h *= 0x100000001b3ULL;
+    static const uint8_t dom[23] = "JUDECCA-FORGE-NONCE-V2";
+    const size_t fixed_len = 23u + 8u + 1u + 8u;
+    if (!seed || !out_nonce64) return -1;
+    if (real_len > 0 && !real_buf) return -1;
+    if (decoy_len > 0 && !decoy_buf) return -1;
+    if (real_len > SIZE_MAX - fixed_len) return -1;
+    if (decoy_len > SIZE_MAX - (fixed_len + real_len)) return -1;
+    size_t msg_len = fixed_len + real_len + decoy_len;
+    uint8_t *msg = (uint8_t *)malloc(msg_len);
+    if (!msg) return -1;
+
+    size_t off = 0;
+    memcpy(msg + off, dom, 23u);
+    off += 23u;
+    for (int i = 0; i < 8; i++) {
+        msg[off++] = (uint8_t)(((uint64_t)real_len >> (i * 8)) & 0xffu);
     }
-    for (size_t i = 0; i < real_len; i++) {
-        h ^= (uint64_t)real_buf[i];
-        h *= 0x100000001b3ULL;
+    if (real_len > 0) {
+        memcpy(msg + off, real_buf, real_len);
+        off += real_len;
     }
-    h ^= 0xffULL;
-    h *= 0x100000001b3ULL;
-    for (size_t i = 0; i < decoy_len; i++) {
-        h ^= (uint64_t)decoy_buf[i];
-        h *= 0x100000001b3ULL;
+    msg[off++] = 0xffu;
+    for (int i = 0; i < 8; i++) {
+        msg[off++] = (uint8_t)(((uint64_t)decoy_len >> (i * 8)) & 0xffu);
     }
-    return h == 0 ? 0x4a55444543434131ULL : h;
+    if (decoy_len > 0) {
+        memcpy(msg + off, decoy_buf, decoy_len);
+        off += decoy_len;
+    }
+
+    uint8_t mac[32];
+    fir_2fa_hmac_sha256(seed, 32u, msg, off, mac);
+    fir_2fa_memzero(msg, msg_len);
+    free(msg);
+
+    uint64_t h = 0;
+    for (int i = 0; i < 8; i++) {
+        h |= ((uint64_t)mac[i]) << (i * 8);
+    }
+    fir_2fa_memzero(mac, sizeof(mac));
+    *out_nonce64 = (h == 0) ? 0x4a55444543434131ULL : h;
+    return 0;
 }
 
 static int fir_driver_is_surface_ext(const char *path) {
@@ -1122,13 +1154,21 @@ static int cmd_forge_seal(
     uint8_t *decoy_buf = read_entire_file(decoy_path, &decoy_len);
     if (!decoy_buf) { free(real_buf); return 1; }
 
-    uint64_t nonce64 = derive_forge_nonce64(seed, real_buf, real_len, decoy_buf, decoy_len);
+    uint64_t nonce64 = 0;
+    if (derive_forge_nonce64(seed, real_buf, real_len, decoy_buf, decoy_len, &nonce64) != 0) {
+        fprintf(stderr, "forge-seal nonce derivation failed\n");
+        fir_2fa_memzero(seed, sizeof(seed));
+        free(real_buf);
+        free(decoy_buf);
+        return 1;
+    }
 
     NativeMemoryContext ctx;
     ctx_init(&ctx);
     uint64_t h_real = ctx_alloc_bytes(&ctx, real_buf, real_len);
     uint64_t h_decoy = ctx_alloc_bytes(&ctx, decoy_buf, decoy_len);
     uint64_t h_seed = ctx_alloc_bytes(&ctx, seed, 32);
+    fir_2fa_memzero(seed, sizeof(seed));
     free(real_buf);
     free(decoy_buf);
     if (h_real == UINT64_MAX || h_decoy == UINT64_MAX || h_seed == UINT64_MAX) {
@@ -1432,6 +1472,8 @@ static char g_active_fbind_tmp[512];
 static char g_active_fbind_dir[512];
 static char g_active_sym_dict_tmp[512];
 static char g_active_sym_dict_dir[512];
+static char g_active_j9_tmp[512];
+static char g_active_j9_dir[512];
 
 static void fir_wipe_and_unlink_async_safe(const char *file_path) {
     if (!file_path || !file_path[0]) return;
@@ -1471,11 +1513,21 @@ static void fir_cleanup_active_tmps(void) {
         rmdir(g_active_fbind_dir);
         g_active_fbind_dir[0] = '\0';
     }
+    if (g_active_j9_tmp[0]) {
+        fir_wipe_and_unlink_async_safe(g_active_j9_tmp);
+        g_active_j9_tmp[0] = '\0';
+    }
+    if (g_active_j9_dir[0]) {
+        rmdir(g_active_j9_dir);
+        g_active_j9_dir[0] = '\0';
+    }
 }
 
 static void fir_driver_atexit_cleanup(void) {
     fir_cleanup_active_tmps();
     fir_2fa_memzero(g_fir_wasm_forge_seed, sizeof(g_fir_wasm_forge_seed));
+    fir_2fa_memzero(g_fir_shield_seed, sizeof(g_fir_shield_seed));
+    g_fir_shield_seed_set = 0;
 }
 
 static void fir_driver_signal_cleanup(int sig) {
@@ -1540,6 +1592,122 @@ static int fir_file_is_forge_bound_hdr(const char *path) {
     }
     close(fd);
     return (got == 23u && memcmp(hdr, "// @judecca-forge-bound", 23u) == 0) ? 1 : 0;
+}
+
+static int fir_buf_has_j9_vs_marker(const uint8_t *buf, size_t len) {
+    if (!buf || len < 150u) return 0;
+    size_t start = len;
+    for (size_t i = 0; i + 2u < len; i++) {
+        if (buf[i] == 0xE2u && buf[i + 1u] == 0x81u && buf[i + 2u] == 0xA0u) {
+            start = i;
+            break;
+        }
+    }
+    if (start == len || start + 3u >= len) return 0;
+    size_t inner_start = start + 3u;
+    size_t end = len;
+    for (size_t i = inner_start; i + 2u < len; i++) {
+        if (buf[i] == 0xE2u && buf[i + 1u] == 0x81u && buf[i + 2u] == 0xA0u) {
+            end = i;
+            break;
+        }
+    }
+    if (end == len) return 0;
+    size_t inner_len = end - inner_start;
+    if (inner_len < 144u || (inner_len % 6u) != 0) return 0;
+    for (size_t i = inner_start; i < end; i += 3u) {
+        if (buf[i] != 0xEFu || buf[i + 1u] != 0xB8u || (buf[i + 2u] & 0xF0u) != 0x80u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Auto-unseals a VS-sealed .j9 file into a private 0700 temp directory.
+ * Returns 0 if not a VS-sealed .j9 file, 1 if unsealed into out_file, -1 on error. */
+static int fir_j9_unseal_to_temp(
+    const char *in_path,
+    const uint8_t seed[32],
+    char *out_file,
+    size_t out_file_cap,
+    char *out_dir,
+    size_t out_dir_cap
+) {
+    if (!in_path || !jud_has_ext_ci(in_path, ".j9")) return 0;
+    size_t sealed_len = 0;
+    uint8_t *sealed_buf = read_entire_file(in_path, &sealed_len);
+    if (!sealed_buf) return 0;
+    if (!fir_buf_has_j9_vs_marker(sealed_buf, sealed_len)) {
+        free(sealed_buf);
+        return 0;
+    }
+    if (judecca_fn_fir_forge_unseal_vs == NULL) {
+        fprintf(stderr, "error: forge-unseal is not linked in this binary\n");
+        free(sealed_buf);
+        return -1;
+    }
+
+    NativeMemoryContext ctx;
+    ctx_init(&ctx);
+    uint64_t h_sealed = ctx_alloc_bytes(&ctx, sealed_buf, sealed_len);
+    uint64_t h_seed = ctx_alloc_bytes(&ctx, seed, 32u);
+    free(sealed_buf);
+    if (h_sealed == UINT64_MAX || h_seed == UINT64_MAX) {
+        fprintf(stderr, "error: forge-unseal allocation failed\n");
+        ctx_destroy(&ctx);
+        return -1;
+    }
+
+    JudeccaRet r = call_judecca_2((void *)judecca_fn_fir_forge_unseal_vs, &ctx, h_sealed, h_seed);
+    if (r.rdx != 0) {
+        fprintf(stderr, "error: forge-unseal trapped: rdx=0x%llx\n", (unsigned long long)r.rdx);
+        ctx_destroy(&ctx);
+        return -1;
+    }
+    MemSlot *res = ctx_resolve(&ctx, r.rax);
+    if (!res) {
+        fprintf(stderr, "error: forge-unseal invalid handle\n");
+        ctx_destroy(&ctx);
+        return -1;
+    }
+
+    const char *ext = jud_requires_surface_norm("", res->data, (size_t)res->len) ? ".jds" : ".jud";
+    char dir_tmpl[] = "/tmp/jud_j9_XXXXXX";
+    char *tdir = mkdtemp(dir_tmpl);
+    if (!tdir) {
+        fprintf(stderr, "error: mkdtemp failed for .j9 unseal: %s\n", strerror(errno));
+        if (res->data && res->len > 0) fir_2fa_memzero(res->data, (size_t)res->len);
+        ctx_destroy(&ctx);
+        return -1;
+    }
+    int dn = snprintf(out_dir, out_dir_cap, "%s", tdir);
+    int fn = snprintf(out_file, out_file_cap, "%s/unsealed%s", tdir, ext);
+    if (dn < 0 || (size_t)dn >= out_dir_cap || fn < 0 || (size_t)fn >= out_file_cap) {
+        rmdir(tdir);
+        out_dir[0] = '\0';
+        out_file[0] = '\0';
+        if (res->data && res->len > 0) fir_2fa_memzero(res->data, (size_t)res->len);
+        ctx_destroy(&ctx);
+        fprintf(stderr, "error: .j9 temp path overflow\n");
+        return -1;
+    }
+
+    fir_register_active_tmp(out_file, out_dir,
+                            g_active_j9_tmp, sizeof(g_active_j9_tmp),
+                            g_active_j9_dir, sizeof(g_active_j9_dir));
+    int wr = write_entire_file(out_file, res->data, (size_t)res->len);
+    if (res->data && res->len > 0) fir_2fa_memzero(res->data, (size_t)res->len);
+    ctx_destroy(&ctx);
+    if (wr != 0) {
+        fir_wipe_and_unlink_async_safe(out_file);
+        rmdir(out_dir);
+        out_file[0] = '\0';
+        out_dir[0] = '\0';
+        g_active_j9_tmp[0] = '\0';
+        g_active_j9_dir[0] = '\0';
+        return -1;
+    }
+    return 1;
 }
 
 static int fir_is_valid_hex16(const char *s) {
@@ -1695,10 +1863,14 @@ int main(int argc, char **argv) {
     char sym_dict_tmp[512];
     char fbind_tmp[512];
     char fbind_dir[512];
+    char j9_tmp[512];
+    char j9_dir[512];
     char tfa_seed_hex[128];
     sym_dict_tmp[0] = '\0';
     fbind_tmp[0] = '\0';
     fbind_dir[0] = '\0';
+    j9_tmp[0] = '\0';
+    j9_dir[0] = '\0';
     tfa_seed_hex[0] = '\0';
     char *filtered_argv[128];
     int is_build_or_run_cmd = (strcmp(argv[1], "build") == 0 || strcmp(argv[1], "run") == 0);
@@ -1819,6 +1991,9 @@ int main(int argc, char **argv) {
         }
         if (!seed_str_opt && !tfa_vault && !tfa_discord) {
             const char *env_seed = getenv("JUDECCA_FORGE_SEED");
+            if (!env_seed || !env_seed[0]) {
+                env_seed = getenv("FIR_SEED");
+            }
             if (env_seed && env_seed[0]) {
                 seed_str_opt = env_seed;
                 seed_from_env = 1;
@@ -1899,6 +2074,34 @@ int main(int argc, char **argv) {
             fprintf(stderr, "error: input is @judecca-forge-bound; supply --seed, --2fa-local, or --2fa-discord\n");
             return 1;
         }
+        {
+            uint8_t active_seed32[32];
+            memset(active_seed32, 0, sizeof(active_seed32));
+            if (seed_str_opt && seed_str_opt[0] && fir_2fa_is_valid_hex64(seed_str_opt)) {
+                if (parse_seed32_hex(seed_str_opt, active_seed32) == 0) {
+                    memcpy(g_fir_shield_seed, active_seed32, 32u);
+                    g_fir_shield_seed_set = 1;
+                }
+            }
+            if (input_arg_idx >= 2) {
+                int j9_rc = fir_j9_unseal_to_temp(filtered_argv[input_arg_idx], active_seed32,
+                                                  j9_tmp, sizeof(j9_tmp),
+                                                  j9_dir, sizeof(j9_dir));
+                fir_2fa_memzero(active_seed32, sizeof(active_seed32));
+                if (j9_rc < 0) {
+                    fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
+                    fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
+                    fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                    fir_cleanup_tmp_file_and_dir(j9_tmp);
+                    return 1;
+                }
+                if (j9_rc == 1) {
+                    filtered_argv[input_arg_idx] = j9_tmp;
+                }
+            } else {
+                fir_2fa_memzero(active_seed32, sizeof(active_seed32));
+            }
+        }
         if (seed_str_opt && seed_str_opt[0]) {
             snprintf(g_fir_wasm_forge_seed, sizeof(g_fir_wasm_forge_seed), "%s", seed_str_opt);
             if (fir_2fa_is_valid_hex64(seed_str_opt)) {
@@ -1962,6 +2165,8 @@ int main(int argc, char **argv) {
         if (is_fir_mode) {
             int frc = cmd_build_fir(argc, argv);
             fir_2fa_memzero(g_fir_wasm_forge_seed, sizeof(g_fir_wasm_forge_seed));
+            fir_2fa_memzero(g_fir_shield_seed, sizeof(g_fir_shield_seed));
+            g_fir_shield_seed_set = 0;
             fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
             if (frc == 0 && (embed_note_text || embed_note_file)) {
                 char web_wasm_path[512];
@@ -2252,6 +2457,8 @@ int main(int argc, char **argv) {
             }
         }
         int brc = cmd_build_or_run(do_run, in_path, out_path, with_stdlib, entry_fn, print_result, explicit_seed, has_explicit_seed);
+        fir_2fa_memzero(g_fir_shield_seed, sizeof(g_fir_shield_seed));
+        g_fir_shield_seed_set = 0;
         if (brc == 0 && !do_run && out_path && (embed_note_text || embed_note_file)) {
             int erc = embed_note_file
                 ? fir_embed_note_from_file(out_path, embed_note_file)

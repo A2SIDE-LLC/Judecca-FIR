@@ -54,7 +54,7 @@ file hello.exe
 # hello.exe: PE32+ executable for MS Windows 6.00 (console), x86-64, 2 sections
 ```
 
-### Build & Play the 0-Line-C Pure `.jds` Galaga Arcade Game (~40 KB)
+### Build & Play the Pure `.jds` Galaga Arcade Game (No Hand-Written C, ~40 KB)
 ```bash
 make galaga
 ./galaga

@@ -1,13 +1,15 @@
 # FIR2 Shield & Server Lease (`FIRL:`)
 
-`--fir` compiles JUDECCA programs into standalone, protected native executables (~15–18 KB) for **Linux x86-64 (ELF64)** and **Windows x86-64 (PE32+ `.exe`)** — emitted directly by pure `.jud` modules (`compiler-self/fir_shield_self.jud` and `compiler-self/fir_pe_self.jud`) with **0% Rust and no LLVM or MinGW required**.
+`--fir` compiles JUDECCA programs into standalone, protected native executables (~15–18 KB) for **Linux x86-64 (ELF64)** (plus experimental/stub **Windows x86-64 PE32+ `.exe`** container output). The compiler core uses **0% Rust and 0 LLVM**; native Linux `--fir` builds lower code to temporary C (`0600`) and compile it using the system `cc` with `-fno-ident -Wl,--build-id=none` (`v1.4.3`).
 
 ## FIR2 Protection Architecture
 
-1. **Per-Function Encryption & Stack Wipe**: Every function payload is encrypted with **Speck128/128-CTR** and authenticated with a **64-bit Speck128 ARX MAC**. Functions are decrypted on demand into stack memory, executed, and wiped on return.
-2. **4-Share Algebraic Key Splitting**: The decryption key is never stored as a contiguous literal; it is reconstructed at runtime from 4 algebraic shares.
-3. **46-Handler Stateful MBA VM**: 23 VM operations × 2 polymorphic homophones = 46 shuffled handlers with `xorshift64*` rolling keystream state and Mixed Boolean-Arithmetic (MBA) expressions.
-4. **Decoy Vaults**: Argument-dependent decoy functions are interwoven with real code.
+1. **Encrypted Whole-Blob `FIR2` Container & Wipe**: `--fir` wraps the payload in an encrypted whole-blob `FIR2` container (decoded and wiped after execution; **not** yet per-function decryption).
+2. **4-Share Key Splitting**: The container key is split into 4 algebraic shares and reconstructed at runtime rather than stored as a contiguous literal.
+3. **46-Handler Polymorphic Stack-VM (`--shield=max`)**: Eligible functions are lowered into a per-build randomized 46-handler polymorphic stack-VM (permuted opcodes + XOR-stream-masked bytecode via `fir_poly_vm_build_map`) with MBA (Mixed Boolean-Arithmetic) and `volatile` split-constant encoding.
+4. **Decoy Paths**: Argument- and check-dependent decoy functions are interwoven with real code.
+
+> **Threat-model caveat:** Any self-contained offline binary executes in user space, so determined attackers with dynamic analysis or memory dumping can still inspect runtime behavior; `--shield=max` raises static/automated reversing cost rather than providing mathematically unbreakable DRM.
 
 ## Building Linux & Windows Executables (`judecca-selfhost 1.0.0`)
 
@@ -17,16 +19,16 @@
 ./app_linux
 ```
 
-### Windows PE32+ `.exe` (Direct Cross-Compile on Linux — No MinGW Required)
+### Windows PE32+ `.exe` (Experimental / Stub Container Output)
 ```bash
 ./judecca-selfhost build app.jds --fir --target windows-x86_64 -o app.exe
 file app.exe
 # app.exe: PE32+ executable for MS Windows 6.00 (console), x86-64, 2 sections
 ```
 
-## 2-of-2 Live Server Lease Binding (`firl-serve` + `--fir-lease`)
+## Live Server Lease Binding (`firl-serve` + `--fir-lease`)
 
-For online or licensed software where offline execution must be cryptographically impossible, bind the build to a live `FIRL:` TCP lease server:
+To gate execution on a live `FIRL:` TCP lease server (loopback/TLS-proxy deployment, protecting against casual offline reuse), bind the build to `firl-serve`. A future redesign (user-bound auth + non-static key shares) is planned for stronger online-only guarantees:
 
 ### Step 1: Start the `FIRL:` Lease Server
 ```bash

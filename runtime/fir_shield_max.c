@@ -342,6 +342,120 @@ int fir_poly_vm_print_fingerprint(uint64_t seed) {
     return 0;
 }
 
+/* Logical 46-opcode ISA for the polymorphic stack VM (permuted via fir_poly_vm_build_map). */
+typedef enum {
+    FPVM_NOP        = 0,
+    FPVM_PUSH_U64   = 1,  /* u64 LE */
+    FPVM_PUSH_U8    = 2,  /* u8 */
+    FPVM_PUSH_0     = 3,
+    FPVM_PUSH_1     = 4,
+    FPVM_LOAD_LOC   = 5,  /* u8 idx */
+    FPVM_STORE_LOC  = 6,  /* u8 idx */
+    FPVM_POP        = 7,
+    FPVM_DUP        = 8,
+    FPVM_SWAP       = 9,
+    FPVM_OVER       = 10,
+    FPVM_STMT_CAP   = 11,
+    FPVM_ADD        = 12,
+    FPVM_SUB        = 13,
+    FPVM_MUL        = 14,
+    FPVM_DIV        = 15,
+    FPVM_MOD        = 16,
+    FPVM_NEG        = 17,
+    FPVM_AND        = 18,
+    FPVM_OR         = 19,
+    FPVM_XOR        = 20,
+    FPVM_NOT        = 21,
+    FPVM_SHL        = 22,
+    FPVM_SHR        = 23,
+    FPVM_LAND       = 24,
+    FPVM_LOR        = 25,
+    FPVM_LNOT       = 26,
+    FPVM_EQ         = 27,
+    FPVM_NE         = 28,
+    FPVM_LT         = 29,
+    FPVM_LE         = 30,
+    FPVM_GT         = 31,
+    FPVM_GE         = 32,
+    FPVM_JMP        = 33, /* u32 LE target pc */
+    FPVM_JZ         = 34, /* u32 LE target pc */
+    FPVM_JNZ        = 35, /* u32 LE target pc */
+    FPVM_LOOP_BEGIN = 36, /* u32 LE end pc */
+    FPVM_LOOP_NEXT  = 37, /* u32 LE body pc */
+    FPVM_LOOP_BREAK = 38, /* u32 LE end pc */
+    FPVM_CALL_USER  = 39, /* u16 LE fn_idx, u8 argc, u8 has_ret */
+    FPVM_PRINT      = 40,
+    FPVM_RET        = 41,
+    FPVM_RET_VOID   = 42,
+    FPVM_ROT        = 43,
+    FPVM_INC        = 44,
+    FPVM_TRAP       = 45
+} FirPolyVmOp;
+
+typedef char fir_poly_vm_op_count_assert[(FPVM_TRAP + 1 == FIR_POLY_VM_OP_COUNT) ? 1 : -1];
+
+typedef struct {
+    uint64_t vm_seed;
+    uint64_t rng;
+    uint64_t masks[8];
+    uint8_t enc_op[FIR_POLY_VM_OP_COUNT];
+    uint8_t dec_op[FIR_POLY_VM_OP_COUNT];
+} FirPolyVmCtx;
+
+static uint64_t fir_poly_vm_rotl64(uint64_t x, unsigned r) {
+    r &= 63u;
+    return r ? ((x << r) | (x >> (64u - r))) : x;
+}
+
+static uint64_t fir_poly_vm_read_le64(const uint8_t *p) {
+    return ((uint64_t)p[0])       | ((uint64_t)p[1] << 8)  |
+           ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24) |
+           ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) |
+           ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+}
+
+static uint64_t fir_poly_vm_seed_from_bytes(const uint8_t seed32[32]) {
+    uint64_t w0 = fir_poly_vm_read_le64(seed32 + 0);
+    uint64_t w1 = fir_poly_vm_read_le64(seed32 + 8);
+    uint64_t w2 = fir_poly_vm_read_le64(seed32 + 16);
+    uint64_t w3 = fir_poly_vm_read_le64(seed32 + 24);
+    uint64_t st = w0 ^ 0x243F6A8885A308D3ULL;
+    st = fir_poly_splitmix64(&st) ^ w1;
+    st = fir_poly_splitmix64(&st) ^ w2;
+    st = fir_poly_splitmix64(&st) ^ w3;
+    return fir_poly_splitmix64(&st);
+}
+
+static uint8_t fir_poly_vm_ks_byte(uint64_t vm_seed, uint32_t fn_id, size_t pos) {
+    uint64_t h = vm_seed ^
+                 ((uint64_t)fn_id * 0xD6E8FEB86659FD93ULL) ^
+                 ((uint64_t)pos * 0xA0761D6478BD642FULL);
+    return (uint8_t)(fir_poly_splitmix64(&h) & 0xFFu);
+}
+
+static void fir_poly_vm_ctx_init(FirPolyVmCtx *ctx, const uint8_t seed32[32]) {
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->vm_seed = fir_poly_vm_seed_from_bytes(seed32);
+    ctx->rng = ctx->vm_seed ^ 0xB7E151628AED2A6AULL;
+    fir_poly_vm_build_map(ctx->vm_seed, ctx->enc_op, ctx->dec_op);
+    for (int i = 0; i < 8; i++) {
+        ctx->masks[i] = fir_poly_splitmix64(&ctx->rng);
+    }
+}
+
+static void fir_poly_vm_encode_const(FirPolyVmCtx *ctx, uint64_t val,
+                                     uint64_t *out_enc, uint32_t *out_idx,
+                                     uint64_t *out_salt) {
+    uint32_t idx = (uint32_t)(fir_poly_splitmix64(&ctx->rng) & 7u);
+    uint64_t salt = fir_poly_splitmix64(&ctx->rng);
+    uint64_t m = ctx->masks[idx];
+    unsigned r = (unsigned)((m ^ (m >> 17)) & 63u);
+    uint64_t t = val + (m ^ fir_poly_vm_rotl64(salt, 13u));
+    *out_enc = fir_poly_vm_rotl64(t, r) ^ (salt ^ m);
+    *out_idx = idx;
+    *out_salt = salt;
+}
+
 /* =========================================================================
  * 3. C Header Auto-FFI Binding Generator (`judeccaFIR bindgen`)
  * ========================================================================= */

@@ -961,10 +961,10 @@ static int firl_write_linux_runner_c(
         uint64_t m1[2] = { firl_rand_u64() | 1ULL, firl_rand_u64() | 1ULL };
         uint64_t a1[2] = { firl_rand_u64() | 1ULL, firl_rand_u64() | 1ULL };
         fprintf(f,
-            "static const uint64_t FIR_MK1[2] = { 0x%016llxULL, 0x%016llxULL };\n"
-            "static const uint64_t FIR_MK2[2] = { 0x%016llxULL, 0x%016llxULL };\n"
-            "static const uint64_t FIR_AK1[2] = { 0x%016llxULL, 0x%016llxULL };\n"
-            "static const uint64_t FIR_AK2[2] = { 0x%016llxULL, 0x%016llxULL };\n"
+            "static volatile const uint64_t FIR_MK1[2] = { 0x%016llxULL, 0x%016llxULL };\n"
+            "static volatile const uint64_t FIR_MK2[2] = { 0x%016llxULL, 0x%016llxULL };\n"
+            "static volatile const uint64_t FIR_AK1[2] = { 0x%016llxULL, 0x%016llxULL };\n"
+            "static volatile const uint64_t FIR_AK2[2] = { 0x%016llxULL, 0x%016llxULL };\n"
             "static const char FIR_LEASE_HOST[] = \"%s\";\n"
             "static const uint16_t FIR_LEASE_PORT = %uu;\n",
             (unsigned long long)(mask_k[0] ^ m1[0]), (unsigned long long)(mask_k[1] ^ m1[1]),
@@ -1711,17 +1711,20 @@ static int cmd_build_fir(int argc, char **argv) {
             }
         }
 
-        char *cc_argv[10];
+        char *cc_argv[13];
         cc_argv[0] = "cc";
         cc_argv[1] = "-O2";
         cc_argv[2] = "-g0";
         cc_argv[3] = "-s";
         cc_argv[4] = "-fPIE";
         cc_argv[5] = "-pie";
-        cc_argv[6] = "-o";
-        cc_argv[7] = (char *)out_path;
-        cc_argv[8] = tmp_c;
-        cc_argv[9] = NULL;
+        cc_argv[6] = "-fvisibility=hidden";
+        cc_argv[7] = "-fno-ident";
+        cc_argv[8] = "-Wl,--build-id=none";
+        cc_argv[9] = "-o";
+        cc_argv[10] = (char *)out_path;
+        cc_argv[11] = tmp_c;
+        cc_argv[12] = NULL;
         int rc = run_process(cc_argv);
         unlink(tmp_c);
         rmdir(tmp_dir);

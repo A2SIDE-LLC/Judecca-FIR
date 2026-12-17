@@ -18,7 +18,7 @@ When compiling with `--fir --with-stdlib`, the following built-ins are lowered d
 | `gui_sleep` | `gui_sleep(ms)` | Sleeps for `ms` milliseconds |
 | `gui_close` | `gui_close()` | Closes the window and releases framebuffer resources |
 
-### Pure `.jds` Galaga Example (0 Lines of C)
+### Pure `.jds` Galaga Example (No Hand-Written C)
 
 `examples/galaga.jds` is a complete 60 FPS Galaga arcade game written 100% in `.jds`:
 
