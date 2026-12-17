@@ -48,8 +48,8 @@ JDS
 ./hello_fir; echo "exit=$?"
 # exit=42
 
-# Cross-compile Windows PE32+ (.exe) directly on Linux — no MinGW needed!
-./judecca-selfhost build hello.jds --fir --target windows-x86_64 -o hello.exe
+# Emit experimental/stub Windows PE32+ (.exe) container on Linux (requires --allow-experimental-stub)
+./judecca-selfhost build hello.jds --fir --target windows-x86_64 --allow-experimental-stub -o hello.exe
 file hello.exe
 # hello.exe: PE32+ executable for MS Windows 6.00 (console), x86-64, 2 sections
 ```
@@ -76,7 +76,7 @@ make test
 | `judecca-selfhost fmt <file> [-w\|--write]` | Canonical `.jds` formatter |
 | `judecca-selfhost run <file> [--with-stdlib] [--function <name>] [--print-result]` | Compile & execute `.jds`/`.jai`/`.jud`/`.j9` |
 | `judecca-selfhost build <file> [--with-stdlib] [--function <name>] -o <out>` | Build native ELF64 executable (with optional 24-hostcall stdlib) |
-| `judecca-selfhost build <file> --fir [--target linux-x86_64\|windows-x86_64] [--fir-lease <host:port> --fir-key-hex <64-hex>] -o <out>` | Build FIR2 Speck128-protected Linux ELF64 or Windows PE32+ `.exe` |
+| `judecca-selfhost build <file> --fir [--target linux-x86_64\|windows-x86_64] [--allow-experimental-stub] [--fir-lease <host:port> --fir-key-hex <64-hex>] -o <out>` | Build FIR2 whole-blob Linux ELF64 (non-Linux native targets require `--allow-experimental-stub` and emit experimental/stub containers) |
 | `judecca-selfhost transpile <in> <jud\|j9\|ghost> <out>` | Losslessly convert between syntax tiers |
 | `judecca-selfhost forge-seal <real> <decoy> <seed64hex> <out.j9>` | Seal real source invisibly inside a runnable decoy `.j9` |
 | `judecca-selfhost forge-unseal <sealed.j9> <seed64hex> <out>` | Unseal `.j9` (real source on owner seed, decoy on any other seed) |

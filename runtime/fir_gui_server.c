@@ -28,6 +28,8 @@ typedef struct {
     int used;
     int state; /* 0 = pending, 1 = approved, 2 = denied */
     char id[32];
+    char poll_secret[33];
+    char peer_ip[64];
     char project[256];
     char host[128];
     time_t created;
@@ -48,6 +50,7 @@ typedef struct {
     int ttl;
     char share_hex[65];
     char admin_token[129];
+    char request_token[129];
     char self_exe[1024];
     FirGuiPending pending[FIR_GUI_MAX_PENDING];
     FirGuiHistory history[FIR_GUI_MAX_HISTORY];
@@ -327,6 +330,50 @@ static int fir_gui_check_auth(const char *headers, const char *expected_token) {
     return 0;
 }
 
+static int fir_gui_check_request_token(const char *headers, const char *hdr_end, const char *expected_token) {
+    if (!expected_token || expected_token[0] == '\0') return 1;
+    char tok[129];
+    if (fir_gui_get_header(headers, hdr_end, "X-Request-Token", tok, sizeof(tok)) != 1) {
+        fir_2fa_memzero(tok, sizeof(tok));
+        return 0;
+    }
+    int ok = fir_gui_ct_eq_str(tok, expected_token);
+    fir_2fa_memzero(tok, sizeof(tok));
+    return ok;
+}
+
+static int fir_gui_is_loopback_ip(const char *ip) {
+    if (!ip) return 0;
+    return (strcmp(ip, "127.0.0.1") == 0 || strcmp(ip, "::1") == 0);
+}
+
+static void fir_gui_effective_peer_ip(const char *headers, const char *hdr_end, const char *sock_ip, char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return;
+    const char *base = (sock_ip && sock_ip[0]) ? sock_ip : "unknown";
+    snprintf(out, out_cap, "%s", base);
+    const char *trust = getenv("FIR_GUI_TRUST_PROXY");
+    if (!trust || strcmp(trust, "1") != 0 || !fir_gui_is_loopback_ip(base)) {
+        return;
+    }
+    char fwd[256];
+    if (fir_gui_get_header(headers, hdr_end, "CF-Connecting-IP", fwd, sizeof(fwd)) != 1 &&
+        fir_gui_get_header(headers, hdr_end, "X-Forwarded-For", fwd, sizeof(fwd)) != 1) {
+        return;
+    }
+    char *comma = strchr(fwd, ',');
+    if (comma) *comma = '\0';
+    char *s = fwd;
+    while (*s == ' ' || *s == '\t') s++;
+    size_t slen = strlen(s);
+    while (slen > 0 && (s[slen - 1] == ' ' || s[slen - 1] == '\t')) s[--slen] = '\0';
+    if (slen == 0 || slen >= out_cap) return;
+    for (size_t i = 0; i < slen; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!isxdigit(c) && c != '.' && c != ':') return;
+    }
+    memcpy(out, s, slen + 1);
+}
+
 static int fir_gui_query_param(const char *query, const char *key, char *out, size_t out_cap) {
     if (!query || !key || !out || out_cap == 0) return -1;
     out[0] = '\0';
@@ -449,7 +496,7 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     "</style></head><body>",
 
     "<header>"
-    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.4.3 // CONTROL CENTER</span></div>"
+    "<div class=\"brand\"><span class=\"brand-mark\"></span><span>JUDECCA FIR</span><span class=\"ver\" id=\"verLbl\">v1.4.4 // CONTROL CENTER</span></div>"
     "<div class=\"top-right\">"
     "<span class=\"status-ind\" id=\"connInd\">CONNECTING</span>"
     "<div class=\"lang-sw\">"
@@ -611,7 +658,7 @@ static const char *const FIR_GUI_HTML_CHUNKS[] = {
     "    var pb=document.getElementById('pendBody'),ps=d.pending||[];\n"
     "    document.getElementById('pendCount').textContent=String(ps.length);\n"
     "    if(!ps.length){pb.innerHTML='<tr><td colspan=\"5\" class=\"empty\">'+esc(I18N[LANG].noPend)+'</td></tr>';}\n"
-    "    else{pb.innerHTML=ps.map(function(p){return '<tr><td>'+esc(p.id)+'</td><td>'+esc(p.project)+'</td><td>'+esc(p.host)+'</td><td>'+p.ttl_left+'s</td><td><button class=\"btn btn-ok btn-sm\" onclick=\"actReq(\\'approve\\',\\''+esc(p.id)+'\\')\">'+esc(I18N[LANG].approve)+'</button> <button class=\"btn btn-red btn-sm\" onclick=\"actReq(\\'deny\\',\\''+esc(p.id)+'\\')\">'+esc(I18N[LANG].deny)+'</button></td></tr>';}).join('');}\n"
+    "    else{pb.innerHTML=ps.map(function(p){return '<tr><td>'+esc(p.id)+'</td><td>'+esc(p.project)+'</td><td>'+esc(p.host)+(p.peer_ip?' ('+esc(p.peer_ip)+')':'')+'</td><td>'+p.ttl_left+'s</td><td><button class=\"btn btn-ok btn-sm\" onclick=\"actReq(\\'approve\\',\\''+esc(p.id)+'\\')\">'+esc(I18N[LANG].approve)+'</button> <button class=\"btn btn-red btn-sm\" onclick=\"actReq(\\'deny\\',\\''+esc(p.id)+'\\')\">'+esc(I18N[LANG].deny)+'</button></td></tr>';}).join('');}\n"
     "    var hb=document.getElementById('histBody'),hs=d.history||[];\n"
     "    if(!hs.length){hb.innerHTML='<tr><td colspan=\"5\" class=\"empty\">'+esc(I18N[LANG].noHist)+'</td></tr>';}\n"
     "    else{hb.innerHTML=hs.map(function(h){var cls=h.action==='approved'?'tag tag-ok':'tag tag-deny';var t=new Date((h.ts||0)*1000).toLocaleTimeString();return '<tr><td>'+esc(h.id)+'</td><td>'+esc(h.project)+'</td><td>'+esc(h.host)+'</td><td><span class=\"'+cls+'\">'+esc(h.action)+'</span></td><td>'+esc(t)+'</td></tr>';}).join('');}\n"
@@ -679,7 +726,12 @@ static void fir_gui_serve_index(int fd) {
  * Endpoint Handlers
  * ========================================================================= */
 
-static void fir_gui_handle_request_2fa(int fd, FirGuiState *st, const char *body) {
+static void fir_gui_handle_request_2fa(int fd, FirGuiState *st, const char *headers,
+                                       const char *hdr_end, const char *peer_ip, const char *body) {
+    if (!fir_gui_check_request_token(headers, hdr_end, st->request_token)) {
+        fir_gui_send_json(fd, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
+        return;
+    }
     fir_gui_prune_expired(st);
     int slot = -1;
     for (int i = 0; i < FIR_GUI_MAX_PENDING; i++) {
@@ -694,7 +746,10 @@ static void fir_gui_handle_request_2fa(int fd, FirGuiState *st, const char *body
     }
 
     uint8_t rnd[12];
-    if (fir_2fa_urandom(rnd, sizeof(rnd)) != 0) {
+    uint8_t psec[16];
+    if (fir_2fa_urandom(rnd, sizeof(rnd)) != 0 || fir_2fa_urandom(psec, sizeof(psec)) != 0) {
+        fir_2fa_memzero(rnd, sizeof(rnd));
+        fir_2fa_memzero(psec, sizeof(psec));
         fir_gui_send_json(fd, 500, "Internal Server Error", "{\"error\":\"rng_failed\"}");
         return;
     }
@@ -702,7 +757,10 @@ static void fir_gui_handle_request_2fa(int fd, FirGuiState *st, const char *body
     FirGuiPending *p = &st->pending[slot];
     memset(p, 0, sizeof(*p));
     fir_2fa_hex_encode(rnd, sizeof(rnd), p->id, sizeof(p->id));
+    fir_2fa_hex_encode(psec, sizeof(psec), p->poll_secret, sizeof(p->poll_secret));
     fir_2fa_memzero(rnd, sizeof(rnd));
+    fir_2fa_memzero(psec, sizeof(psec));
+    snprintf(p->peer_ip, sizeof(p->peer_ip), "%s", (peer_ip && peer_ip[0]) ? peer_ip : "unknown");
 
     if (!body || fir_2fa_json_get_string(body, "project", p->project, sizeof(p->project)) != 0 || !p->project[0]) {
         snprintf(p->project, sizeof(p->project), "judecca");
@@ -715,21 +773,45 @@ static void fir_gui_handle_request_2fa(int fd, FirGuiState *st, const char *body
     p->created = time(NULL);
     p->expires = p->created + (time_t)st->ttl;
 
-    char resp[128];
-    snprintf(resp, sizeof(resp), "{\"id\":\"%s\",\"ttl\":%d}", p->id, st->ttl);
+    char eip[128];
+    fir_gui_json_escape_ml(p->peer_ip, eip, sizeof(eip));
+    char resp[256];
+    snprintf(resp, sizeof(resp), "{\"id\":\"%s\",\"poll_secret\":\"%s\",\"peer_ip\":\"%s\",\"ttl\":%d}",
+             p->id, p->poll_secret, eip, st->ttl);
     fir_gui_send_json(fd, 200, "OK", resp);
+    fir_2fa_memzero(resp, sizeof(resp));
 }
 
-static void fir_gui_handle_poll_2fa(int fd, FirGuiState *st, const char *query) {
+static void fir_gui_handle_poll_2fa(int fd, FirGuiState *st, const char *headers, const char *hdr_end, const char *query) {
     fir_gui_prune_expired(st);
     char id[64];
     if (fir_gui_query_param(query, "id", id, sizeof(id)) != 0) {
         fir_gui_send_json(fd, 400, "Bad Request", "{\"status\":\"bad_request\"}");
         return;
     }
+    char poll_secret[128];
+    poll_secret[0] = '\0';
+    int has_secret = (fir_gui_query_param(query, "poll_secret", poll_secret, sizeof(poll_secret)) == 0 && poll_secret[0] != '\0');
+    if (!has_secret) {
+        has_secret = (fir_gui_get_header(headers, hdr_end, "X-Poll-Secret", poll_secret, sizeof(poll_secret)) == 1 && poll_secret[0] != '\0');
+    }
     for (int i = 0; i < FIR_GUI_MAX_PENDING; i++) {
         FirGuiPending *p = &st->pending[i];
         if (p->used && fir_gui_ct_eq_str(p->id, id)) {
+            if (has_secret) {
+                int sec_ok = fir_gui_ct_eq_str(p->poll_secret, poll_secret);
+                fir_2fa_memzero(poll_secret, sizeof(poll_secret));
+                if (!sec_ok) {
+                    fir_gui_send_json(fd, 403, "Forbidden", "{\"status\":\"forbidden\"}");
+                    return;
+                }
+            } else {
+                fir_2fa_memzero(poll_secret, sizeof(poll_secret));
+                if (st->request_token[0] != '\0') {
+                    fir_gui_send_json(fd, 403, "Forbidden", "{\"status\":\"forbidden\"}");
+                    return;
+                }
+            }
             if (p->state == 0) {
                 fir_gui_send_json(fd, 202, "Accepted", "{\"status\":\"pending\"}");
                 return;
@@ -747,6 +829,7 @@ static void fir_gui_handle_poll_2fa(int fd, FirGuiState *st, const char *query) 
             return;
         }
     }
+    fir_2fa_memzero(poll_secret, sizeof(poll_secret));
     fir_gui_send_json(fd, 404, "Not Found", "{\"status\":\"not_found\"}");
 }
 
@@ -784,7 +867,7 @@ static void fir_gui_handle_api_status(int fd, FirGuiState *st) {
     }
     size_t pos = 0;
     int wn = snprintf(buf + pos, cap - pos,
-                      "{\"version\":\"1.4.3\",\"share\":\"%s\",\"bind\":\"%s\","
+                      "{\"version\":\"1.4.4\",\"share\":\"%s\",\"bind\":\"%s\","
                       "\"port\":%d,\"ttl\":%d,\"pending\":[",
                       st->share_hex, st->bind_ip, st->port, st->ttl);
     fir_gui_buf_advance(&pos, cap, wn);
@@ -793,14 +876,15 @@ static void fir_gui_handle_api_status(int fd, FirGuiState *st) {
     for (int i = 0; i < FIR_GUI_MAX_PENDING && pos + 1024 < cap; i++) {
         FirGuiPending *p = &st->pending[i];
         if (p->used && p->state == 0) {
-            char ep[512], eh[256];
+            char ep[512], eh[256], eip[128];
             fir_gui_json_escape_ml(p->project, ep, sizeof(ep));
             fir_gui_json_escape_ml(p->host, eh, sizeof(eh));
+            fir_gui_json_escape_ml(p->peer_ip, eip, sizeof(eip));
             long left = (long)(p->expires - now);
             if (left < 0) left = 0;
             wn = snprintf(buf + pos, cap - pos,
-                          "%s{\"id\":\"%s\",\"project\":\"%s\",\"host\":\"%s\",\"ttl_left\":%ld}",
-                          first ? "" : ",", p->id, ep, eh, left);
+                          "%s{\"id\":\"%s\",\"project\":\"%s\",\"host\":\"%s\",\"peer_ip\":\"%s\",\"ttl_left\":%ld}",
+                          first ? "" : ",", p->id, ep, eh, eip, left);
             fir_gui_buf_advance(&pos, cap, wn);
             first = 0;
         }
@@ -1075,7 +1159,7 @@ static void fir_gui_handle_build(int fd, FirGuiState *st, const char *body) {
  * HTTP Request Reader & Router
  * ========================================================================= */
 
-static void fir_gui_handle_client(int cfd, FirGuiState *st) {
+static void fir_gui_handle_client(int cfd, FirGuiState *st, const char *sock_peer_ip) {
     struct timeval tv;
     tv.tv_sec = FIR_GUI_IO_TIMEOUT;
     tv.tv_usec = 0;
@@ -1304,11 +1388,13 @@ static void fir_gui_handle_client(int cfd, FirGuiState *st) {
         goto cleanup;
     }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/request") == 0) {
-        fir_gui_handle_request_2fa(cfd, st, body);
+        char eff_ip[64];
+        fir_gui_effective_peer_ip(headers, hdr_end, sock_peer_ip, eff_ip, sizeof(eff_ip));
+        fir_gui_handle_request_2fa(cfd, st, headers, hdr_end, eff_ip, body);
         goto cleanup;
     }
     if (strcmp(method, "GET") == 0 && strcmp(path, "/poll") == 0) {
-        fir_gui_handle_poll_2fa(cfd, st, query);
+        fir_gui_handle_poll_2fa(cfd, st, headers, hdr_end, query);
         goto cleanup;
     }
 
@@ -1449,6 +1535,12 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
         fir_2fa_memzero(sbytes, sizeof(sbytes));
     }
 
+    /* Optional request token for POST /request authentication (H7) */
+    const char *env_req_tok = getenv("JUDECCA_2FA_REQ_TOKEN");
+    if (env_req_tok && env_req_tok[0] != '\0' && strlen(env_req_tok) <= 128) {
+        snprintf(st.request_token, sizeof(st.request_token), "%s", env_req_tok);
+    }
+
     /* Admin token: env -> /dev/urandom (128-bit = 32-hex) */
     const char *env_tok = getenv("JUDECCA_2FA_ADMIN_TOKEN");
     if (env_tok && strlen(env_tok) >= 16 && strlen(env_tok) <= 128) {
@@ -1523,8 +1615,12 @@ static int fir_cmd_gui(int argc, char **argv, const char *self_exe) {
             if (errno == EINTR) continue;
             break;
         }
+        char peer_ip[64];
+        if (!inet_ntop(AF_INET, &cli.sin_addr, peer_ip, sizeof(peer_ip))) {
+            snprintf(peer_ip, sizeof(peer_ip), "unknown");
+        }
         fir_gui_set_cloexec(cfd);
-        fir_gui_handle_client(cfd, &st);
+        fir_gui_handle_client(cfd, &st, peer_ip);
         close(cfd);
     }
 

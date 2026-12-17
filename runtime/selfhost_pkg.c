@@ -14,6 +14,8 @@ extern void judecca_fn_pkg_parse_dep_line(void) __attribute__((weak));
 
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/file.h>
+#include <sys/wait.h>
 #include <time.h>
 
 #ifndef O_NOFOLLOW
@@ -24,6 +26,8 @@ extern void judecca_fn_pkg_parse_dep_line(void) __attribute__((weak));
 #define PKG_TAR_MAX_ENTRIES      2048
 #define PKG_MAX_USERS            4096
 #define PKG_REGISTER_MAX_BODY    512U
+#define PKG_SERVE_MAX_CHILDREN   32
+#define PKG_SERVE_HDR_TIMEOUT_S  2
 
 static int g_pkg_allow_unsigned = 0;
 
@@ -1433,7 +1437,7 @@ static int pkg_https_request_curl(
     argv[argc++] = "-X";
     argv[argc++] = (char *)method;
     argv[argc++] = "-A";
-    argv[argc++] = "styx/1.4.3";
+    argv[argc++] = "styx/1.4.4";
     argv[argc++] = "-D";
     argv[argc++] = hdr_tmp;
     argv[argc++] = "-o";
@@ -1641,7 +1645,7 @@ static int pkg_http_request(
     snprintf(line, sizeof(line),
              "%s %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
-             "User-Agent: styx/1.4.3\r\n"
+             "User-Agent: styx/1.4.4\r\n"
              "Connection: close\r\n",
              method, full_path, host, port);
     sb_append_cstr(&req, line);
@@ -2233,6 +2237,28 @@ static int pkg_resolve_caller_identity(
 /* Forward declaration so server PUT /pkg/<name> can run the C USTAR tar validator before publishing. */
 static int pkg_validate_tar_archive(const char *tgz_path);
 
+static int pkg_serve_lock_acquire(const char *reg_dir) {
+    char lock_path[4608];
+    int ln = snprintf(lock_path, sizeof(lock_path), "%s/.registry.lock", reg_dir);
+    if (ln <= 0 || (size_t)ln >= sizeof(lock_path)) return -1;
+    int lfd = open(lock_path, O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
+    if (lfd < 0) return -1;
+    while (flock(lfd, LOCK_EX) < 0) {
+        if (errno != EINTR) {
+            close(lfd);
+            return -1;
+        }
+    }
+    return lfd;
+}
+
+static void pkg_serve_lock_release(int lfd) {
+    if (lfd >= 0) {
+        (void)flock(lfd, LOCK_UN);
+        close(lfd);
+    }
+}
+
 static void pkg_serve_handle_client(
     int client_fd,
     const char *reg_dir,
@@ -2240,9 +2266,11 @@ static void pkg_serve_handle_client(
     const char *a2id_url,
     int disable_register
 ) {
-    double deadline = pkg_monotonic_sec() + 10.0;
+    double now_sec = pkg_monotonic_sec();
+    double hdr_deadline = now_sec + (double)PKG_SERVE_HDR_TIMEOUT_S;
+    double deadline = now_sec + 10.0;
     struct timeval tv;
-    tv.tv_sec = 10;
+    tv.tv_sec = PKG_SERVE_HDR_TIMEOUT_S;
     tv.tv_usec = 0;
     setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -2253,13 +2281,16 @@ static void pkg_serve_handle_client(
     int found_sep = 0;
 
     while (received < PKG_HTTP_MAX_HEADERS) {
-        if (pkg_monotonic_sec() > deadline) {
+        if (pkg_monotonic_sec() > hdr_deadline) {
             pkg_serve_send_json(client_fd, 408, "Request Timeout", "{\"error\":\"request deadline exceeded\"}");
             return;
         }
         ssize_t n = recv(client_fd, hdr_buf + received, PKG_HTTP_MAX_HEADERS - received, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                pkg_serve_send_json(client_fd, 408, "Request Timeout", "{\"error\":\"request deadline exceeded\"}");
+            }
             return;
         }
         if (n == 0) break;
@@ -2534,6 +2565,14 @@ static void pkg_serve_handle_client(
                                     "{\"ok\":false,\"error\":\"package owned by another publisher\"}");
                 return;
             }
+            char req_ver[64];
+            pkg_sanitize_version(ver_hdr, req_ver, sizeof(req_ver));
+            if (tar_exists && has_existing_meta && strcmp(existing_ver, req_ver) == 0) {
+                fir_2fa_memzero(auth_hdr, sizeof(auth_hdr));
+                pkg_serve_send_json(client_fd, 409, "Conflict",
+                                    "{\"ok\":false,\"error\":\"version already published; overwrite is forbidden\"}");
+                return;
+            }
             route = PKG_ROUTE_PKG_PUT;
         } else {
             fir_2fa_memzero(auth_hdr, sizeof(auth_hdr));
@@ -2626,7 +2665,11 @@ static void pkg_serve_handle_client(
         char handle[64] = {0};
         int existing_users = 0;
         int hexists = 0;
-        if (!pkg_extract_register_handle(body, body_len, handle, sizeof(handle)) || !pkg_validate_handle(handle)) {
+        int rlock = pkg_serve_lock_acquire(reg_dir);
+        if (rlock < 0) {
+            pkg_serve_send_json(client_fd, 500, "Internal Server Error",
+                                "{\"ok\":false,\"error\":\"failed to lock registry\"}");
+        } else if (!pkg_extract_register_handle(body, body_len, handle, sizeof(handle)) || !pkg_validate_handle(handle)) {
             pkg_serve_send_json(client_fd, 400, "Bad Request",
                                 "{\"ok\":false,\"error\":\"invalid handle (2..32 chars of [a-z0-9_-])\"}");
         } else if ((hexists = pkg_users_handle_exists(reg_dir, handle, &existing_users)) < 0) {
@@ -2666,6 +2709,7 @@ static void pkg_serve_handle_client(
                 }
             }
         }
+        pkg_serve_lock_release(rlock);
     } else if (route == PKG_ROUTE_PKG_GET) {
         char tar_path[4608];
         char meta_path[4608];
@@ -2759,13 +2803,38 @@ static void pkg_serve_handle_client(
             return;
         }
 
-        if (lstat(tar_path, &dst_st) == 0 && !S_ISREG(dst_st.st_mode)) {
+        int plock = pkg_serve_lock_acquire(reg_dir);
+        if (plock < 0) {
+            (void)unlink(staged_tar);
+            pkg_serve_send_json(client_fd, 500, "Internal Server Error", "{\"error\":\"failed to lock registry\"}");
+            free(body);
+            return;
+        }
+        char safe_ver[64];
+        pkg_sanitize_version(ver_hdr, safe_ver, sizeof(safe_ver));
+        int dst_exists = (lstat(tar_path, &dst_st) == 0);
+        if (dst_exists && !S_ISREG(dst_st.st_mode)) {
+            pkg_serve_lock_release(plock);
             (void)unlink(staged_tar);
             pkg_serve_send_json(client_fd, 500, "Internal Server Error", "{\"error\":\"corrupt package storage\"}");
             free(body);
             return;
         }
+        char cur_ver[64], cur_dig[128], cur_owner[128];
+        size_t cur_sz = 0;
+        int cur_has_meta = (pkg_meta_read(meta_path, cur_ver, sizeof(cur_ver),
+                                          cur_dig, sizeof(cur_dig), &cur_sz,
+                                          cur_owner, sizeof(cur_owner)) == 0);
+        if (dst_exists && cur_has_meta && strcmp(cur_ver, safe_ver) == 0) {
+            pkg_serve_lock_release(plock);
+            (void)unlink(staged_tar);
+            pkg_serve_send_json(client_fd, 409, "Conflict",
+                                "{\"ok\":false,\"error\":\"version already published; overwrite is forbidden\"}");
+            free(body);
+            return;
+        }
         if (rename(staged_tar, tar_path) != 0) {
+            pkg_serve_lock_release(plock);
             (void)unlink(staged_tar);
             pkg_serve_send_json(client_fd, 500, "Internal Server Error", "{\"error\":\"failed to store package\"}");
             free(body);
@@ -2773,17 +2842,19 @@ static void pkg_serve_handle_client(
         }
 
         const char *stored_owner = caller_id;
-        if (has_existing_meta && existing_owner[0] != '\0' && strcmp(caller_id, "admin") == 0) {
+        if (cur_has_meta && cur_owner[0] != '\0' && strcmp(caller_id, "admin") == 0) {
+            stored_owner = cur_owner;
+        } else if (has_existing_meta && existing_owner[0] != '\0' && strcmp(caller_id, "admin") == 0) {
             stored_owner = existing_owner;
         }
 
-        char safe_ver[64];
-        pkg_sanitize_version(ver_hdr, safe_ver, sizeof(safe_ver));
         if (pkg_meta_write(meta_path, safe_ver, computed_dig, body_len, stored_owner) != 0) {
+            pkg_serve_lock_release(plock);
             pkg_serve_send_json(client_fd, 500, "Internal Server Error", "{\"error\":\"failed to store metadata\"}");
             free(body);
             return;
         }
+        pkg_serve_lock_release(plock);
 
         char resp_json[512];
         snprintf(resp_json, sizeof(resp_json),
@@ -4050,16 +4121,48 @@ static int cmd_pkg_serve(int argc, char **argv) {
     fflush(stdout);
 
     int handled = 0;
+    int active_children = 0;
     while (max_requests <= 0 || handled < max_requests) {
+        while (waitpid(-1, NULL, WNOHANG) > 0) {
+            if (active_children > 0) active_children--;
+        }
         int client_fd = accept(listen_fd, NULL, NULL);
         if (client_fd < 0) {
             if (errno == EINTR) continue;
             perror("accept");
             break;
         }
-        pkg_serve_handle_client(client_fd, reg_dir, token, a2id_url, disable_register);
+        while (waitpid(-1, NULL, WNOHANG) > 0) {
+            if (active_children > 0) active_children--;
+        }
+        if (active_children >= PKG_SERVE_MAX_CHILDREN) {
+            pkg_serve_send_json(client_fd, 503, "Service Unavailable", "{\"error\":\"too many concurrent connections\"}");
+            close(client_fd);
+            continue;
+        }
+        pid_t pid = fork();
+        if (pid < 0) {
+            pkg_serve_send_json(client_fd, 503, "Service Unavailable", "{\"error\":\"server busy\"}");
+            close(client_fd);
+            continue;
+        }
+        if (pid == 0) {
+            close(listen_fd);
+            pkg_serve_handle_client(client_fd, reg_dir, token, a2id_url, disable_register);
+            close(client_fd);
+            fir_2fa_memzero(token_buf, sizeof(token_buf));
+            _exit(0);
+        }
         close(client_fd);
+        active_children++;
         handled++;
+    }
+    while (active_children > 0) {
+        if (waitpid(-1, NULL, 0) > 0) {
+            active_children--;
+        } else if (errno != EINTR) {
+            break;
+        }
     }
 
     close(listen_fd);
@@ -4200,6 +4303,11 @@ static int cmd_pkg_publish(int argc, char **argv) {
     }
     if (resp.status_code == 403) {
         fprintf(stderr, "E5013: package owned by another publisher (HTTP 403 Forbidden)\n");
+        pkg_http_response_free(&resp);
+        return 1;
+    }
+    if (resp.status_code == 409) {
+        fprintf(stderr, "E5015: version already published (HTTP 409 Conflict)\n");
         pkg_http_response_free(&resp);
         return 1;
     }

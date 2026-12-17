@@ -83,15 +83,6 @@ static uint64_t firl_web_fnv1a64(const char *s) {
     return h;
 }
 
-static uint64_t fir_proof_mix(uint64_t x) {
-    x ^= x >> 30;
-    x *= 0xbf58476d1ce4e5b9ULL;
-    x ^= x >> 27;
-    x *= 0x94d049bb133111ebULL;
-    x ^= x >> 31;
-    return x;
-}
-
 typedef struct {
     uint64_t nonce;
     uint64_t client_key;
@@ -121,8 +112,10 @@ typedef struct {
     uint64_t share_lo;
     uint64_t share_hi;
     uint64_t secret_salt;
+    uint8_t proof_secret[32];
     char allowed_origin[512];
     char trust_proxy_header[128];
+    int trust_proxy;
     uint8_t proxy_secret_hash[32];
     char proxy_secret[256];
     size_t proxy_secret_len;
@@ -143,6 +136,36 @@ static int firl_web_hex_nibble(char ch) {
     if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
     if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
     return -1;
+}
+
+static int firl_web_parse_hex32_strict(const char *hex, uint8_t out[32]) {
+    if (!hex || !out) return -1;
+    if (strlen(hex) != 64u) return -1;
+    for (size_t i = 0; i < 32u; i++) {
+        int hi = firl_web_hex_nibble(hex[i * 2u]);
+        int lo = firl_web_hex_nibble(hex[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
+}
+
+static int firl_web_rand_bytes(uint8_t *dst, size_t len) {
+    if (!dst || len == 0) return -1;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return -1;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t r = read(fd, dst + got, len - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    return (got == len) ? 0 : -1;
 }
 
 /*
@@ -758,6 +781,55 @@ static int firl_web_parse_json_u64(const char *body, const char *key, uint64_t *
     return 0;
 }
 
+/*
+ * Quote-aware top-level JSON object key scanner for string fields (e.g. "proof").
+ * Returns: 1 if found and copied as a JSON string, 0 if key absent, -1 if malformed/non-string/too-long/duplicate.
+ */
+static int firl_web_parse_json_str(const char *body, const char *key, char *out, size_t out_cap) {
+    if (!body || !key || !out || out_cap == 0) return -1;
+    const char *p = firl_web_json_skip_ws(body);
+    if (*p != '{') return -1;
+    p = firl_web_json_skip_ws(p + 1);
+    if (*p == '}') return 0;
+
+    int found = 0;
+    while (*p) {
+        p = firl_web_json_skip_ws(p);
+        if (*p != '"') return -1;
+        char kbuf[64];
+        p = firl_web_json_scan_string(p, kbuf, sizeof(kbuf));
+        if (!p) return -1;
+        p = firl_web_json_skip_ws(p);
+        if (*p != ':') return -1;
+        p = firl_web_json_skip_ws(p + 1);
+        if (!*p) return -1;
+
+        if (strcmp(kbuf, key) == 0) {
+            if (found) return -1; /* duplicate key rejected */
+            if (*p != '"') return -1; /* non-string (e.g. legacy numeric proof) */
+            p = firl_web_json_scan_string(p, out, out_cap);
+            if (!p) return -1;
+            found = 1;
+        } else {
+            p = firl_web_json_skip_value(p);
+            if (!p) return -1;
+        }
+
+        p = firl_web_json_skip_ws(p);
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p == '}') {
+            p = firl_web_json_skip_ws(p + 1);
+            if (*p != '\0') return -1;
+            return found ? 1 : 0;
+        }
+        return -1;
+    }
+    return -1;
+}
+
 static void firl_web_send_all(int fd, const char *data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
@@ -942,8 +1014,8 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
         }
     }
 
-    /* Extract client IP (IPv4 or IPv6) from trusted proxy header when TCP peer is 127.0.0.1 */
-    if (tcp_peer_ip == INADDR_LOOPBACK && st->trust_proxy_header[0] != '\0') {
+    /* Extract client IP (IPv4 or IPv6) from trusted proxy header ONLY when FIRL_TRUST_PROXY=1 and TCP peer is 127.0.0.1 */
+    if (st->trust_proxy && tcp_peer_ip == INADDR_LOOPBACK && st->trust_proxy_header[0] != '\0') {
         int ph_cnt = firl_web_count_header(req, hdr_len, st->trust_proxy_header);
         if (ph_cnt > 1) {
             (void)firl_web_check_rate_limit(st, client_key, now);
@@ -1038,17 +1110,41 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
             firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL, "{\"error\":\"missing_nonce\"}");
             return;
         }
-        uint64_t req_proof = 0;
-        if (!firl_web_parse_json_u64(req_body, "proof", &req_proof)) {
+        char proof_hex[80];
+        memset(proof_hex, 0, sizeof(proof_hex));
+        int pr = firl_web_parse_json_str(req_body, "proof", proof_hex, sizeof(proof_hex));
+        if (pr == 0) {
             firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL, "{\"error\":\"missing_proof\"}");
             return;
         }
+        uint8_t req_mac[32];
+        if (pr < 0 || firl_web_parse_hex32_strict(proof_hex, req_mac) != 0) {
+            fir_2fa_memzero(proof_hex, sizeof(proof_hex));
+            firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL, "{\"error\":\"invalid_proof\"}");
+            return;
+        }
+        fir_2fa_memzero(proof_hex, sizeof(proof_hex));
         const char *proof_origin = (strcmp(st->allowed_origin, "*") == 0)
             ? (origin_hdr[0] ? origin_hdr : "*")
             : st->allowed_origin;
-        uint64_t origin_hash = firl_web_fnv1a64(proof_origin);
-        uint64_t expected_proof = fir_proof_mix(nonce ^ origin_hash);
-        if (!fir_2fa_ct_eq((const uint8_t *)&expected_proof, (const uint8_t *)&req_proof, sizeof(expected_proof))) {
+        size_t origin_len = strlen(proof_origin);
+        uint8_t msg[600];
+        if (origin_len > sizeof(msg) - 29u) {
+            fir_2fa_memzero(req_mac, sizeof(req_mac));
+            firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL, "{\"error\":\"invalid_proof\"}");
+            return;
+        }
+        memcpy(msg, "JUDECCA-WEB-LEASE-V2\0", 21u);
+        for (int k = 0; k < 8; k++) {
+            msg[21 + k] = (uint8_t)((nonce >> (k * 8)) & 0xffu);
+        }
+        memcpy(msg + 29u, proof_origin, origin_len);
+        uint8_t expected_mac[32];
+        fir_2fa_hmac_sha256(st->proof_secret, 32u, msg, 29u + origin_len, expected_mac);
+        int proof_ok = fir_2fa_ct_eq(expected_mac, req_mac, 32u);
+        fir_2fa_memzero(expected_mac, sizeof(expected_mac));
+        fir_2fa_memzero(req_mac, sizeof(req_mac));
+        if (!proof_ok) {
             firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL, "{\"error\":\"invalid_proof\"}");
             return;
         }
@@ -1095,6 +1191,10 @@ int cmd_firl_web_serve(int argc, char **argv) {
     int have_cli_key = 0;
     int cli_key_overflow = 0;
     const char *key_file = NULL;
+    char proof_buf[128];
+    memset(proof_buf, 0, sizeof(proof_buf));
+    int have_cli_proof = 0;
+    int cli_proof_overflow = 0;
 
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
@@ -1129,11 +1229,24 @@ int cmd_firl_web_serve(int argc, char **argv) {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
             have_cli_key = 0;
             cli_key_overflow = 0;
+        } else if (strcmp(argv[i], "--proof-secret") == 0 && i + 1 < argc) {
+            char *parg = argv[++i];
+            size_t plen = strlen(parg);
+            if (plen < sizeof(proof_buf)) {
+                memcpy(proof_buf, parg, plen + 1u);
+                cli_proof_overflow = 0;
+            } else {
+                proof_buf[0] = '\0';
+                cli_proof_overflow = 1;
+            }
+            fir_2fa_memzero(parg, plen);
+            have_cli_proof = 1;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
+            fir_2fa_memzero(proof_buf, sizeof(proof_buf));
             printf("Usage: firl-web-serve [--bind 127.0.0.1] [--port 9460] --origin <https://app.example.com> "
                    "[--allow-wildcard-origin] [--trust-proxy-header <hdr>] [--ttl 5] [--rate-limit 20] "
-                   "[--key-hex <32-or-64-hex> | --key-file <path>]\n");
+                   "[--key-hex <32-or-64-hex> | --key-file <path>] [--proof-secret <64-hex>]\n");
             return 0;
         } else if (argv[i][0] == '-') {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
@@ -1222,8 +1335,45 @@ int cmd_firl_web_serve(int argc, char **argv) {
     }
     fir_2fa_memzero(key_buf, sizeof(key_buf));
 
+    uint8_t proof_secret[32];
+    memset(proof_secret, 0, sizeof(proof_secret));
+    if (have_cli_proof) {
+        if (cli_proof_overflow || firl_web_parse_hex32_strict(proof_buf, proof_secret) != 0) {
+            fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+            fir_2fa_memzero(proof_secret, sizeof(proof_secret));
+            fir_2fa_memzero(&share_lo, sizeof(share_lo));
+            fir_2fa_memzero(&share_hi, sizeof(share_hi));
+            fprintf(stderr, "firl-web-serve: --proof-secret must be 64 hex characters\n");
+            return 2;
+        }
+    } else {
+        const char *env_p = getenv("FIRL_PROOF_SECRET");
+        if (env_p && env_p[0] != '\0') {
+            if (firl_web_parse_hex32_strict(env_p, proof_secret) != 0) {
+                fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(proof_secret, sizeof(proof_secret));
+                fir_2fa_memzero(&share_lo, sizeof(share_lo));
+                fir_2fa_memzero(&share_hi, sizeof(share_hi));
+                fprintf(stderr, "firl-web-serve: FIRL_PROOF_SECRET must be 64 hex characters\n");
+                return 2;
+            }
+        } else {
+            if (firl_web_rand_bytes(proof_secret, sizeof(proof_secret)) != 0) {
+                fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(proof_secret, sizeof(proof_secret));
+                fir_2fa_memzero(&share_lo, sizeof(share_lo));
+                fir_2fa_memzero(&share_hi, sizeof(share_hi));
+                fprintf(stderr, "firl-web-serve: fatal: failed to generate proof secret from /dev/urandom\n");
+                return 1;
+            }
+            fprintf(stderr, "[firl-web] no FIRL_PROOF_SECRET set; generated ephemeral per-process proof secret\n");
+        }
+    }
+    fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+
     const char *proxy_secret_env = getenv("FIRL_PROXY_SECRET");
     if (proxy_secret_env && strlen(proxy_secret_env) >= 256u) {
+        fir_2fa_memzero(proof_secret, sizeof(proof_secret));
         fir_2fa_memzero(&share_lo, sizeof(share_lo));
         fir_2fa_memzero(&share_hi, sizeof(share_hi));
         fprintf(stderr, "firl-web-serve: FIRL_PROXY_SECRET exceeds maximum length (255 bytes)\n");
@@ -1232,6 +1382,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
 
     FirlWebState *st = (FirlWebState *)calloc(1, sizeof(FirlWebState));
     if (!st) {
+        fir_2fa_memzero(proof_secret, sizeof(proof_secret));
         fir_2fa_memzero(&share_lo, sizeof(share_lo));
         fir_2fa_memzero(&share_hi, sizeof(share_hi));
         fprintf(stderr, "firl-web-serve: out of memory\n");
@@ -1240,13 +1391,21 @@ int cmd_firl_web_serve(int argc, char **argv) {
 
     st->share_lo = share_lo;
     st->share_hi = share_hi;
+    memcpy(st->proof_secret, proof_secret, sizeof(st->proof_secret));
+    fir_2fa_memzero(proof_secret, sizeof(proof_secret));
     fir_2fa_memzero(&share_lo, sizeof(share_lo));
     fir_2fa_memzero(&share_hi, sizeof(share_hi));
 
     st->secret_salt = firl_web_rand64();
     snprintf(st->allowed_origin, sizeof(st->allowed_origin), "%s", origin);
+    const char *trust_proxy_env = getenv("FIRL_TRUST_PROXY");
+    st->trust_proxy = (trust_proxy_env && strcmp(trust_proxy_env, "1") == 0) ? 1 : 0;
     if (trust_proxy_header) {
         snprintf(st->trust_proxy_header, sizeof(st->trust_proxy_header), "%s", trust_proxy_header);
+        if (!st->trust_proxy) {
+            fprintf(stderr, "firl-web-serve: warning: --trust-proxy-header '%s' ignored unless FIRL_TRUST_PROXY=1\n",
+                    trust_proxy_header);
+        }
     }
     if (proxy_secret_env && proxy_secret_env[0] != '\0') {
         st->proxy_secret_len = strlen(proxy_secret_env);

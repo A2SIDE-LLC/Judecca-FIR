@@ -54,6 +54,7 @@
 #define FIR_2FA_V2_DEFAULT_ROUNDS   600000u
 #define FIR_2FA_V2_MIN_ROUNDS       200000u
 #define FIR_2FA_V2_MAX_ROUNDS       10000000u
+#define FIR_2FA_MIN_PIN_LEN         8u
 
 /* =========================================================================
  * Constant-time helpers & secure memory wiping
@@ -989,11 +990,15 @@ cleanup:
 int fir_2fa_init_vault(const char *vault_path, const char *label, const char *pin,
                        char *out_uri, size_t uri_cap,
                        char *out_seed_hex, size_t seed_cap) {
-    if (!vault_path || !label || !pin || pin[0] == '\0' || !out_uri || uri_cap == 0 || !out_seed_hex || seed_cap < 65u) {
+    if (!vault_path || !label || !pin || !out_uri || uri_cap == 0 || !out_seed_hex || seed_cap < 65u) {
         return -1;
     }
     out_uri[0] = '\0';
     out_seed_hex[0] = '\0';
+    if (strlen(pin) < FIR_2FA_MIN_PIN_LEN) {
+        fprintf(stderr, "2FA PIN must be at least %u characters\n", (unsigned)FIR_2FA_MIN_PIN_LEN);
+        return -1;
+    }
 
     uint8_t totp_secret[FIR_2FA_TOTP_SECRET_LEN];
     uint8_t forge_seed[FIR_2FA_SEED_LEN];
@@ -1476,7 +1481,7 @@ static int fir_2fa_json_get_string(const char *json, const char *key, char *out,
 
 static int fir_2fa_http_request(const char *host, const char *port,
                                 const char *method, const char *path,
-                                const char *body,
+                                const char *extra_hdr, const char *body,
                                 int *out_status, char *resp_body, size_t resp_cap) {
     struct addrinfo hints;
     struct addrinfo *res = NULL;
@@ -1513,6 +1518,7 @@ static int fir_2fa_http_request(const char *host, const char *port,
     int is_ipv6 = (strchr(host, ':') != NULL);
     const char *hl = is_ipv6 ? "[" : "";
     const char *hr = is_ipv6 ? "]" : "";
+    const char *ehdr = extra_hdr ? extra_hdr : "";
     int req_len;
     if (body && body_len > 0) {
         req_len = snprintf(req, sizeof(req),
@@ -1520,17 +1526,19 @@ static int fir_2fa_http_request(const char *host, const char *port,
                            "Host: %s%s%s:%s\r\n"
                            "Content-Type: application/json\r\n"
                            "Content-Length: %zu\r\n"
+                           "%s"
                            "Connection: close\r\n"
                            "\r\n"
                            "%s",
-                           method, path, hl, host, hr, port, body_len, body);
+                           method, path, hl, host, hr, port, body_len, ehdr, body);
     } else {
         req_len = snprintf(req, sizeof(req),
                            "%s %s HTTP/1.0\r\n"
                            "Host: %s%s%s:%s\r\n"
+                           "%s"
                            "Connection: close\r\n"
                            "\r\n",
-                           method, path, hl, host, hr, port);
+                           method, path, hl, host, hr, port, ehdr);
     }
     if (req_len < 0 || (size_t)req_len >= sizeof(req)) {
         close(sock);
@@ -1662,10 +1670,28 @@ int fir_2fa_request_discord(const char *bridge_host_port, const char *project_la
                      esc_proj, esc_host);
     if (n < 0 || (size_t)n >= sizeof(req_body)) return -1;
 
+    char req_hdr[192];
+    req_hdr[0] = '\0';
+    const char *req_tok = getenv("JUDECCA_2FA_REQ_TOKEN");
+    if (req_tok && req_tok[0] != '\0') {
+        size_t tlen = strlen(req_tok);
+        if (tlen > 128u || strchr(req_tok, '\r') || strchr(req_tok, '\n')) {
+            return -1;
+        }
+        n = snprintf(req_hdr, sizeof(req_hdr), "X-Request-Token: %s\r\n", req_tok);
+        if (n < 0 || (size_t)n >= sizeof(req_hdr)) {
+            fir_2fa_memzero(req_hdr, sizeof(req_hdr));
+            return -1;
+        }
+    }
+
     int status = 0;
     char resp[1024];
-    if (fir_2fa_http_request(host, port, "POST", "/request", req_body,
-                             &status, resp, sizeof(resp)) != 0) {
+    int hrc = fir_2fa_http_request(host, port, "POST", "/request",
+                                   req_hdr[0] ? req_hdr : NULL, req_body,
+                                   &status, resp, sizeof(resp));
+    fir_2fa_memzero(req_hdr, sizeof(req_hdr));
+    if (hrc != 0) {
         return -1;
     }
     if (status < 200 || status >= 300) {
@@ -1674,26 +1700,48 @@ int fir_2fa_request_discord(const char *bridge_host_port, const char *project_la
     }
 
     char req_id[128];
+    char poll_secret[128];
+    poll_secret[0] = '\0';
     if (fir_2fa_json_get_string(resp, "id", req_id, sizeof(req_id)) != 0 || req_id[0] == '\0') {
         fir_2fa_memzero(resp, sizeof(resp));
         return -1;
     }
+    (void)fir_2fa_json_get_string(resp, "poll_secret", poll_secret, sizeof(poll_secret));
     fir_2fa_memzero(resp, sizeof(resp));
 
     for (size_t i = 0; req_id[i] != '\0'; i++) {
         unsigned char c = (unsigned char)req_id[i];
-        if (!isalnum(c) && c != '-' && c != '_') return -1;
+        if (!isalnum(c) && c != '-' && c != '_') {
+            fir_2fa_memzero(poll_secret, sizeof(poll_secret));
+            return -1;
+        }
+    }
+    for (size_t i = 0; poll_secret[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)poll_secret[i];
+        if (!isalnum(c) && c != '-' && c != '_') {
+            fir_2fa_memzero(poll_secret, sizeof(poll_secret));
+            return -1;
+        }
     }
 
-    char poll_path[256];
-    n = snprintf(poll_path, sizeof(poll_path), "/poll?id=%s", req_id);
-    if (n < 0 || (size_t)n >= sizeof(poll_path)) return -1;
+    char poll_path[384];
+    if (poll_secret[0] != '\0') {
+        n = snprintf(poll_path, sizeof(poll_path), "/poll?id=%s&poll_secret=%s", req_id, poll_secret);
+    } else {
+        n = snprintf(poll_path, sizeof(poll_path), "/poll?id=%s", req_id);
+    }
+    fir_2fa_memzero(poll_secret, sizeof(poll_secret));
+    if (n < 0 || (size_t)n >= sizeof(poll_path)) {
+        fir_2fa_memzero(poll_path, sizeof(poll_path));
+        return -1;
+    }
 
     time_t start = time(NULL);
     for (;;) {
         status = 0;
-        if (fir_2fa_http_request(host, port, "GET", poll_path, NULL,
+        if (fir_2fa_http_request(host, port, "GET", poll_path, NULL, NULL,
                                  &status, resp, sizeof(resp)) != 0) {
+            fir_2fa_memzero(poll_path, sizeof(poll_path));
             fir_2fa_memzero(resp, sizeof(resp));
             return -1;
         }
@@ -1706,6 +1754,7 @@ int fir_2fa_request_discord(const char *bridge_host_port, const char *project_la
                       fir_2fa_json_get_string(resp, "share", share, sizeof(share)) == 0 &&
                       fir_2fa_is_valid_hex64(share));
             fir_2fa_memzero(resp, sizeof(resp));
+            fir_2fa_memzero(poll_path, sizeof(poll_path));
             if (ok) {
                 memcpy(out_share_hex, share, 65u);
                 fir_2fa_memzero(share, sizeof(share));
@@ -1720,6 +1769,7 @@ int fir_2fa_request_discord(const char *bridge_host_port, const char *project_la
         if (status == 202) {
             time_t now = time(NULL);
             if ((int)(now - start) >= timeout_sec) {
+                fir_2fa_memzero(poll_path, sizeof(poll_path));
                 return -1;
             }
             sleep(1u);

@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.3"><img alt="Release v1.4.3" src="https://img.shields.io/badge/release-v1.4.3-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.4"><img alt="Release v1.4.4" src="https://img.shields.io/badge/release-v1.4.4-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.3">v1.4.3 Standalone Binary</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.4">v1.4.4 Standalone Binary</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Home-en">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -44,7 +44,7 @@
 
 | **0.67 ms** | **18.2 KB** | **865 fn · 0% Rust** | **Pure `.jds` · 40 KB** |
 | :---: | :---: | :---: | :---: |
-| FIR2 Median Runtime (faster than `cc -O2`) | FIR2 + 46-handler Poly-VM ELF64 | `libc.so.6`-only Standalone Self-Host | 60 FPS Galaga (no hand-written C) |
+| FIR2 Median Runtime (`--fir`, no VM) | FIR2 Whole-Blob ELF64 (no VM) | `libc.so.6`-only Standalone Self-Host | 60 FPS Galaga (no hand-written C) |
 
 </div>
 
@@ -63,7 +63,7 @@
 - [Built-In Native Compiler Studio (`judeccaFIR gui`)](#built-in-native-compiler-studio-judeccafir-gui)
 - [Interactive Beginner TUI Wizard (`judeccaFIR` / `judeccaFIR wizard`)](#interactive-beginner-tui-wizard-judeccafir--judeccafir-wizard)
 - [Production Graphics Stack (Vulkan 3D / OpenGL 3D Parity / WASM 2D)](#production-graphics-stack-vulkan-3d--opengl-3d-parity--wasm-2d)
-- [Security Hardening (`v1.4.0`–`v1.4.3`)](#security-hardening-v140v143)
+- [Security Hardening (`v1.4.0`–`v1.4.4`)](#security-hardening-v140v144)
 - [One IR, Five Syntax Tiers](#one-ir-five-interchangeable-syntax-tiers)
 - [How the Compiler Works (0% Rust Pipeline)](#how-the-compiler-works-0-rust-pipeline)
 - [Try It Yourself — Reproducible Proofs](#try-it-yourself--reproducible-proofs-no-rust-required)
@@ -77,7 +77,7 @@
 
 ## What is Judecca FIR?
 
-**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.4.3`, **0% Rust and 0 LLVM in the compiler core**) built around seed-isolated builds and tiered syntax. *(Note: native Linux `--fir` and `--with-stdlib` builds lower code to temporary C files (`0600`) and compile/link them with the system `cc`, such as GCC or Clang.)*
+**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.4.4`, **0% Rust and 0 LLVM in the compiler core**) built around seed-isolated builds and tiered syntax. *(Note: native Linux `--fir` and `--with-stdlib` builds lower code to temporary C files (`0600`) and compile/link them with the system `cc`, such as GCC or Clang.)*
 
 > **Clean and fast for the author — sealed `.j9` source silently compiles a decoy without the right seed, and `--shield=max` raises static/automated reversing cost.**
 
@@ -87,7 +87,7 @@ Most toolchains force you to pick one side of a painful trade-off:
 |---|---|---|---|---|
 | **Ordinary Compiler** (C / Rust / Go) | Great | Fast | Small | Anyone can copy source or disassemble directly |
 | **Third-Party Packer / Obfuscator** | Painful | Slow | Bloated | One fixed stub or pattern applies to every user's binary |
-| **Judecca FIR (`v1.4.3`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** | **`18.2 KB`** | **Per-seed 256-bit variation + silent decoy `.j9` + FIR2 / 46-handler poly-VM** |
+| **Judecca FIR (`v1.4.4`)** | **Rust-like `.jds` or AI `.jai`** | **`0.67 ms`** (`--fir`) | **`18.2 KB`** (`--fir`) | **Per-seed 256-bit variation + silent decoy `.j9` + FIR2 (`--fir`, no VM); optional 46-handler VM (`--with-stdlib --shield=max`, ~21× overhead on tight loops)** |
 
 ---
 
@@ -117,9 +117,9 @@ Every word in the official name maps directly to a concrete layer in the compile
    - **With your seed**, `build` and `run` automatically unseal `.j9`, verify the MAC, and silently execute the real code (`77`). **Without the seed or with a wrong seed**, MAC verification fails silently — no crash, no warning — and the compiler builds and runs the decoy (`13`).
 2. **I — Isolated (`FIR2` Shield + `FIRL:` Server Lease)**
    - With `--fir`, the payload is wrapped in an encrypted **whole-blob `FIR2` container** (decoded and wiped after execution; **not** yet per-function decryption).
-   - With `--shield=max`, eligible functions are lowered into a per-build randomized **46-handler polymorphic stack-VM** (permuted opcodes + XOR-stream-masked bytecode via `fir_poly_vm_build_map`) with **MBA (Mixed Boolean-Arithmetic)** and `volatile` split-constant encoding so raw constants do not appear as plain immediates in `.text`/`.rodata`.
+   - With `--with-stdlib --shield=max` (C path **only** — **not** standalone `--fir`), eligible functions are lowered into a per-build randomized **46-handler polymorphic stack-VM** (permuted opcodes + XOR-stream-masked bytecode via `fir_poly_vm_build_map`) with **MBA (Mixed Boolean-Arithmetic)** and `volatile` split-constant encoding so raw constants do not appear as plain immediates in `.text`/`.rodata`. Expect roughly **~21× runtime overhead** on tight arithmetic loops (measured in independent `v1.4.3` testing).
    - With `--fir-lease`, execution requests a live lease from `firl-serve`; offline or expired runs fail closed with exit code `5`. Note that the current protocol targets loopback/TLS-proxy deployment and protects against casual offline reuse; a future redesign (user-bound auth + non-static key shares) is planned for stronger online-only guarantees.
-   - **Threat-model caveat:** Any self-contained offline binary executes in user space, so determined attackers with dynamic analysis or memory dumping can still inspect runtime behavior. `--shield=max` raises static and automated reversing cost rather than providing mathematically unbreakable DRM.
+   - **Threat-model caveat:** Any self-contained offline binary executes in user space, so determined attackers with dynamic analysis or memory dumping can still inspect runtime behavior. In addition, **offline `--fir` and `--shield=max` binaries can also be statically unpacked/devirtualized without execution**, because decryption keys/masks reside inside the binary and the compiler's permutation algorithm is open-source. `--shield=max` raises casual static and automated reversing cost rather than providing mathematically unbreakable DRM, and adds roughly **~21× runtime overhead** on tight arithmetic loops (measured in independent `v1.4.3` testing).
 3. **R — Release (MIT Open Source, 0% Rust Self-Hosted)**
    - Fully open source under the **MIT License**. Anyone can inspect every line of the **20 pure `.jud` compiler modules (865 functions)**, run the verification test suite, and rebuild the compiler itself bit-for-bit without `rustc` or `cargo`.
 
@@ -147,8 +147,8 @@ Judecca FIR grew out of three stubborn engineering questions:
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.3/judeccaFIR-v1.4.3-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.4.3-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.4/judeccaFIR-v1.4.4-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.4-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -223,7 +223,7 @@ See the [Dynamic FFI, OpenGL 3D & Vulkan Wiki](https://github.com/A2SIDE-LLC/Jud
 
 ---
 
-## Security Hardening (`v1.4.0`–`v1.4.3`)
+## Security Hardening (`v1.4.0`–`v1.4.4`)
 
 - **Local GUI-only 2FA approvals**: approvals happen strictly via local Native Studio button clicks; HTTP `/approve` and `/deny` endpoints are disabled (`403`).
 - **Request & CSRF guards**: strict `Host` / `Origin` allowlist, `Sec-Fetch-Site` rejection, and CSRF protection on local Studio endpoints.
@@ -231,6 +231,7 @@ See the [Dynamic FFI, OpenGL 3D & Vulkan Wiki](https://github.com/A2SIDE-LLC/Jud
 - **Safe temp files & descriptor isolation**: `O_NOFOLLOW` inside restricted `0700` `mkdtemp` directories, `0600` temporary C files for `--fir` / `--with-stdlib`, `SOCK_CLOEXEC` / `FD_CLOEXEC`, and process-group timeouts for child builds.
 - **`v1.4.2` runtime & verification fixes**: OpenGL PNG 5-arg ABI fix, LP64 JPEG guard, and constant-time `/poll` ID comparison.
 - **`v1.4.3` cryptography, `.j9` & release hygiene**: keyed **HMAC-SHA256** nonces in `forge-seal` (replacing FNV-1a), automatic `.j9` unsealing in `build`/`run` (silently compiling the decoy when the seed is missing or wrong), `-fno-ident -Wl,--build-id=none` on `--fir` `cc` invocations, and relative filenames in `SHA256SUMS.txt` so `sha256sum -c` works directly.
+- **`v1.4.4` lease, server & target hardening**: `firl-web-serve` `/lease` proofs now require keyed **HMAC-SHA256** with a server secret (`FIRL_PROOF_SECRET` / `--proof-secret` / ephemeral CSPRNG), rejecting unauthenticated proofs; `firl-serve` uses a non-blocking concurrent `poll()` loop with idle timeouts (mitigating idle-connection DoS); non-Linux native `--fir` cross-targets (`windows-x86_64`, `aarch64-linux`, `aarch64-macos`) are rejected by default unless `--allow-experimental-stub` is explicitly passed; 2FA OTP key file initialization (`forge-2fa-init`) enforces a minimum PIN length of **8 characters**; `styx` registry blocks same-version overwrites (`HTTP 409 Conflict`) and hardens against slowloris idle stalls; rate limiting ignores spoofed `X-Forwarded-For` / `CF-Connecting-IP` headers unless proxy trust is explicitly enabled on loopback.
 
 ---
 
@@ -265,15 +266,15 @@ flowchart LR
 
 ## Try It Yourself — Reproducible Proofs (No Rust Required)
 
-### 1. Download the `v1.4.3` Standalone Compiler (`libc.so.6` only)
+### 1. Download the `v1.4.4` Standalone Compiler (`libc.so.6` only)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.3/judeccaFIR-v1.4.3-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.3/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.4/judeccaFIR-v1.4.4-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.4/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.4.3-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.4.3
+tar -xzf judeccaFIR-v1.4.4-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.4
 ```
 
 ### 2. Prove Personal Forge Isolation (Same File, Different Builders)
@@ -294,11 +295,11 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 # Encrypted whole-blob FIR2 Linux ELF64 (~15 KB)
 ./judeccaFIR build app.jds --fir -o app_fir
 
-# With 46-handler polymorphic stack-VM + MBA + volatile split constants
-./judeccaFIR build app.jds --fir --shield=max --seed "$SEED_A" -o app_max
+# With 46-handler polymorphic stack-VM + MBA + volatile split constants (C path only; ~21× overhead on tight loops)
+./judeccaFIR build app.jds --with-stdlib --shield=max --seed "$SEED_A" -o app_max
 
-# Emit Windows PE32+ (.exe) container on Linux (experimental/stub output)
-./judeccaFIR build app.jds --fir --target windows-x86_64 -o app.exe
+# Emit Windows PE32+ (.exe) container on Linux (experimental/stub; requires --allow-experimental-stub)
+./judeccaFIR build app.jds --fir --target windows-x86_64 --allow-experimental-stub -o app.exe
 
 # Server Lease (loopback/TLS-proxy deployment): runs when server is up, exits with code 5 when offline
 ./judeccaFIR firl-serve --bind 127.0.0.1:9443 --key-hex "$SEED_A" &
@@ -309,7 +310,7 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 ```bash
 make selfhost   # rebuilds ./judeccaFIR from compiler-self/*.jud (B1 == B2)
 sha256sum ./judeccaFIR
-# -> 80a7ca711ee28b63f7ec9b241da292be859ef282cb3f84631283ece318968793
+# -> 9abef2725bc52aa39e4c0df6e4c2bd5541b39a662a1579d9fce3e68b4df90c60
 make test       # runs the end-to-end test suite with 0 calls to rustc/cargo
 ```
 
@@ -319,24 +320,26 @@ make test       # runs the end-to-end test suite with 0 calls to rustc/cargo
 
 | Target | Binary Size | Median Execution Time | Notes |
 |---|---:|---:|---|
-| **`Judecca FIR2` (`--fir` + Personal Forge)** | **`18.2 KB`** | **`0.670 ms`** | Speck128 + 46-handler VM + Forge ISA |
+| **`Judecca FIR2` (`--fir` + Personal Forge)** | **`18.2 KB`** | **`0.670 ms`** | FIR2 (whole-blob x86-64 container, no VM) |
 | **C (`cc -O2`)** | `15.6 KB` | `0.757 ms` | Unprotected baseline |
 | **JUDECCA CLI (`run` + dual `.j9` unseal)** | — | `1.193 ms` | `+0.018 ms` (18 µs) unseal overhead |
 | **Python 3** | — | `20.256 ms` | Baseline |
+
+> **Note:** The `--fir` benchmark row measures the whole-blob x86-64 `FIR2` container **without** the VM. The 46-handler polymorphic stack-VM runs **only** on the `--with-stdlib --shield=max` C path, **not** `--fir`, and adds roughly **~21× runtime overhead** on tight arithmetic loops (measured in independent `v1.4.3` testing).
 
 ---
 
 ## FAQ — The Questions Everyone Asks
 
 ### Q. Is `judeccaFIR` really 0% Rust?
-**Yes.** Forensic inspection of the `v1.4.3` `judeccaFIR` standalone binary (identical for all users for reproducible verification):
+**Yes.** Forensic inspection of the `v1.4.4` `judeccaFIR` standalone binary (identical for all users for reproducible verification):
 
 | Check | Result |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` only |
 | `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`865` pure `judecca_fn_*` functions) |
 | `strings` Rust artifacts (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
-| Self-rebuild fixed point (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `80a7ca711ee28b63f7ec9b241da292be859ef282cb3f84631283ece318968793` |
+| Self-rebuild fixed point (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `9abef2725bc52aa39e4c0df6e4c2bd5541b39a662a1579d9fce3e68b4df90c60` |
 | Trap test (`rustc` & `cargo` replaced with `exit 99` stubs) | **0 invocations — all builds pass** |
 
 The external host dependency is the system C compiler/linker (`cc`, e.g., GCC or Clang, + `libc`): native Linux `--fir` and `--with-stdlib` builds lower code to temporary C files (`0600`) and compile/link them with `cc` (invoked with `-fno-ident -Wl,--build-id=none` for `--fir`), while self-hosting links the thin OS-boundary driver (`runtime/*.c`). The historical Rust stage-0 seed is archived on [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) for provenance.

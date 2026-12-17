@@ -393,16 +393,6 @@ static uint64_t firl_now_ms(void) {
     return (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)(tv.tv_usec / 1000);
 }
 
-static int firl_send_all(int fd, const char *buf, size_t len) {
-    size_t sent = 0;
-    while (sent < len) {
-        ssize_t w = send(fd, buf + sent, len - sent, 0);
-        if (w <= 0) return -1;
-        sent += (size_t)w;
-    }
-    return 0;
-}
-
 static int firl_hex_nibble(char ch) {
     if (ch >= '0' && ch <= '9') return ch - '0';
     if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
@@ -497,33 +487,82 @@ static int firl_nonce_consume(
     return 0;
 }
 
-static ssize_t firl_recv_line(int fd, char *out, size_t cap) {
-    if (!out || cap == 0) return -1;
-    size_t got = 0;
-    while (got + 1u < cap) {
-        char ch = 0;
-        ssize_t r = recv(fd, &ch, 1, 0);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            if (got == 0) return -1;
-            break;
-        }
-        if (r == 0) {
-            if (got == 0) return -1;
-            break;
-        }
-        if (ch == '\n') {
-            while (got > 0 && (out[got - 1u] == '\r' || out[got - 1u] == ' ')) got--;
-            out[got] = '\0';
-            return (ssize_t)got;
-        }
-        if (ch != '\r') {
-            out[got++] = ch;
-        }
+enum {
+    FIRL_MAX_CONNS = 64,
+    FIRL_CONN_RBUF = 4096,
+    FIRL_CONN_WBUF = 128,
+    FIRL_IDLE_TIMEOUT_MS = 2000
+};
+
+typedef struct {
+    int fd;
+    uint32_t client_ip;
+    char rbuf[FIRL_CONN_RBUF];
+    size_t rlen;
+    char wbuf[FIRL_CONN_WBUF];
+    size_t wlen;
+    size_t wsent;
+    int64_t last_active_ms;
+    int step;
+    int close_after_write;
+} FirlConn;
+
+static int64_t firl_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static int firl_set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0) return -1;
+    return fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static void firl_conn_close(FirlConn *c) {
+    if (!c) return;
+    if (c->fd >= 0) {
+        close(c->fd);
+        c->fd = -1;
     }
-    while (got > 0 && (out[got - 1u] == '\r' || out[got - 1u] == ' ')) got--;
-    out[got] = '\0';
-    return (ssize_t)got;
+    fir_2fa_memzero(c->rbuf, sizeof(c->rbuf));
+    fir_2fa_memzero(c->wbuf, sizeof(c->wbuf));
+    c->rlen = 0;
+    c->wlen = 0;
+    c->wsent = 0;
+    c->last_active_ms = 0;
+    c->step = 0;
+    c->close_after_write = 0;
+}
+
+static int firl_conn_flush(FirlConn *c, int64_t now) {
+#ifdef MSG_NOSIGNAL
+    const int send_flags = MSG_NOSIGNAL;
+#else
+    const int send_flags = 0;
+#endif
+    while (c->wsent < c->wlen) {
+        ssize_t w = send(c->fd, c->wbuf + c->wsent, c->wlen - c->wsent, send_flags);
+        if (w > 0) {
+            c->wsent += (size_t)w;
+            c->last_active_ms = now;
+            continue;
+        }
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+        }
+        return -1;
+    }
+    if (c->wlen > 0) {
+        fir_2fa_memzero(c->wbuf, sizeof(c->wbuf));
+        c->wlen = 0;
+        c->wsent = 0;
+    }
+    if (c->close_after_write) {
+        firl_conn_close(c);
+    }
+    return 0;
 }
 
 static int cmd_firl_serve(int argc, char **argv) {
@@ -664,7 +703,7 @@ static int cmd_firl_serve(int argc, char **argv) {
         fir_2fa_memzero(auth_k, sizeof(auth_k));
         return 1;
     }
-    if (listen(srv, 16) != 0) {
+    if (listen(srv, 64) != 0) {
         perror("listen");
         close(srv);
         fir_2fa_memzero(server_share, sizeof(server_share));
@@ -696,112 +735,283 @@ static int cmd_firl_serve(int argc, char **argv) {
         return 1;
     }
 
+    FirlConn *conns = (FirlConn *)calloc(FIRL_MAX_CONNS, sizeof(FirlConn));
+    if (!conns || firl_set_nonblock(srv) != 0) {
+        free(conns);
+        free(rl_ring);
+        close(srv);
+        fir_2fa_memzero(server_share, sizeof(server_share));
+        fir_2fa_memzero(mask_k, sizeof(mask_k));
+        fir_2fa_memzero(auth_k, sizeof(auth_k));
+        return 1;
+    }
+    for (int i = 0; i < FIRL_MAX_CONNS; i++) {
+        conns[i].fd = -1;
+    }
+
+#ifdef MSG_NOSIGNAL
+    const int rl_send_flags = MSG_NOSIGNAL | MSG_DONTWAIT;
+#else
+    const int rl_send_flags = MSG_DONTWAIT;
+#endif
+    static const char ERR_NONCE[] = "ERR INVALID_NONCE\n";
+    static const char ERR_RL[] = "ERR RATE_LIMIT\n";
+
+    struct pollfd pfds[FIRL_MAX_CONNS + 1];
+    int slot_map[FIRL_MAX_CONNS + 1];
     long served = 0;
+
     for (;;) {
-        struct sockaddr_in cli_addr;
-        socklen_t cli_len = sizeof(cli_addr);
-        memset(&cli_addr, 0, sizeof(cli_addr));
-        int cli = accept(srv, (struct sockaddr *)&cli_addr, &cli_len);
-        if (cli < 0) {
+        int64_t now = firl_mono_ms();
+        int active_conns = 0;
+        int active_writers = 0;
+        int timeout_ms = -1;
+
+        for (int i = 0; i < FIRL_MAX_CONNS; i++) {
+            if (conns[i].fd < 0) continue;
+            int64_t elapsed = now - conns[i].last_active_ms;
+            if (elapsed >= FIRL_IDLE_TIMEOUT_MS) {
+                firl_conn_close(&conns[i]);
+                continue;
+            }
+            active_conns++;
+            if (conns[i].wsent < conns[i].wlen) active_writers++;
+            int64_t rem = FIRL_IDLE_TIMEOUT_MS - elapsed;
+            int rem_ms = (rem < 10) ? 10 : ((rem > 250) ? 250 : (int)rem);
+            if (timeout_ms < 0 || rem_ms < timeout_ms) timeout_ms = rem_ms;
+        }
+
+        int stop_accepting = (max_requests > 0 && served >= max_requests);
+        if (stop_accepting && active_writers == 0) {
+            break;
+        }
+
+        int nfds = 0;
+        if (!stop_accepting) {
+            pfds[nfds].fd = srv;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            slot_map[nfds] = -1;
+            nfds++;
+        }
+        for (int i = 0; i < FIRL_MAX_CONNS; i++) {
+            if (conns[i].fd < 0) continue;
+            short ev = 0;
+            if (!conns[i].close_after_write && conns[i].wsent == conns[i].wlen &&
+                conns[i].rlen + 1u < sizeof(conns[i].rbuf)) {
+                ev |= POLLIN;
+            }
+            if (conns[i].wsent < conns[i].wlen) {
+                ev |= POLLOUT;
+            }
+            if (ev == 0) continue;
+            pfds[nfds].fd = conns[i].fd;
+            pfds[nfds].events = ev;
+            pfds[nfds].revents = 0;
+            slot_map[nfds] = i;
+            nfds++;
+        }
+
+        int pr = poll(pfds, (nfds_t)nfds, active_conns > 0 ? timeout_ms : -1);
+        if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        struct timeval tv = {3, 0};
-        setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(cli, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        uint32_t client_ip = cli_addr.sin_addr.s_addr;
+        if (pr == 0) continue;
 
-        if (!firl_rate_check_and_record(rl_ring, FIRL_RL_CAP, &rl_pos, client_ip, rate_limit)) {
-            static const char ERR_RL[] = "ERR RATE_LIMIT\n";
-            (void)firl_send_all(cli, ERR_RL, sizeof(ERR_RL) - 1u);
-            close(cli);
-            served++;
-            if (max_requests > 0 && served >= max_requests) break;
-            continue;
-        }
+        now = firl_mono_ms();
+        for (int k = 0; k < nfds; k++) {
+            short rev = pfds[k].revents;
+            if (rev == 0) continue;
 
-        char req[128];
-        ssize_t nread = firl_recv_line(cli, req, sizeof(req));
-        if (nread < 0) {
-            req[0] = '\0';
-        }
-
-        if (!require_nonce) {
-            uint64_t exp_at = (ttl_secs == 0) ? 0ULL : ((uint64_t)time(NULL) + ttl_secs);
-            char tok[95];
-            if (firl_issue_token(server_share, mask_k, auth_k, exp_at, tok) == 0) {
-                (void)firl_send_all(cli, tok, 94);
-            }
-            fir_2fa_memzero(tok, sizeof(tok));
-            close(cli);
-            served++;
-            if (max_requests > 0 && served >= max_requests) break;
-            continue;
-        }
-
-        /* Challenge-response mode (default require_nonce == 1) */
-        int handled_lease = 0;
-        for (int step = 0; step < 2; step++) {
-            size_t rlen = strlen(req);
-            if (strcmp(req, "CHALLENGE") == 0) {
-                uint64_t n = firl_nonce_issue(nonce_table, FIRL_NONCE_CAP, &nonce_cursor, ttl_secs, client_ip);
-                char nbuf[32];
-                int nlen = snprintf(nbuf, sizeof(nbuf), "NONCE %016llx\n", (unsigned long long)n);
-                if (nlen > 0) {
-                    (void)firl_send_all(cli, nbuf, (size_t)nlen);
+            if (slot_map[k] < 0) {
+                if (rev & POLLIN) {
+                    while (!(max_requests > 0 && served >= max_requests)) {
+                        struct sockaddr_in cli_addr;
+                        socklen_t cli_len = sizeof(cli_addr);
+                        memset(&cli_addr, 0, sizeof(cli_addr));
+                        int cli = accept(srv, (struct sockaddr *)&cli_addr, &cli_len);
+                        if (cli < 0) {
+                            if (errno == EINTR) continue;
+                            break;
+                        }
+                        uint32_t client_ip = cli_addr.sin_addr.s_addr;
+                        if (!firl_rate_check_and_record(rl_ring, FIRL_RL_CAP, &rl_pos, client_ip, rate_limit)) {
+                            (void)send(cli, ERR_RL, sizeof(ERR_RL) - 1u, rl_send_flags);
+                            close(cli);
+                            served++;
+                            continue;
+                        }
+                        if (firl_set_nonblock(cli) != 0) {
+                            close(cli);
+                            continue;
+                        }
+                        int slot = -1;
+                        int oldest = 0;
+                        for (int i = 0; i < FIRL_MAX_CONNS; i++) {
+                            if (conns[i].fd < 0) {
+                                slot = i;
+                                break;
+                            }
+                            if (conns[i].last_active_ms < conns[oldest].last_active_ms) {
+                                oldest = i;
+                            }
+                        }
+                        if (slot < 0) {
+                            firl_conn_close(&conns[oldest]);
+                            slot = oldest;
+                        }
+                        conns[slot].fd = cli;
+                        conns[slot].client_ip = client_ip;
+                        conns[slot].rlen = 0;
+                        conns[slot].wlen = 0;
+                        conns[slot].wsent = 0;
+                        conns[slot].last_active_ms = now;
+                        conns[slot].step = 0;
+                        conns[slot].close_after_write = 0;
+                    }
                 }
-                /* Allow immediate LEASE <nonce> <proof> on same TCP connection */
-                struct pollfd pfd;
-                pfd.fd = cli;
-                pfd.events = POLLIN;
-                pfd.revents = 0;
-                if (poll(&pfd, 1, 2000) > 0 && (pfd.revents & POLLIN)) {
-                    if (firl_recv_line(cli, req, sizeof(req)) > 0) {
+                continue;
+            }
+
+            FirlConn *c = &conns[slot_map[k]];
+            if (c->fd < 0) continue;
+            if (rev & (POLLERR | POLLNVAL)) {
+                firl_conn_close(c);
+                continue;
+            }
+            if ((rev & POLLOUT) && c->wsent < c->wlen) {
+                if (firl_conn_flush(c, now) != 0) {
+                    firl_conn_close(c);
+                    continue;
+                }
+                if (c->fd < 0) continue;
+            }
+            if ((rev & (POLLIN | POLLHUP)) && !c->close_after_write &&
+                c->wsent == c->wlen && c->rlen + 1u < sizeof(c->rbuf)) {
+                ssize_t r = recv(c->fd, c->rbuf + c->rlen, sizeof(c->rbuf) - 1u - c->rlen, 0);
+                if (r > 0) {
+                    c->rlen += (size_t)r;
+                    c->rbuf[c->rlen] = '\0';
+                    c->last_active_ms = now;
+                } else if (r == 0) {
+                    if (!require_nonce && c->step == 0 && c->wlen == 0) {
+                        uint64_t exp_at = (ttl_secs == 0) ? 0ULL : ((uint64_t)time(NULL) + ttl_secs);
+                        char tok[95];
+                        if (firl_issue_token(server_share, mask_k, auth_k, exp_at, tok) == 0) {
+                            memcpy(c->wbuf, tok, 94u);
+                            c->wlen = 94u;
+                            c->wsent = 0;
+                        }
+                        fir_2fa_memzero(tok, sizeof(tok));
+                        c->close_after_write = 1;
+                        served++;
+                        if (firl_conn_flush(c, now) != 0) {
+                            firl_conn_close(c);
+                        }
+                        continue;
+                    }
+                    firl_conn_close(c);
+                    continue;
+                } else {
+                    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                        firl_conn_close(c);
                         continue;
                     }
                 }
-                break;
             }
-            if (strncmp(req, "LEASE ", 6) == 0 && rlen == 39 && req[22] == ' ') {
-                uint64_t req_nonce = 0;
-                uint64_t req_proof = 0;
-                int hex_ok = (firl_parse_hex64(req + 6, &req_nonce) == 0 &&
-                              firl_parse_hex64(req + 23, &req_proof) == 0);
-                uint8_t nonce_le8[8];
-                firl_wr64_le(nonce_le8, req_nonce);
-                uint64_t exp_proof = 0;
-                int mac_ok = hex_ok && (firl_jud_speck_mac64(auth_k, 0x4c30u, nonce_le8, 8u, &exp_proof) == 0);
-                int proof_ok = mac_ok &&
-                               fir_2fa_ct_eq((const uint8_t *)&exp_proof, (const uint8_t *)&req_proof, sizeof(exp_proof));
-                fir_2fa_memzero(nonce_le8, sizeof(nonce_le8));
-                fir_2fa_memzero(&exp_proof, sizeof(exp_proof));
 
-                if (proof_ok && firl_nonce_consume(nonce_table, FIRL_NONCE_CAP, req_nonce, client_ip)) {
+            while (c->fd >= 0 && !c->close_after_write && c->wsent == c->wlen) {
+                char *nl = (char *)memchr(c->rbuf, '\n', c->rlen);
+                if (!nl) {
+                    if (c->rlen + 1u >= sizeof(c->rbuf)) {
+                        firl_conn_close(c);
+                    }
+                    break;
+                }
+                size_t raw_len = (size_t)(nl - c->rbuf);
+                char req[128];
+                size_t got = 0;
+                for (size_t j = 0; j < raw_len && got + 1u < sizeof(req); j++) {
+                    if (c->rbuf[j] != '\r') req[got++] = c->rbuf[j];
+                }
+                while (got > 0 && (req[got - 1u] == '\r' || req[got - 1u] == ' ')) got--;
+                req[got] = '\0';
+
+                size_t rem = c->rlen - (raw_len + 1u);
+                if (rem > 0) memmove(c->rbuf, nl + 1, rem);
+                c->rlen = rem;
+                c->rbuf[c->rlen] = '\0';
+
+                if (!require_nonce) {
                     uint64_t exp_at = (ttl_secs == 0) ? 0ULL : ((uint64_t)time(NULL) + ttl_secs);
                     char tok[95];
                     if (firl_issue_token(server_share, mask_k, auth_k, exp_at, tok) == 0) {
-                        (void)firl_send_all(cli, tok, 94);
+                        memcpy(c->wbuf, tok, 94u);
+                        c->wlen = 94u;
+                        c->wsent = 0;
                     }
                     fir_2fa_memzero(tok, sizeof(tok));
+                    c->close_after_write = 1;
+                    served++;
+                } else if (c->step == 0 && strcmp(req, "CHALLENGE") == 0) {
+                    uint64_t n = firl_nonce_issue(nonce_table, FIRL_NONCE_CAP, &nonce_cursor, ttl_secs, c->client_ip);
+                    int nlen = snprintf(c->wbuf, sizeof(c->wbuf), "NONCE %016llx\n", (unsigned long long)n);
+                    if (nlen > 0 && (size_t)nlen < sizeof(c->wbuf)) {
+                        c->wlen = (size_t)nlen;
+                        c->wsent = 0;
+                    }
+                    c->step = 1;
+                } else if (strncmp(req, "LEASE ", 6) == 0 && got == 39u && req[22] == ' ') {
+                    uint64_t req_nonce = 0;
+                    uint64_t req_proof = 0;
+                    int hex_ok = (firl_parse_hex64(req + 6, &req_nonce) == 0 &&
+                                  firl_parse_hex64(req + 23, &req_proof) == 0);
+                    uint8_t nonce_le8[8];
+                    firl_wr64_le(nonce_le8, req_nonce);
+                    uint64_t exp_proof = 0;
+                    int mac_ok = hex_ok && (firl_jud_speck_mac64(auth_k, 0x4c30u, nonce_le8, 8u, &exp_proof) == 0);
+                    int proof_ok = mac_ok &&
+                                   fir_2fa_ct_eq((const uint8_t *)&exp_proof, (const uint8_t *)&req_proof, sizeof(exp_proof));
+                    fir_2fa_memzero(nonce_le8, sizeof(nonce_le8));
+                    fir_2fa_memzero(&exp_proof, sizeof(exp_proof));
+
+                    if (proof_ok && firl_nonce_consume(nonce_table, FIRL_NONCE_CAP, req_nonce, c->client_ip)) {
+                        uint64_t exp_at = (ttl_secs == 0) ? 0ULL : ((uint64_t)time(NULL) + ttl_secs);
+                        char tok[95];
+                        if (firl_issue_token(server_share, mask_k, auth_k, exp_at, tok) == 0) {
+                            memcpy(c->wbuf, tok, 94u);
+                            c->wlen = 94u;
+                            c->wsent = 0;
+                        }
+                        fir_2fa_memzero(tok, sizeof(tok));
+                    } else {
+                        memcpy(c->wbuf, ERR_NONCE, sizeof(ERR_NONCE) - 1u);
+                        c->wlen = sizeof(ERR_NONCE) - 1u;
+                        c->wsent = 0;
+                    }
+                    c->close_after_write = 1;
+                    served++;
                 } else {
-                    static const char ERR_NONCE[] = "ERR INVALID_NONCE\n";
-                    (void)firl_send_all(cli, ERR_NONCE, sizeof(ERR_NONCE) - 1u);
+                    memcpy(c->wbuf, ERR_NONCE, sizeof(ERR_NONCE) - 1u);
+                    c->wlen = sizeof(ERR_NONCE) - 1u;
+                    c->wsent = 0;
+                    c->close_after_write = 1;
+                    served++;
                 }
-                handled_lease = 1;
-                break;
+
+                if (firl_conn_flush(c, now) != 0) {
+                    firl_conn_close(c);
+                    break;
+                }
             }
-            static const char ERR_NONCE[] = "ERR INVALID_NONCE\n";
-            (void)firl_send_all(cli, ERR_NONCE, sizeof(ERR_NONCE) - 1u);
-            handled_lease = 1;
-            break;
-        }
-        close(cli);
-        if (handled_lease) {
-            served++;
-            if (max_requests > 0 && served >= max_requests) break;
         }
     }
 
+    for (int i = 0; i < FIRL_MAX_CONNS; i++) {
+        firl_conn_close(&conns[i]);
+    }
+    free(conns);
     fir_2fa_memzero(nonce_table, sizeof(nonce_table));
     fir_2fa_memzero(server_share, sizeof(server_share));
     fir_2fa_memzero(mask_k, sizeof(mask_k));
@@ -1229,6 +1439,7 @@ static int cmd_build_fir(int argc, char **argv) {
     int fir_mode = 0;
     int fir_on_the_fly = 0;
     int fir_shield = 0;
+    int allow_experimental_stub = 0;
 
     uint8_t key32[32];
     uint64_t master_k[2] = { 0, 0 };
@@ -1254,6 +1465,8 @@ static int cmd_build_fir(int argc, char **argv) {
             fir_on_the_fly = 1;
         } else if (strcmp(argv[i], "--fir-shield") == 0) {
             fir_shield = 1;
+        } else if (strcmp(argv[i], "--allow-experimental-stub") == 0) {
+            allow_experimental_stub = 1;
         } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             out_path = argv[++i];
         } else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
@@ -1351,7 +1564,7 @@ static int cmd_build_fir(int argc, char **argv) {
 
     if (!in_path || !out_path) {
         fprintf(stderr,
-            "Usage: %s build <in> -o <out> [--fir] [--fir-on-the-fly] [--fir-shield] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n",
+            "Usage: %s build <in> -o <out> [--fir] [--fir-on-the-fly] [--fir-shield] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--allow-experimental-stub] [--web-out <dir>] [--fir-lease <host:port> --fir-key-hex <64-hex>]\n",
             argv[0]);
         exit_rc = 2;
         goto cleanup;
@@ -1374,6 +1587,19 @@ static int cmd_build_fir(int argc, char **argv) {
         fprintf(stderr, "unsupported target: %s (expected linux-x86_64, windows-x86_64, aarch64-linux, or aarch64-macos)\n", target);
         exit_rc = 2;
         goto cleanup;
+    }
+
+    if (target_kind != TARGET_LINUX_X86_64) {
+        if (!allow_experimental_stub) {
+            fprintf(stderr,
+                "error: target '%s' currently emits only an experimental 0-returning stub container (not a runnable binary). Pass --allow-experimental-stub to emit it anyway.\n",
+                target);
+            exit_rc = 2;
+            goto cleanup;
+        }
+        fprintf(stderr,
+            "warning: target '%s' currently emits only an experimental 0-returning stub container (not a runnable binary).\n",
+            target);
     }
 
     if (!fir_mode && target_kind == TARGET_LINUX_X86_64) {
