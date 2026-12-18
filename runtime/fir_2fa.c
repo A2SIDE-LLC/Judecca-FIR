@@ -1018,6 +1018,27 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
         if (reason) *reason = "2FA PIN must not be a simple sequential pattern";
         return 1;
     }
+    {
+        static const char *const k_common_pins[] = {
+            "password", "passw0rd", "qwerty", "qwer1234", "1234qwer",
+            "123456", "654321", "1234abcd", "abcd1234", "admin123",
+            "letmein", "welcome1", "iloveyou", "000000", "111111"
+        };
+        char lower[65];
+        size_t clen = len < 64u ? len : 64u;
+        for (size_t i = 0; i < clen; i++) {
+            lower[i] = (char)tolower((unsigned char)pin[i]);
+        }
+        lower[clen] = '\0';
+        for (size_t i = 0; i < sizeof(k_common_pins) / sizeof(k_common_pins[0]); i++) {
+            if (strstr(lower, k_common_pins[i]) != NULL) {
+                fir_2fa_memzero(lower, sizeof(lower));
+                if (reason) *reason = "2FA PIN is too common or predictable";
+                return 1;
+            }
+        }
+        fir_2fa_memzero(lower, sizeof(lower));
+    }
     int classes = has_lower + has_upper + has_digit + has_other;
     if (classes < 2 && len < 12u) {
         if (reason) *reason = "2FA PIN must be at least 12 characters or mix at least 2 character types (e.g. letters and digits)";

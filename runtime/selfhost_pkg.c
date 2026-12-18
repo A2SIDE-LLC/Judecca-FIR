@@ -21,6 +21,9 @@ extern void judecca_fn_pkg_parse_dep_line(void) __attribute__((weak));
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0
 #endif
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
 
 #define PKG_TAR_MAX_UNCOMPRESSED (64U * 1024U * 1024U)
 #define PKG_TAR_MAX_ENTRIES      2048
@@ -1438,7 +1441,7 @@ static int pkg_https_request_curl(
     argv[argc++] = "-X";
     argv[argc++] = (char *)method;
     argv[argc++] = "-A";
-    argv[argc++] = "styx/1.4.5";
+    argv[argc++] = "styx/1.4.6";
     argv[argc++] = "-D";
     argv[argc++] = hdr_tmp;
     argv[argc++] = "-o";
@@ -1646,7 +1649,7 @@ static int pkg_http_request(
     snprintf(line, sizeof(line),
              "%s %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
-             "User-Agent: styx/1.4.5\r\n"
+             "User-Agent: styx/1.4.6\r\n"
              "Connection: close\r\n",
              method, full_path, host, port);
     sb_append_cstr(&req, line);
@@ -1790,31 +1793,50 @@ static int pkg_versions_contains(const char *reg_dir, const char *pkg_name, cons
     if (!reg_dir || !pkg_name || !ver || ver[0] == '\0') return 0;
     char vpath[4608];
     int vn = snprintf(vpath, sizeof(vpath), "%s/%s.versions", reg_dir, pkg_name);
-    if (vn <= 0 || (size_t)vn >= sizeof(vpath)) return 0;
-    size_t len = 0;
-    uint8_t *buf = pkg_read_regular_nofollow(vpath, 4U * 1024U * 1024U, &len);
-    if (!buf) return 0;
+    if (vn <= 0 || (size_t)vn >= sizeof(vpath)) return -1;
+    int fd = open(vpath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return (errno == ENOENT) ? 0 : -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    FILE *fp = fdopen(fd, "rb");
+    if (!fp) {
+        close(fd);
+        return -1;
+    }
     size_t vlen = strlen(ver);
     int found = 0;
-    size_t pos = 0;
-    while (pos < len) {
-        size_t start = pos;
-        while (pos < len && buf[pos] != '\n') pos++;
-        size_t end = pos;
-        if (end > start && buf[end - 1] == '\r') end--;
-        if (end - start == vlen && memcmp(buf + start, ver, vlen) == 0) {
+    char line[256];
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        size_t llen = strlen(line);
+        int has_nl = (llen > 0 && line[llen - 1] == '\n');
+        if (!has_nl) {
+            int ch = fgetc(fp);
+            if (ch != EOF && ch != '\n') {
+                while ((ch = fgetc(fp)) != EOF && ch != '\n') {}
+                continue;
+            }
+        }
+        if (has_nl) llen--;
+        if (llen > 0 && line[llen - 1] == '\r') llen--;
+        if (llen == vlen && memcmp(line, ver, vlen) == 0) {
             found = 1;
             break;
         }
-        if (pos < len && buf[pos] == '\n') pos++;
     }
-    free(buf);
+    int had_err = ferror(fp);
+    fclose(fp);
+    if (had_err && !found) return -1;
     return found;
 }
 
 static int pkg_versions_append(const char *reg_dir, const char *pkg_name, const char *ver) {
     if (!reg_dir || !pkg_name || !ver || ver[0] == '\0') return 0;
-    if (pkg_versions_contains(reg_dir, pkg_name, ver)) return 0;
+    int contains = pkg_versions_contains(reg_dir, pkg_name, ver);
+    if (contains < 0) return -1;
+    if (contains > 0) return 0;
     char vpath[4608];
     int vn = snprintf(vpath, sizeof(vpath), "%s/%s.versions", reg_dir, pkg_name);
     if (vn <= 0 || (size_t)vn >= sizeof(vpath)) return -1;
@@ -2617,7 +2639,14 @@ static void pkg_serve_handle_client(
             }
             char req_ver[64];
             pkg_sanitize_version(ver_hdr, req_ver, sizeof(req_ver));
-            if (pkg_versions_contains(reg_dir, pkg_name, req_ver) ||
+            int ver_rc = pkg_versions_contains(reg_dir, pkg_name, req_ver);
+            if (ver_rc < 0) {
+                fir_2fa_memzero(auth_hdr, sizeof(auth_hdr));
+                pkg_serve_send_json(client_fd, 500, "Internal Server Error",
+                                    "{\"ok\":false,\"error\":\"failed to read version history\"}");
+                return;
+            }
+            if (ver_rc > 0 ||
                 (tar_exists && has_existing_meta && strcmp(existing_ver, req_ver) == 0)) {
                 fir_2fa_memzero(auth_hdr, sizeof(auth_hdr));
                 pkg_serve_send_json(client_fd, 409, "Conflict",
@@ -2876,7 +2905,16 @@ static void pkg_serve_handle_client(
         int cur_has_meta = (pkg_meta_read(meta_path, cur_ver, sizeof(cur_ver),
                                           cur_dig, sizeof(cur_dig), &cur_sz,
                                           cur_owner, sizeof(cur_owner)) == 0);
-        if (pkg_versions_contains(reg_dir, pkg_name, safe_ver) ||
+        int ver_rc = pkg_versions_contains(reg_dir, pkg_name, safe_ver);
+        if (ver_rc < 0) {
+            pkg_serve_lock_release(plock);
+            (void)unlink(staged_tar);
+            pkg_serve_send_json(client_fd, 500, "Internal Server Error",
+                                "{\"ok\":false,\"error\":\"failed to read version history\"}");
+            free(body);
+            return;
+        }
+        if (ver_rc > 0 ||
             (dst_exists && cur_has_meta && strcmp(cur_ver, safe_ver) == 0)) {
             pkg_serve_lock_release(plock);
             (void)unlink(staged_tar);
