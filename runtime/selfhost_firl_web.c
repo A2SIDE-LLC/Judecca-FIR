@@ -115,6 +115,8 @@ typedef struct {
     int bucket_next_evict;
     uint8_t master_key[32];
     FirEnclaveStore enclaves;
+    FirStreamStore wasm_store;
+    int allow_static_key_lease;
     uint64_t secret_salt;
     uint8_t proof_secret[32];
     char allowed_origin[512];
@@ -963,23 +965,67 @@ static int firl_web_parse_json_u64_array(const char *body, const char *key,
     return -1;
 }
 
+static int firl_web_base64_encode(const uint8_t *src, size_t src_len,
+                                  char *dst, size_t dst_cap) {
+    static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (!dst) return -1;
+    if (src_len > 0u && !src) return -1;
+    if (src_len > (SIZE_MAX / 4u) * 3u - 4u) return -1;
+    size_t out_len = ((src_len + 2u) / 3u) * 4u;
+    if (dst_cap < out_len + 1u) return -1;
+    size_t j = 0u;
+    size_t i = 0u;
+    while (i + 3u <= src_len) {
+        uint32_t v = ((uint32_t)src[i] << 16) | ((uint32_t)src[i + 1u] << 8) | (uint32_t)src[i + 2u];
+        dst[j++] = B64[(v >> 18) & 0x3fu];
+        dst[j++] = B64[(v >> 12) & 0x3fu];
+        dst[j++] = B64[(v >> 6) & 0x3fu];
+        dst[j++] = B64[v & 0x3fu];
+        i += 3u;
+    }
+    size_t rem = src_len - i;
+    if (rem == 1u) {
+        uint32_t v = (uint32_t)src[i] << 16;
+        dst[j++] = B64[(v >> 18) & 0x3fu];
+        dst[j++] = B64[(v >> 12) & 0x3fu];
+        dst[j++] = '=';
+        dst[j++] = '=';
+    } else if (rem == 2u) {
+        uint32_t v = ((uint32_t)src[i] << 16) | ((uint32_t)src[i + 1u] << 8);
+        dst[j++] = B64[(v >> 18) & 0x3fu];
+        dst[j++] = B64[(v >> 12) & 0x3fu];
+        dst[j++] = B64[(v >> 6) & 0x3fu];
+        dst[j++] = '=';
+    }
+    dst[j] = '\0';
+    return 0;
+}
+
 static void firl_web_send_all(int fd, const char *data, size_t len) {
+#ifdef MSG_NOSIGNAL
+    const int flags = MSG_NOSIGNAL;
+#else
+    const int flags = 0;
+#endif
     size_t sent = 0;
     while (sent < len) {
-        ssize_t n = send(fd, data + sent, len - sent, 0);
-        if (n <= 0) break;
+        ssize_t n = send(fd, data + sent, len - sent, flags);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
         sent += (size_t)n;
     }
 }
 
-static void firl_web_send_json(int fd, int status, const char *reason,
-                               const char *cors_origin, const char *extra_hdr,
-                               const char *json_body) {
-    char buf[2048];
-    size_t blen = json_body ? strlen(json_body) : 0;
+static void firl_web_send_json_len(int fd, int status, const char *reason,
+                                   const char *cors_origin, const char *extra_hdr,
+                                   const char *json_body, size_t blen) {
+    char hdr[1536];
     int n = 0;
     if (cors_origin && cors_origin[0] != '\0') {
-        n = snprintf(buf, sizeof(buf),
+        n = snprintf(hdr, sizeof(hdr),
                      "HTTP/1.1 %d %s\r\n"
                      "Content-Type: application/json\r\n"
                      "Access-Control-Allow-Origin: %s\r\n"
@@ -988,29 +1034,37 @@ static void firl_web_send_json(int fd, int status, const char *reason,
                      "%s"
                      "Content-Length: %zu\r\n"
                      "Connection: close\r\n"
-                     "\r\n"
-                     "%s",
+                     "\r\n",
                      status, reason, cors_origin,
                      extra_hdr ? extra_hdr : "",
-                     blen, json_body ? json_body : "");
+                     blen);
     } else {
-        n = snprintf(buf, sizeof(buf),
+        n = snprintf(hdr, sizeof(hdr),
                      "HTTP/1.1 %d %s\r\n"
                      "Content-Type: application/json\r\n"
                      "Cache-Control: no-store\r\n"
                      "%s"
                      "Content-Length: %zu\r\n"
                      "Connection: close\r\n"
-                     "\r\n"
-                     "%s",
+                     "\r\n",
                      status, reason,
                      extra_hdr ? extra_hdr : "",
-                     blen, json_body ? json_body : "");
+                     blen);
     }
-    if (n > 0) {
-        firl_web_send_all(fd, buf, (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1);
+    if (n > 0 && (size_t)n < sizeof(hdr)) {
+        firl_web_send_all(fd, hdr, (size_t)n);
+        if (json_body && blen > 0u) {
+            firl_web_send_all(fd, json_body, blen);
+        }
     }
-    fir_2fa_memzero(buf, sizeof(buf));
+    fir_2fa_memzero(hdr, sizeof(hdr));
+}
+
+static void firl_web_send_json(int fd, int status, const char *reason,
+                               const char *cors_origin, const char *extra_hdr,
+                               const char *json_body) {
+    size_t blen = json_body ? strlen(json_body) : 0u;
+    firl_web_send_json_len(fd, status, reason, cors_origin, extra_hdr, json_body, blen);
 }
 
 /*
@@ -1344,6 +1398,115 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
             return;
         }
 
+        const FirStreamEntry *entry = fir_stream_find(&st->wasm_store, bin_id);
+        if (entry != NULL && entry->payload != NULL && entry->payload_len > 0u) {
+            uint8_t session_key[32];
+            uint8_t nonce[12];
+            uint8_t tag[32];
+            memset(session_key, 0, sizeof(session_key));
+            memset(nonce, 0, sizeof(nonce));
+            memset(tag, 0, sizeof(tag));
+
+            if (fir_2fa_urandom(session_key, sizeof(session_key)) != 0 ||
+                fir_2fa_urandom(nonce, sizeof(nonce)) != 0) {
+                fir_2fa_memzero(session_key, sizeof(session_key));
+                fir_2fa_memzero(nonce, sizeof(nonce));
+                firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                   "{\"error\":\"rng_failed\"}");
+                return;
+            }
+
+            size_t plen = entry->payload_len;
+            if (plen > (64u << 20)) {
+                fir_2fa_memzero(session_key, sizeof(session_key));
+                fir_2fa_memzero(nonce, sizeof(nonce));
+                firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                   "{\"error\":\"bundle_too_large\"}");
+                return;
+            }
+            uint8_t *ct = (uint8_t *)malloc(plen);
+            if (!ct) {
+                fir_2fa_memzero(session_key, sizeof(session_key));
+                fir_2fa_memzero(nonce, sizeof(nonce));
+                firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                   "{\"error\":\"oom\"}");
+                return;
+            }
+            if (fir_aead_seal(session_key, nonce, bin_id, 32u,
+                              entry->payload, plen, ct, tag) != 0) {
+                fir_2fa_memzero(ct, plen);
+                free(ct);
+                fir_2fa_memzero(session_key, sizeof(session_key));
+                fir_2fa_memzero(nonce, sizeof(nonce));
+                fir_2fa_memzero(tag, sizeof(tag));
+                firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                   "{\"error\":\"seal_failed\"}");
+                return;
+            }
+
+            size_t b64_len = ((plen + 2u) / 3u) * 4u;
+            char *ct_b64 = (char *)malloc(b64_len + 1u);
+            if (!ct_b64 || firl_web_base64_encode(ct, plen, ct_b64, b64_len + 1u) != 0) {
+                if (ct_b64) {
+                    fir_2fa_memzero(ct_b64, b64_len + 1u);
+                    free(ct_b64);
+                }
+                fir_2fa_memzero(ct, plen);
+                free(ct);
+                fir_2fa_memzero(session_key, sizeof(session_key));
+                fir_2fa_memzero(nonce, sizeof(nonce));
+                fir_2fa_memzero(tag, sizeof(tag));
+                firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                   "{\"error\":\"encode_failed\"}");
+                return;
+            }
+            fir_2fa_memzero(ct, plen);
+            free(ct);
+
+            char sk_hex[65];
+            char nonce_hex[25];
+            char tag_hex[65];
+            char bin_hex[65];
+            (void)fir_2fa_hex_encode(session_key, 32u, sk_hex, sizeof(sk_hex));
+            (void)fir_2fa_hex_encode(nonce, 12u, nonce_hex, sizeof(nonce_hex));
+            (void)fir_2fa_hex_encode(tag, 32u, tag_hex, sizeof(tag_hex));
+            (void)fir_2fa_hex_encode(bin_id, 32u, bin_hex, sizeof(bin_hex));
+            fir_2fa_memzero(session_key, sizeof(session_key));
+            fir_2fa_memzero(nonce, sizeof(nonce));
+            fir_2fa_memzero(tag, sizeof(tag));
+
+            size_t body_cap = b64_len + 512u;
+            char *body = (char *)malloc(body_cap);
+            if (body) {
+                int blen = snprintf(body, body_cap,
+                    "{\"session_key\":\"%s\",\"nonce\":\"%s\",\"ct_b64\":\"%s\",\"tag\":\"%s\",\"bin_id\":\"%s\"}",
+                    sk_hex, nonce_hex, ct_b64, tag_hex, bin_hex);
+                if (blen > 0 && (size_t)blen < body_cap) {
+                    firl_web_send_json_len(cfd, 200, "OK", cors_allow, NULL, body, (size_t)blen);
+                } else {
+                    firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                       "{\"error\":\"format_failed\"}");
+                }
+                fir_2fa_memzero(body, body_cap);
+                free(body);
+            } else {
+                firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                   "{\"error\":\"oom\"}");
+            }
+            fir_2fa_memzero(sk_hex, sizeof(sk_hex));
+            fir_2fa_memzero(nonce_hex, sizeof(nonce_hex));
+            fir_2fa_memzero(tag_hex, sizeof(tag_hex));
+            fir_2fa_memzero(ct_b64, b64_len + 1u);
+            free(ct_b64);
+            return;
+        }
+
+        if (!st->allow_static_key_lease) {
+            firl_web_send_json(cfd, 404, "Not Found", cors_allow, NULL,
+                               "{\"error\":\"wasm_bundle_not_found\"}");
+            return;
+        }
+
         static const uint8_t BIN_DOM[20] = "JUDECCA-WASM-BIN-V3";
         uint8_t kmsg[52];
         uint8_t k_bin[32];
@@ -1469,10 +1632,15 @@ int cmd_firl_web_serve(int argc, char **argv) {
     int have_cli_enclave_key = 0;
     int cli_enclave_key_overflow = 0;
     int allow_unsigned_enclave = 0;
+    int allow_static_key_lease = 0;
     const char *enclave_files[64];
     size_t num_enclave_files = 0;
     const char *enclave_dirs[16];
     size_t num_enclave_dirs = 0;
+    const char *wasm_bundles[64];
+    size_t num_wasm_bundles = 0;
+    const char *wasm_dirs[16];
+    size_t num_wasm_dirs = 0;
     uint32_t allow_fns[FIRL_WEB_MAX_ALLOW_FNS];
     size_t num_allow_fns = 0;
 
@@ -1574,6 +1742,28 @@ int cmd_firl_web_serve(int argc, char **argv) {
             have_cli_enclave_key = 1;
         } else if (strcmp(argv[i], "--allow-unsigned-enclave") == 0) {
             allow_unsigned_enclave = 1;
+        } else if (strcmp(argv[i], "--wasm-bundle") == 0 && i + 1 < argc) {
+            const char *wb = argv[++i];
+            if (num_wasm_bundles >= 64u) {
+                fir_2fa_memzero(key_buf, sizeof(key_buf));
+                fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
+                fprintf(stderr, "firl-web-serve: too many --wasm-bundle arguments (max 64)\n");
+                return 2;
+            }
+            wasm_bundles[num_wasm_bundles++] = wb;
+        } else if (strcmp(argv[i], "--wasm-dir") == 0 && i + 1 < argc) {
+            const char *wd = argv[++i];
+            if (num_wasm_dirs >= 16u) {
+                fir_2fa_memzero(key_buf, sizeof(key_buf));
+                fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
+                fprintf(stderr, "firl-web-serve: too many --wasm-dir arguments (max 16)\n");
+                return 2;
+            }
+            wasm_dirs[num_wasm_dirs++] = wd;
+        } else if (strcmp(argv[i], "--allow-static-key-lease") == 0) {
+            allow_static_key_lease = 1;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
@@ -1581,6 +1771,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
             printf("Usage: firl-web-serve [--bind 127.0.0.1] [--port 9460] --origin <https://app.example.com> "
                    "[--allow-wildcard-origin] [--trust-proxy-header <hdr>] [--ttl 5] [--rate-limit 20] "
                    "[--key-hex <32-or-64-hex> | --key-file <path>] [--proof-secret <64-hex>] "
+                   "[--wasm-bundle <file.firwasm>] [--wasm-dir <dir>] [--allow-static-key-lease] "
                    "[--enclave <file.firsrv>] [--enclave-dir <dir>] "
                    "[--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] "
                    "[--allow-fn <u32>]\n"
@@ -1794,12 +1985,19 @@ int cmd_firl_web_serve(int argc, char **argv) {
     fir_2fa_memzero(master_key, sizeof(master_key));
 
     fir_enclave_store_init(&st->enclaves);
+    fir_stream_store_init(&st->wasm_store);
+    st->allow_static_key_lease = allow_static_key_lease;
+    if (allow_static_key_lease) {
+        fprintf(stderr, "[firl-web] warning: --allow-static-key-lease enabled; legacy static K_bin leases are exposed when WASM bundle is absent\n");
+        fflush(stderr);
+    }
     for (size_t i = 0; i < num_enclave_files; i++) {
         if (fir_enclave_load_file(&st->enclaves, enclave_files[i],
                                   has_enclave_key ? enclave_verify_key : NULL,
                                   allow_unsigned_enclave) != 0) {
             fprintf(stderr, "firl-web-serve: failed to load enclave '%s'\n", enclave_files[i]);
             fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
+            fir_stream_store_free(&st->wasm_store);
             fir_enclave_store_free(&st->enclaves);
             fir_2fa_memzero(st, sizeof(*st));
             free(st);
@@ -1812,10 +2010,40 @@ int cmd_firl_web_serve(int argc, char **argv) {
                                  allow_unsigned_enclave) < 0) {
             fprintf(stderr, "firl-web-serve: failed to load enclave dir '%s'\n", enclave_dirs[i]);
             fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
+            fir_stream_store_free(&st->wasm_store);
             fir_enclave_store_free(&st->enclaves);
             fir_2fa_memzero(st, sizeof(*st));
             free(st);
             return 2;
+        }
+    }
+    {
+        static const char WASM_KBIN_DOM[20] = "JUDECCA-WASM-BIN-V3";
+        for (size_t i = 0; i < num_wasm_bundles; i++) {
+            if (fir_stream_load_file(&st->wasm_store, wasm_bundles[i], "FWM4",
+                                     st->master_key, WASM_KBIN_DOM, sizeof(WASM_KBIN_DOM),
+                                     enclave_verify_key) != 0) {
+                fprintf(stderr, "firl-web-serve: failed to load wasm bundle '%s'\n", wasm_bundles[i]);
+                fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
+                fir_stream_store_free(&st->wasm_store);
+                fir_enclave_store_free(&st->enclaves);
+                fir_2fa_memzero(st, sizeof(*st));
+                free(st);
+                return 2;
+            }
+        }
+        for (size_t i = 0; i < num_wasm_dirs; i++) {
+            if (fir_stream_load_dir(&st->wasm_store, wasm_dirs[i], ".firwasm", "FWM4",
+                                    st->master_key, WASM_KBIN_DOM, sizeof(WASM_KBIN_DOM),
+                                    enclave_verify_key) < 0) {
+                fprintf(stderr, "firl-web-serve: failed to load wasm dir '%s'\n", wasm_dirs[i]);
+                fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
+                fir_stream_store_free(&st->wasm_store);
+                fir_enclave_store_free(&st->enclaves);
+                fir_2fa_memzero(st, sizeof(*st));
+                free(st);
+                return 2;
+            }
         }
     }
     fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
@@ -1847,6 +2075,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) {
         fprintf(stderr, "firl-web-serve: socket() failed: %s\n", strerror(errno));
+        fir_stream_store_free(&st->wasm_store);
         fir_enclave_store_free(&st->enclaves);
         fir_2fa_memzero(st, sizeof(*st));
         free(st);
@@ -1865,6 +2094,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         fprintf(stderr, "firl-web-serve: bind(%s:%d) failed: %s\n", bind_str, port, strerror(errno));
         close(sfd);
+        fir_stream_store_free(&st->wasm_store);
         fir_enclave_store_free(&st->enclaves);
         fir_2fa_memzero(st, sizeof(*st));
         free(st);
@@ -1874,6 +2104,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     if (listen(sfd, 64) != 0) {
         fprintf(stderr, "firl-web-serve: listen() failed: %s\n", strerror(errno));
         close(sfd);
+        fir_stream_store_free(&st->wasm_store);
         fir_enclave_store_free(&st->enclaves);
         fir_2fa_memzero(st, sizeof(*st));
         free(st);
@@ -1885,8 +2116,8 @@ int cmd_firl_web_serve(int argc, char **argv) {
     signal(SIGINT, firl_web_on_signal);
     signal(SIGTERM, firl_web_on_signal);
 
-    printf("firl-web-serve: listening on %s:%d (origin=%s, ttl=%ds, rate_limit=%d/10s, enclaves=%zu)\n",
-           bind_str, port, st->allowed_origin, st->ttl_sec, st->rate_limit, st->enclaves.count);
+    printf("firl-web-serve: listening on %s:%d (origin=%s, ttl=%ds, rate_limit=%d/10s, enclaves=%zu, wasm_bundles=%zu)\n",
+           bind_str, port, st->allowed_origin, st->ttl_sec, st->rate_limit, st->enclaves.count, st->wasm_store.count);
     fflush(stdout);
 
     while (!g_firl_web_stop) {
@@ -1905,6 +2136,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     }
 
     close(sfd);
+    fir_stream_store_free(&st->wasm_store);
     fir_enclave_store_free(&st->enclaves);
     fir_2fa_memzero(st, sizeof(*st));
     free(st);

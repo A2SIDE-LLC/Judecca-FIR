@@ -1,8 +1,8 @@
-# Tools, IDE & Self-Hosting (`v1.4.9`)
+# Tools, IDE & Self-Hosting (`v1.4.10`)
 
 ## Built-In Native Studio (`judeccaFIR gui`), Wizard & LSP 3.17 (`judeccaFIR lsp`)
 
-`judeccaFIR 1.4.9` embeds a zero-browser Native Desktop Studio (`./judeccaFIR gui`), an interactive TTY wizard (`./judeccaFIR`), a zero-Rust LSP 3.17 server (`./judeccaFIR lsp`), `bindgen`, and `firl-keygen` inside a single `libc.so.6`-only binary.
+`judeccaFIR 1.4.10` embeds a zero-browser Native Desktop Studio (`./judeccaFIR gui`), an interactive TTY wizard (`./judeccaFIR`), a zero-Rust LSP 3.17 server (`./judeccaFIR lsp`), `bindgen`, and `firl-keygen` inside a single `libc.so.6`-only binary.
 
 ## VS Code Extension (`editors/vscode-judecca/`)
 
@@ -28,9 +28,9 @@ python3 tools/fir-studio/studio.py
 
 ## 100% Rust-Free Self-Hosting (`compiler-self/`)
 
-As of `v1.4.9`, the `main` branch contains **0 Rust files** and the compiler core uses **0 LLVM**. The entire compiler is written in **20 pure `.jud` modules (865 compiled functions)** that rebuild themselves into a byte-identical standalone binary (`libc.so.6` only):
+As of `v1.4.10`, the `main` branch contains **0 Rust files** and the compiler core uses **0 LLVM**. The entire compiler is written in **20 pure `.jud` modules (865 compiled functions)** that rebuild themselves into a byte-identical standalone binary (`libc.so.6` only):
 
-| Forensic Check | Verified Result (`v1.4.9`) |
+| Forensic Check | Verified Result (`v1.4.10`) |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` only |
 | `nm -C` Rust symbols | **0** (`865` pure `judecca_fn_*` functions) |
@@ -41,7 +41,7 @@ As of `v1.4.9`, the `main` branch contains **0 Rust files** and the compiler cor
 ### Rebuilding the Compiler & Running the Test Suite (Zero Rust)
 
 ```bash
-make download-seed   # fetches v1.4.9 judeccaFIR standalone binary
+make download-seed   # fetches v1.4.10 judeccaFIR standalone binary
 make selfhost        # rebuilds ./judeccaFIR from compiler-self/*.jud
 make test            # runs tests/run_tests.sh with 0 calls to rustc/cargo
 ```

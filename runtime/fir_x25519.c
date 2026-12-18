@@ -1134,7 +1134,14 @@ static int fir_enclave_load_file(
 
     size_t payload_len = file_len;
     if (ver == FIR_ENCLAVE_VERSION_V2) {
-        if (verify_key != NULL || !allow_unsigned_v2) {
+        if (verify_key != NULL) {
+            fprintf(stderr,
+                    "enclave error: unsigned .firsrv v2 rejected because a verification key is configured (sign bundle as v3, or omit signing/master key with --allow-unsigned-enclave)\n");
+            fir_2fa_memzero(raw, file_len);
+            free(raw);
+            return -1;
+        }
+        if (!allow_unsigned_v2) {
             fprintf(stderr,
                     "enclave error: unsigned .firsrv v2 rejected (sign bundle as v3 or pass --allow-unsigned-enclave)\n");
             fir_2fa_memzero(raw, file_len);
@@ -1775,6 +1782,376 @@ static int fir_enclave_exec(const FirEnclaveStore *st,
         *out_ret = ret;
     }
     return rc;
+}
+
+
+/* =========================================================================
+ * 5. Server-Hosted Signed Payload Bundles (.firbin "FBN4" & .firwasm "FWM4")
+ *    Format (version 4):
+ *      magic[4] || version(4B LE = 4) || bin_id[32] || nonce[12] ||
+ *      ct_len(4B LE, <= 16 MiB) || ct[ct_len] || aead_tag[32] || bundle_mac[32]
+ * ========================================================================= */
+
+#define FIR_STREAM_VERSION       4u
+#define FIR_STREAM_HEADER_SIZE   56u
+#define FIR_STREAM_TAG_LEN       32u
+#define FIR_STREAM_MAC_LEN       32u
+#define FIR_STREAM_MAX_PAYLOAD   (16u * 1024u * 1024u)
+#define FIR_STREAM_MIN_FILE_SIZE (FIR_STREAM_HEADER_SIZE + FIR_STREAM_TAG_LEN + FIR_STREAM_MAC_LEN)
+#define FIR_STREAM_MAX_FILE_SIZE (FIR_STREAM_HEADER_SIZE + FIR_STREAM_MAX_PAYLOAD + FIR_STREAM_TAG_LEN + FIR_STREAM_MAC_LEN)
+
+static const char FIR_STREAM_MAC_DOMAIN[] = "JUDECCA-STREAM-BUNDLE-V4"; /* 25 bytes incl. NUL */
+_Static_assert(sizeof(FIR_STREAM_MAC_DOMAIN) == 25u, "stream bundle v4 MAC domain must be 25 bytes");
+
+typedef struct {
+    uint8_t bin_id[32];
+    uint8_t *payload; /* decrypted payload in server RAM, wiped on free */
+    size_t payload_len;
+} FirStreamEntry;
+
+typedef struct {
+    FirStreamEntry *items;
+    size_t count;
+    size_t cap;
+} FirStreamStore;
+
+static void fir_stream_compute_mac(
+    const uint8_t sign_key[32],
+    const uint8_t *prefix,
+    size_t prefix_len,
+    uint8_t out_mac[FIR_STREAM_MAC_LEN]
+) {
+    uint8_t ipad[64];
+    uint8_t opad[64];
+    uint8_t inner[32];
+    fir_2fa_sha256_ctx ctx;
+
+    for (size_t i = 0; i < 64u; i++) {
+        uint8_t kb = (i < 32u) ? sign_key[i] : 0u;
+        ipad[i] = (uint8_t)(kb ^ 0x36u);
+        opad[i] = (uint8_t)(kb ^ 0x5Cu);
+    }
+
+    fir_2fa_sha256_init(&ctx);
+    fir_2fa_sha256_update(&ctx, ipad, 64u);
+    fir_2fa_sha256_update(&ctx, (const uint8_t *)FIR_STREAM_MAC_DOMAIN, sizeof(FIR_STREAM_MAC_DOMAIN));
+    if (prefix_len > 0u) {
+        fir_2fa_sha256_update(&ctx, prefix, prefix_len);
+    }
+    fir_2fa_sha256_final(&ctx, inner);
+
+    fir_2fa_sha256_init(&ctx);
+    fir_2fa_sha256_update(&ctx, opad, 64u);
+    fir_2fa_sha256_update(&ctx, inner, 32u);
+    fir_2fa_sha256_final(&ctx, out_mac);
+
+    fir_2fa_memzero(ipad, sizeof(ipad));
+    fir_2fa_memzero(opad, sizeof(opad));
+    fir_2fa_memzero(inner, sizeof(inner));
+}
+
+FIR_X25519_MAYBE_UNUSED
+static void fir_stream_store_init(FirStreamStore *st) {
+    if (!st) return;
+    st->items = NULL;
+    st->count = 0u;
+    st->cap = 0u;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static void fir_stream_store_free(FirStreamStore *st) {
+    if (!st) return;
+    for (size_t i = 0; i < st->count; i++) {
+        if (st->items[i].payload) {
+            if (st->items[i].payload_len > 0u) {
+                fir_2fa_memzero(st->items[i].payload, st->items[i].payload_len);
+            }
+            free(st->items[i].payload);
+        }
+        fir_2fa_memzero(st->items[i].bin_id, 32u);
+    }
+    free(st->items);
+    st->items = NULL;
+    st->count = 0u;
+    st->cap = 0u;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_stream_write_bundle(
+    const char *path,
+    const char magic[4],
+    const uint8_t bin_id[32],
+    const uint8_t k_bin[32],
+    const uint8_t sign_key[32],
+    const uint8_t *payload,
+    size_t payload_len
+) {
+    if (!path || !path[0] || !magic || !bin_id || !k_bin || !sign_key) return -1;
+    if (payload_len > FIR_STREAM_MAX_PAYLOAD) return -1;
+    if (payload_len > 0u && !payload) return -1;
+
+    uint8_t nonce[12];
+    if (fir_2fa_urandom(nonce, sizeof(nonce)) != 0) {
+        fir_2fa_memzero(nonce, sizeof(nonce));
+        return -1;
+    }
+
+    size_t prefix_len = FIR_STREAM_HEADER_SIZE + payload_len + FIR_STREAM_TAG_LEN;
+    size_t total_len = prefix_len + FIR_STREAM_MAC_LEN;
+    uint8_t *buf = (uint8_t *)malloc(total_len);
+    if (!buf) {
+        fir_2fa_memzero(nonce, sizeof(nonce));
+        return -1;
+    }
+
+    memcpy(buf + 0u, magic, 4u);
+    fir_x25519_store_le32(buf + 4u, FIR_STREAM_VERSION);
+    memcpy(buf + 8u, bin_id, 32u);
+    memcpy(buf + 40u, nonce, 12u);
+    fir_x25519_store_le32(buf + 52u, (uint32_t)payload_len);
+
+    uint8_t *ct_ptr = (payload_len > 0u) ? (buf + FIR_STREAM_HEADER_SIZE) : NULL;
+    uint8_t *tag_ptr = buf + FIR_STREAM_HEADER_SIZE + payload_len;
+    if (fir_aead_seal(k_bin, nonce, bin_id, 32u, payload, payload_len, ct_ptr, tag_ptr) != 0) {
+        fir_2fa_memzero(nonce, sizeof(nonce));
+        fir_2fa_memzero(buf, total_len);
+        free(buf);
+        return -1;
+    }
+    fir_2fa_memzero(nonce, sizeof(nonce));
+
+    fir_stream_compute_mac(sign_key, buf, prefix_len, buf + prefix_len);
+
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        fir_2fa_memzero(buf, total_len);
+        free(buf);
+        return -1;
+    }
+
+    int rc = 0;
+    if (fchmod(fd, 0600) != 0) rc = -1;
+    if (rc == 0 && fir_enclave_write_all(fd, buf, total_len) != 0) rc = -1;
+    if (close(fd) != 0) rc = -1;
+
+    fir_2fa_memzero(buf, total_len);
+    free(buf);
+    return rc;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_stream_load_file(
+    FirStreamStore *st,
+    const char *path,
+    const char magic[4],
+    const uint8_t master_key[32],
+    const char *kbin_domain,
+    size_t kbin_domain_len,
+    const uint8_t sign_key[32]
+) {
+    if (!st || !path || !path[0] || !magic || !master_key || !kbin_domain || !sign_key) return -1;
+    if (kbin_domain_len == 0u || kbin_domain_len > 128u) return -1;
+
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+
+    struct stat sb;
+    if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    if (sb.st_size < (off_t)FIR_STREAM_MIN_FILE_SIZE ||
+        (uint64_t)sb.st_size > (uint64_t)FIR_STREAM_MAX_FILE_SIZE) {
+        close(fd);
+        return -1;
+    }
+
+    size_t file_len = (size_t)sb.st_size;
+    uint8_t *raw = (uint8_t *)malloc(file_len);
+    if (!raw) {
+        close(fd);
+        return -1;
+    }
+    if (fir_enclave_read_all(fd, raw, file_len) != 0) {
+        fir_2fa_memzero(raw, file_len);
+        free(raw);
+        close(fd);
+        return -1;
+    }
+    close(fd);
+
+    /* Verify bundle_mac BEFORE parsing any header fields */
+    size_t prefix_len = file_len - FIR_STREAM_MAC_LEN;
+    uint8_t expected_mac[FIR_STREAM_MAC_LEN];
+    fir_stream_compute_mac(sign_key, raw, prefix_len, expected_mac);
+    int mac_ok = fir_2fa_ct_eq(expected_mac, raw + prefix_len, FIR_STREAM_MAC_LEN);
+    fir_2fa_memzero(expected_mac, sizeof(expected_mac));
+    if (!mac_ok) {
+        fprintf(stderr, "stream bundle error: HMAC-SHA256 verification failed (%s)\n", path);
+        fir_2fa_memzero(raw, file_len);
+        free(raw);
+        return -1;
+    }
+
+    if (memcmp(raw + 0u, magic, 4u) != 0) {
+        fir_2fa_memzero(raw, file_len);
+        free(raw);
+        return -1;
+    }
+    uint32_t ver = fir_x25519_load_le32(raw + 4u);
+    if (ver != FIR_STREAM_VERSION) {
+        fir_2fa_memzero(raw, file_len);
+        free(raw);
+        return -1;
+    }
+    uint32_t ct_len = fir_x25519_load_le32(raw + 52u);
+    if (ct_len > FIR_STREAM_MAX_PAYLOAD ||
+        (size_t)FIR_STREAM_HEADER_SIZE + (size_t)ct_len + FIR_STREAM_TAG_LEN + FIR_STREAM_MAC_LEN != file_len) {
+        fir_2fa_memzero(raw, file_len);
+        free(raw);
+        return -1;
+    }
+
+    uint8_t bin_id[32];
+    uint8_t nonce[12];
+    memcpy(bin_id, raw + 8u, 32u);
+    memcpy(nonce, raw + 40u, 12u);
+
+    /* Derive per-binary K_bin = HMAC-SHA256(master_key, kbin_domain || bin_id) */
+    uint8_t kmsg[160];
+    uint8_t k_bin[32];
+    memcpy(kmsg, kbin_domain, kbin_domain_len);
+    memcpy(kmsg + kbin_domain_len, bin_id, 32u);
+    fir_2fa_hmac_sha256(master_key, 32u, kmsg, kbin_domain_len + 32u, k_bin);
+    fir_2fa_memzero(kmsg, sizeof(kmsg));
+
+    uint8_t *plain = NULL;
+    if (ct_len > 0u) {
+        plain = (uint8_t *)malloc((size_t)ct_len);
+        if (!plain) {
+            fir_2fa_memzero(k_bin, sizeof(k_bin));
+            fir_2fa_memzero(nonce, sizeof(nonce));
+            fir_2fa_memzero(raw, file_len);
+            free(raw);
+            return -1;
+        }
+    }
+
+    const uint8_t *ct_ptr = (ct_len > 0u) ? (raw + FIR_STREAM_HEADER_SIZE) : NULL;
+    const uint8_t *tag_ptr = raw + FIR_STREAM_HEADER_SIZE + (size_t)ct_len;
+    int open_rc = fir_aead_open(k_bin, nonce, bin_id, 32u, ct_ptr, (size_t)ct_len, tag_ptr, plain);
+    fir_2fa_memzero(k_bin, sizeof(k_bin));
+    fir_2fa_memzero(nonce, sizeof(nonce));
+    fir_2fa_memzero(raw, file_len);
+    free(raw);
+
+    if (open_rc != 0) {
+        if (plain) {
+            fir_2fa_memzero(plain, (size_t)ct_len);
+            free(plain);
+        }
+        fprintf(stderr, "stream bundle error: AEAD open failed (%s)\n", path);
+        return -1;
+    }
+
+    /* Replace existing entry if bin_id already loaded */
+    for (size_t i = 0; i < st->count; i++) {
+        if (memcmp(st->items[i].bin_id, bin_id, 32u) == 0) {
+            if (st->items[i].payload) {
+                if (st->items[i].payload_len > 0u) {
+                    fir_2fa_memzero(st->items[i].payload, st->items[i].payload_len);
+                }
+                free(st->items[i].payload);
+            }
+            st->items[i].payload = plain;
+            st->items[i].payload_len = (size_t)ct_len;
+            return 0;
+        }
+    }
+
+    if (st->count >= st->cap) {
+        size_t ncap = st->cap ? (st->cap * 2u) : 8u;
+        FirStreamEntry *nitems = (FirStreamEntry *)realloc(st->items, ncap * sizeof(FirStreamEntry));
+        if (!nitems) {
+            if (plain) {
+                fir_2fa_memzero(plain, (size_t)ct_len);
+                free(plain);
+            }
+            return -1;
+        }
+        st->items = nitems;
+        st->cap = ncap;
+    }
+
+    FirStreamEntry *dst = &st->items[st->count++];
+    memcpy(dst->bin_id, bin_id, 32u);
+    dst->payload = plain;
+    dst->payload_len = (size_t)ct_len;
+    return 0;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_stream_load_dir(
+    FirStreamStore *st,
+    const char *dir_path,
+    const char *ext,
+    const char magic[4],
+    const uint8_t master_key[32],
+    const char *kbin_domain,
+    size_t kbin_domain_len,
+    const uint8_t sign_key[32]
+) {
+    if (!st || !dir_path || !dir_path[0] || !ext || !ext[0] || !magic ||
+        !master_key || !kbin_domain || !sign_key) {
+        return -1;
+    }
+
+    DIR *d = opendir(dir_path);
+    if (!d) return -1;
+
+    int loaded = 0;
+    size_t dlen = strlen(dir_path);
+    size_t elen = strlen(ext);
+    int need_slash = (dlen > 0u && dir_path[dlen - 1u] != '/') ? 1 : 0;
+
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        const char *name = ent->d_name;
+        size_t nlen = strlen(name);
+        if (nlen <= elen || strcmp(name + nlen - elen, ext) != 0) continue;
+
+        char full[4096];
+        if (dlen + (size_t)need_slash + nlen + 1u > sizeof(full)) {
+            closedir(d);
+            return -1;
+        }
+        memcpy(full, dir_path, dlen);
+        size_t pos = dlen;
+        if (need_slash) full[pos++] = '/';
+        memcpy(full + pos, name, nlen + 1u);
+
+        struct stat sb;
+        if (lstat(full, &sb) != 0 || !S_ISREG(sb.st_mode)) continue;
+        if (fir_stream_load_file(st, full, magic, master_key, kbin_domain, kbin_domain_len, sign_key) != 0) {
+            closedir(d);
+            return -1;
+        }
+        loaded++;
+    }
+
+    closedir(d);
+    return loaded;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static const FirStreamEntry *fir_stream_find(const FirStreamStore *st, const uint8_t bin_id[32]) {
+    if (!st || !bin_id) return NULL;
+    for (size_t i = 0; i < st->count; i++) {
+        if (memcmp(st->items[i].bin_id, bin_id, 32u) == 0) {
+            return &st->items[i];
+        }
+    }
+    return NULL;
 }
 
 #endif /* FIR_X25519_C_INCLUDED */

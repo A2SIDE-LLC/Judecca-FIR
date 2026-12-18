@@ -1,4 +1,5 @@
 #define FIR_HAS_BUILD_WASM_EX 1
+#define FIR_HAS_BUILD_WASM_V4 1
 #define FIR_HAS_WASM_APPEND_CUSTOM_SECTION 1
 /*
  * JUDECCA FIR - Pure C99 WebAssembly 1.0 Binary Emitter & .jds/.jjs Frontend
@@ -2475,18 +2476,45 @@ static int wasm_emit_decoy_module(WasmBuf *out_wasm) {
 }
 
 /*
- * Seal real_wasm into AEAD-V3 encrypted payload.enc format:
- *   "JWE3" (4B) || bin_id[32] || nonce[12] || ct_len (4B LE) || ct[ct_len] || tag[32]
- * where:
- *   bin_id = SHA-256(real_wasm || 16B random salt)
- *   K_bin  = HMAC-SHA256(master_key, "JUDECCA-WASM-BIN-V3\0" (20B) || bin_id[32])
- *   (ct, tag) = fir_aead_seal(K_bin, nonce, bin_id, 32, real_wasm, real_len)
+ * Parse strict 64-hex string into 32 bytes (used for optional --enclave-sign-key-hex).
  */
-static int wasm_seal_payload_v3(const WasmBuf *real_wasm, const char *key_hex,
-                                WasmBuf *out_enc, uint8_t out_bin_id[32],
-                                char *err_out, size_t err_cap) {
-    if (!real_wasm || !real_wasm->data || real_wasm->len < 8u || !out_enc) {
-        snprintf(err_out, err_cap, "invalid real wasm buffer");
+static int wasm_parse_hex32_strict(const char *hex, uint8_t out[32]) {
+    if (!hex || strlen(hex) != 64u) return -1;
+    for (int i = 0; i < 32; i++) {
+        int hi = wasm_hex_nibble(hex[i * 2]);
+        int lo = wasm_hex_nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            fir_2fa_memzero(out, 32u);
+            return -1;
+        }
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
+}
+
+static void wasm_derive_enclave_sign_key(const uint8_t master_key[32], uint8_t out[32]) {
+    static const uint8_t label[24] = {
+        'J','U','D','E','C','C','A','-','E','N','C','L','A','V','E','-','S','I','G','N','-','V','3',0
+    };
+    fir_2fa_hmac_sha256(master_key, 32u, label, sizeof(label), out);
+}
+
+/*
+ * Write signed server-side V4 streaming bundle (.firwasm, magic "FWM4"):
+ *   bin_id   = SHA-256(real_wasm || 16B random salt)
+ *   K_bin    = HMAC-SHA256(master_key, "JUDECCA-WASM-BIN-V3\0" (20B) || bin_id[32])
+ *   sign_key = explicit --enclave-sign-key-hex / FIRL_ENCLAVE_KEY_HEX, or
+ *              HMAC-SHA256(master_key, "JUDECCA-ENCLAVE-SIGN-V3\0" (24B))
+ *   bundle   = fir_stream_write_bundle(bundle_path, "FWM4", bin_id, K_bin, sign_key, real_wasm, real_len)
+ * Static K_bin and static payload ciphertext are NEVER delivered to the browser.
+ */
+static int wasm_write_stream_bundle_v4(const WasmBuf *real_wasm, const char *key_hex,
+                                       const char *enclave_sign_key_hex,
+                                       const char *bundle_path,
+                                       uint8_t out_bin_id[32],
+                                       char *err_out, size_t err_cap) {
+    if (!real_wasm || !real_wasm->data || real_wasm->len < 8u || !bundle_path || !bundle_path[0]) {
+        snprintf(err_out, err_cap, "invalid real wasm buffer or bundle path");
         return -1;
     }
     if (real_wasm->len > 0xFFFFFFFFu) {
@@ -2501,24 +2529,51 @@ static int wasm_seal_payload_v3(const WasmBuf *real_wasm, const char *key_hex,
     }
 
     uint8_t master_key[32];
+    uint8_t sign_key[32];
+    uint8_t salt[16];
+    uint8_t bin_id[32];
+    uint8_t k_bin[32];
+    memset(master_key, 0, sizeof(master_key));
+    memset(sign_key, 0, sizeof(sign_key));
+    memset(salt, 0, sizeof(salt));
+    memset(bin_id, 0, sizeof(bin_id));
+    memset(k_bin, 0, sizeof(k_bin));
+
     if (wasm_parse_master_key_256(eff_key_hex, master_key) != 0) {
         fir_2fa_memzero(master_key, sizeof(master_key));
         snprintf(err_out, err_cap, "invalid --fir-key-hex / FIRL_KEY_HEX (expected 32 or 64 hex characters)");
         return -1;
     }
 
-    uint8_t salt[16];
-    uint8_t nonce[12];
-    if (fir_2fa_urandom(salt, sizeof(salt)) != 0 ||
-        fir_2fa_urandom(nonce, sizeof(nonce)) != 0) {
+    if (enclave_sign_key_hex && enclave_sign_key_hex[0] != '\0') {
+        if (wasm_parse_hex32_strict(enclave_sign_key_hex, sign_key) != 0) {
+            fir_2fa_memzero(master_key, sizeof(master_key));
+            fir_2fa_memzero(sign_key, sizeof(sign_key));
+            snprintf(err_out, err_cap, "invalid --enclave-sign-key-hex (expected 64 hex characters)");
+            return -1;
+        }
+    } else {
+        const char *env_esk = getenv("FIRL_ENCLAVE_KEY_HEX");
+        if (env_esk && env_esk[0] != '\0') {
+            if (wasm_parse_hex32_strict(env_esk, sign_key) != 0) {
+                fir_2fa_memzero(master_key, sizeof(master_key));
+                fir_2fa_memzero(sign_key, sizeof(sign_key));
+                snprintf(err_out, err_cap, "invalid FIRL_ENCLAVE_KEY_HEX (expected 64 hex characters)");
+                return -1;
+            }
+        } else {
+            wasm_derive_enclave_sign_key(master_key, sign_key);
+        }
+    }
+
+    if (fir_2fa_urandom(salt, sizeof(salt)) != 0) {
         fir_2fa_memzero(master_key, sizeof(master_key));
+        fir_2fa_memzero(sign_key, sizeof(sign_key));
         fir_2fa_memzero(salt, sizeof(salt));
-        fir_2fa_memzero(nonce, sizeof(nonce));
         snprintf(err_out, err_cap, "failed to read random bytes from /dev/urandom");
         return -1;
     }
 
-    uint8_t bin_id[32];
     {
         fir_2fa_sha256_ctx sctx;
         fir_2fa_sha256_init(&sctx);
@@ -2529,7 +2584,6 @@ static int wasm_seal_payload_v3(const WasmBuf *real_wasm, const char *key_hex,
         fir_2fa_memzero(salt, sizeof(salt));
     }
 
-    uint8_t k_bin[32];
     {
         static const uint8_t BIN_DOM[20] = "JUDECCA-WASM-BIN-V3";
         uint8_t kmsg[52];
@@ -2540,51 +2594,16 @@ static int wasm_seal_payload_v3(const WasmBuf *real_wasm, const char *key_hex,
         fir_2fa_memzero(master_key, sizeof(master_key));
     }
 
-    uint8_t *ct = (uint8_t *)malloc(real_wasm->len);
-    if (!ct) {
-        fir_2fa_memzero(k_bin, sizeof(k_bin));
-        fir_2fa_memzero(nonce, sizeof(nonce));
-        snprintf(err_out, err_cap, "out of memory sealing wasm payload");
-        return -1;
-    }
-
-    uint8_t tag[32];
-    int seal_rc = fir_aead_seal(k_bin, nonce, bin_id, 32u,
-                                real_wasm->data, real_wasm->len, ct, tag);
+    int wrc = fir_stream_write_bundle(bundle_path, "FWM4", bin_id, k_bin, sign_key,
+                                      real_wasm->data, real_wasm->len);
     fir_2fa_memzero(k_bin, sizeof(k_bin));
-    if (seal_rc != 0) {
-        fir_2fa_memzero(ct, real_wasm->len);
-        free(ct);
-        fir_2fa_memzero(nonce, sizeof(nonce));
-        fir_2fa_memzero(tag, sizeof(tag));
-        snprintf(err_out, err_cap, "fir_aead_seal failed");
+    fir_2fa_memzero(sign_key, sizeof(sign_key));
+    if (wrc != 0) {
+        snprintf(err_out, err_cap, "failed to write signed server bundle '%s'", bundle_path);
         return -1;
     }
+    (void)chmod(bundle_path, 0600);
 
-    static const uint8_t MAGIC[4] = { 'J', 'W', 'E', '3' };
-    uint32_t ct_len = (uint32_t)real_wasm->len;
-    uint8_t le4[4];
-    le4[0] = (uint8_t)(ct_len & 0xffu);
-    le4[1] = (uint8_t)((ct_len >> 8) & 0xffu);
-    le4[2] = (uint8_t)((ct_len >> 16) & 0xffu);
-    le4[3] = (uint8_t)((ct_len >> 24) & 0xffu);
-
-    wasm_buf_append(out_enc, MAGIC, 4u);
-    wasm_buf_append(out_enc, bin_id, 32u);
-    wasm_buf_append(out_enc, nonce, 12u);
-    wasm_buf_append(out_enc, le4, 4u);
-    wasm_buf_append(out_enc, ct, real_wasm->len);
-    wasm_buf_append(out_enc, tag, 32u);
-
-    free(ct);
-    fir_2fa_memzero(nonce, sizeof(nonce));
-    fir_2fa_memzero(tag, sizeof(tag));
-
-    if (out_enc->oom) {
-        wasm_buf_free(out_enc);
-        snprintf(err_out, err_cap, "out of memory assembling payload.enc");
-        return -1;
-    }
     if (out_bin_id) {
         memcpy(out_bin_id, bin_id, 32u);
     }
@@ -2643,18 +2662,425 @@ static int wasm_validate_lease_url(const char *url) {
     return 0;
 }
 
+static int wasm_write_lease_proxy_py(const char *dir) {
+    static const char LEASE_PROXY_PY[] =
+        "#!/usr/bin/env python3\n"
+        "\"\"\"Example authenticated backend endpoint for /api/lease-proof and /api/rpc-proof.\n"
+        "Requires FIRL_PROOF_SECRET (64 hex chars) and either:\n"
+        "  - SESSION_TOKENS (';' or newline separated '<token>@<64-hex-bin_id>[:lease|:rpc]' or\n"
+        "    '<user>:<token>@<bin_id1>,<bin_id2>[:lease|:rpc]', each token >= 16 chars), or\n"
+        "  - SESSION_TOKEN (>= 16 chars) together with ALLOWED_BIN_IDS (comma-separated 64-hex bin_ids).\n"
+        "Optional: ALLOWED_ORIGIN (default http://127.0.0.1:8000; Origin header is mandatory), PORT (default 19460).\n"
+        "Never embed FIRL_PROOF_SECRET in browser-delivered JavaScript.\n"
+        "Do not serve this file from your public webroot; move it to your backend.\n"
+        "\"\"\"\n"
+        "from collections import defaultdict\n"
+        "import hashlib, hmac, json, os, socket, struct, sys, threading, time\n"
+        "from http.cookies import SimpleCookie\n"
+        "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
+        "\n"
+        "HEX_CHARS = set('0123456789abcdefABCDEF')\n"
+        "ALL_SCOPES = frozenset(('lease', 'rpc'))\n"
+        "\n"
+        "def _parse_bin_ids(raw, label):\n"
+        "    parts = [p.strip() for p in raw.split(',')]\n"
+        "    if not parts or any(len(p) != 64 or not all(c in HEX_CHARS for c in p) for p in parts):\n"
+        "        print(f'error: {label} must be comma-separated 64-hex bin_ids', file=sys.stderr)\n"
+        "        sys.exit(2)\n"
+        "    return frozenset(p.lower() for p in parts)\n"
+        "\n"
+        "def _load_config():\n"
+        "    raw_secret = os.environ.get('FIRL_PROOF_SECRET', '').strip()\n"
+        "    if len(raw_secret) != 64 or not all(c in HEX_CHARS for c in raw_secret):\n"
+        "        print('error: FIRL_PROOF_SECRET must be 64 hex characters', file=sys.stderr)\n"
+        "        sys.exit(2)\n"
+        "    secret = bytes.fromhex(raw_secret)\n"
+        "    entries = []\n"
+        "    raw_tokens = os.environ.get('SESSION_TOKENS', '')\n"
+        "    if raw_tokens.strip():\n"
+        "        for line in raw_tokens.replace('\\r', '\\n').split('\\n'):\n"
+        "            for item in line.split(';'):\n"
+        "                item = item.strip()\n"
+        "                if not item or item.startswith('#'):\n"
+        "                    continue\n"
+        "                lhs, sep, rhs = item.rpartition('@')\n"
+        "                lhs = lhs.strip()\n"
+        "                rhs = rhs.strip()\n"
+        "                if not sep or not lhs or not rhs:\n"
+        "                    print('error: SESSION_TOKENS entries must bind to 64-hex bin_id(s): <token>@<bin_id>[:lease|:rpc]', file=sys.stderr)\n"
+        "                    sys.exit(2)\n"
+        "                if ':' in rhs:\n"
+        "                    bins_part, _, scope_part = rhs.partition(':')\n"
+        "                    scope_norm = scope_part.strip().lower()\n"
+        "                    if scope_norm == 'lease':\n"
+        "                        scopes = frozenset(('lease',))\n"
+        "                    elif scope_norm == 'rpc':\n"
+        "                        scopes = frozenset(('rpc',))\n"
+        "                    else:\n"
+        "                        print('error: SESSION_TOKENS route scope must be :lease or :rpc', file=sys.stderr)\n"
+        "                        sys.exit(2)\n"
+        "                else:\n"
+        "                    bins_part = rhs\n"
+        "                    scopes = ALL_SCOPES\n"
+        "                bins = _parse_bin_ids(bins_part, 'SESSION_TOKENS bin_id')\n"
+        "                if ':' in lhs:\n"
+        "                    user, _, tok = lhs.partition(':')\n"
+        "                    if not user or len(tok) < 16:\n"
+        "                        print('error: SESSION_TOKENS token must be at least 16 characters', file=sys.stderr)\n"
+        "                        sys.exit(2)\n"
+        "                    entries.append((tok.encode('utf-8'), bins, scopes))\n"
+        "                    entries.append((lhs.encode('utf-8'), bins, scopes))\n"
+        "                else:\n"
+        "                    if len(lhs) < 16:\n"
+        "                        print('error: SESSION_TOKENS token must be at least 16 characters', file=sys.stderr)\n"
+        "                        sys.exit(2)\n"
+        "                    entries.append((lhs.encode('utf-8'), bins, scopes))\n"
+        "        if not entries:\n"
+        "            print('error: SESSION_TOKENS has no valid entries', file=sys.stderr)\n"
+        "            sys.exit(2)\n"
+        "    single_tok = os.environ.get('SESSION_TOKEN', '')\n"
+        "    raw_allowed = os.environ.get('ALLOWED_BIN_IDS', '').strip()\n"
+        "    if single_tok:\n"
+        "        if len(single_tok) < 16:\n"
+        "            print('error: SESSION_TOKEN must be at least 16 characters', file=sys.stderr)\n"
+        "            sys.exit(2)\n"
+        "        if not raw_allowed:\n"
+        "            print('error: SESSION_TOKEN requires ALLOWED_BIN_IDS (comma-separated 64-hex bin_ids)', file=sys.stderr)\n"
+        "            sys.exit(2)\n"
+        "        entries.append((single_tok.encode('utf-8'), _parse_bin_ids(raw_allowed, 'ALLOWED_BIN_IDS'), ALL_SCOPES))\n"
+        "    if not entries:\n"
+        "        print('error: configure SESSION_TOKENS or both SESSION_TOKEN and ALLOWED_BIN_IDS', file=sys.stderr)\n"
+        "        sys.exit(2)\n"
+        "    try:\n"
+        "        port = int(os.environ.get('PORT', '19460'))\n"
+        "    except ValueError:\n"
+        "        print('error: PORT must be an integer', file=sys.stderr)\n"
+        "        sys.exit(2)\n"
+        "    if port < 1 or port > 65535:\n"
+        "        print('error: PORT must be between 1 and 65535', file=sys.stderr)\n"
+        "        sys.exit(2)\n"
+        "    allowed_origin = os.environ.get('ALLOWED_ORIGIN', 'http://127.0.0.1:8000').strip()\n"
+        "    if not allowed_origin or allowed_origin == '*':\n"
+        "        print('error: ALLOWED_ORIGIN must be an explicit origin (not empty or *)', file=sys.stderr)\n"
+        "        sys.exit(2)\n"
+        "    return secret, tuple(entries), allowed_origin, port\n"
+        "\n"
+        "SECRET, SESSION_ENTRIES, ALLOWED_ORIGIN, PORT = _load_config()\n"
+        "MAX_BODY = 1024\n"
+        "MAX_CONCURRENT = 64\n"
+        "MAX_PER_IP = 4\n"
+        "REQ_DEADLINE_S = 3.0\n"
+        "_CONN_SEM = threading.BoundedSemaphore(MAX_CONCURRENT)\n"
+        "_IP_LOCK = threading.Lock()\n"
+        "_IP_COUNTS = defaultdict(int)\n"
+        "\n"
+        "class _DeadlineReader:\n"
+        "    def __init__(self, sock, deadline):\n"
+        "        self._sock = sock\n"
+        "        self._deadline = deadline\n"
+        "        self._buf = bytearray()\n"
+        "\n"
+        "    def _recv_chunk(self, max_bytes=4096):\n"
+        "        now = time.monotonic()\n"
+        "        if now >= self._deadline:\n"
+        "            raise TimeoutError('request deadline exceeded')\n"
+        "        self._sock.settimeout(max(0.05, self._deadline - now))\n"
+        "        try:\n"
+        "            chunk = self._sock.recv(max_bytes)\n"
+        "        except (socket.timeout, TimeoutError):\n"
+        "            raise TimeoutError('request deadline exceeded')\n"
+        "        if time.monotonic() >= self._deadline:\n"
+        "            raise TimeoutError('request deadline exceeded')\n"
+        "        return chunk\n"
+        "\n"
+        "    def readline(self, limit=-1):\n"
+        "        while True:\n"
+        "            nl = self._buf.find(b'\\n')\n"
+        "            if nl != -1:\n"
+        "                end = nl + 1\n"
+        "                if limit >= 0 and end > limit:\n"
+        "                    end = limit\n"
+        "                out = bytes(self._buf[:end])\n"
+        "                del self._buf[:end]\n"
+        "                return out\n"
+        "            if limit >= 0 and len(self._buf) >= limit:\n"
+        "                out = bytes(self._buf[:limit])\n"
+        "                del self._buf[:limit]\n"
+        "                return out\n"
+        "            if time.monotonic() >= self._deadline:\n"
+        "                raise TimeoutError('request deadline exceeded')\n"
+        "            chunk = self._recv_chunk(4096)\n"
+        "            if not chunk:\n"
+        "                out = bytes(self._buf)\n"
+        "                self._buf.clear()\n"
+        "                return out\n"
+        "            self._buf.extend(chunk)\n"
+        "\n"
+        "    def read(self, n=-1):\n"
+        "        if n == 0:\n"
+        "            return b''\n"
+        "        if n < 0:\n"
+        "            chunks = [bytes(self._buf)]\n"
+        "            self._buf.clear()\n"
+        "            while True:\n"
+        "                if time.monotonic() >= self._deadline:\n"
+        "                    raise TimeoutError('request deadline exceeded')\n"
+        "                chunk = self._recv_chunk(4096)\n"
+        "                if not chunk:\n"
+        "                    break\n"
+        "                chunks.append(chunk)\n"
+        "            return b''.join(chunks)\n"
+        "        while len(self._buf) < n:\n"
+        "            if time.monotonic() >= self._deadline:\n"
+        "                raise TimeoutError('request deadline exceeded')\n"
+        "            need = min(4096, n - len(self._buf))\n"
+        "            chunk = self._recv_chunk(need)\n"
+        "            if not chunk:\n"
+        "                break\n"
+        "            self._buf.extend(chunk)\n"
+        "        out = bytes(self._buf[:n])\n"
+        "        del self._buf[:n]\n"
+        "        return out\n"
+        "\n"
+        "    def close(self):\n"
+        "        self._buf.clear()\n"
+        "\n"
+        "class ThreadedLeaseServer(ThreadingHTTPServer):\n"
+        "    daemon_threads = True\n"
+        "    allow_reuse_address = True\n"
+        "\n"
+        "class Handler(BaseHTTPRequestHandler):\n"
+        "    timeout = REQ_DEADLINE_S\n"
+        "\n"
+        "    def setup(self):\n"
+        "        self._deadline = time.monotonic() + REQ_DEADLINE_S\n"
+        "        super().setup()\n"
+        "        try:\n"
+        "            self.rfile.close()\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "        self.connection.settimeout(REQ_DEADLINE_S)\n"
+        "        self.rfile = _DeadlineReader(self.connection, self._deadline)\n"
+        "\n"
+        "    def _reject_429(self):\n"
+        "        body = b'{\"error\":\"too_many_requests\"}'\n"
+        "        resp = (\n"
+        "            b'HTTP/1.1 429 Too Many Requests\\r\\n'\n"
+        "            b'Content-Type: application/json\\r\\n'\n"
+        "            b'Content-Length: ' + str(len(body)).encode('ascii') + b'\\r\\n'\n"
+        "            b'Connection: close\\r\\n\\r\\n' + body\n"
+        "        )\n"
+        "        try:\n"
+        "            self.connection.settimeout(0.2)\n"
+        "            try:\n"
+        "                self.connection.recv(4096)\n"
+        "            except OSError:\n"
+        "                pass\n"
+        "            self.wfile.write(resp)\n"
+        "            self.wfile.flush()\n"
+        "            try:\n"
+        "                self.connection.shutdown(socket.SHUT_WR)\n"
+        "            except OSError:\n"
+        "                pass\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "\n"
+        "    def handle(self):\n"
+        "        ip = self.client_address[0] if self.client_address else ''\n"
+        "        if not _CONN_SEM.acquire(blocking=False):\n"
+        "            self._reject_429()\n"
+        "            return\n"
+        "        with _IP_LOCK:\n"
+        "            if _IP_COUNTS[ip] >= MAX_PER_IP:\n"
+        "                over = True\n"
+        "            else:\n"
+        "                _IP_COUNTS[ip] += 1\n"
+        "                over = False\n"
+        "        if over:\n"
+        "            _CONN_SEM.release()\n"
+        "            self._reject_429()\n"
+        "            return\n"
+        "        try:\n"
+        "            self.close_connection = True\n"
+        "            self.handle_one_request()\n"
+        "        except (TimeoutError, socket.timeout, OSError):\n"
+        "            self.close_connection = True\n"
+        "        finally:\n"
+        "            with _IP_LOCK:\n"
+        "                _IP_COUNTS[ip] -= 1\n"
+        "                if _IP_COUNTS[ip] <= 0:\n"
+        "                    del _IP_COUNTS[ip]\n"
+        "            _CONN_SEM.release()\n"
+        "\n"
+        "    def _send_json(self, code, payload):\n"
+        "        body = json.dumps(payload, separators=(',', ':')).encode('utf-8')\n"
+        "        self.close_connection = True\n"
+        "        rem = self._deadline - time.monotonic()\n"
+        "        self.connection.settimeout(max(0.05, rem))\n"
+        "        self.send_response(code)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Cache-Control', 'no-store')\n"
+        "        self.send_header('Content-Length', str(len(body)))\n"
+        "        self.send_header('Connection', 'close')\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(body)\n"
+        "\n"
+        "    def _authenticate(self):\n"
+        "        cands = []\n"
+        "        auth = self.headers.get('Authorization', '')\n"
+        "        if auth.startswith('Bearer '):\n"
+        "            tok = auth[7:].strip()\n"
+        "            if tok:\n"
+        "                cands.append(tok.encode('utf-8'))\n"
+        "        raw_cookie = self.headers.get('Cookie', '')\n"
+        "        if raw_cookie:\n"
+        "            jar = SimpleCookie()\n"
+        "            try:\n"
+        "                jar.load(raw_cookie)\n"
+        "                m = jar.get('judecca_session')\n"
+        "                if m is not None and m.value:\n"
+        "                    cands.append(m.value.encode('utf-8'))\n"
+        "            except Exception:\n"
+        "                pass\n"
+        "        if not cands:\n"
+        "            return None\n"
+        "        matched = []\n"
+        "        for tok_bytes, bin_set, scope_set in SESSION_ENTRIES:\n"
+        "            hit = False\n"
+        "            for cand in cands:\n"
+        "                if hmac.compare_digest(cand, tok_bytes):\n"
+        "                    hit = True\n"
+        "            if hit:\n"
+        "                matched.append((bin_set, scope_set))\n"
+        "        return matched if matched else None\n"
+        "\n"
+        "    def do_POST(self):\n"
+        "        if self.path == '/api/lease-proof':\n"
+        "            domain = b'JUDECCA-WEB-LEASE-V3\\x00'\n"
+        "            req_scope = 'lease'\n"
+        "        elif self.path == '/api/rpc-proof':\n"
+        "            domain = b'JUDECCA-WEB-RPC-V3\\x00'\n"
+        "            req_scope = 'rpc'\n"
+        "        else:\n"
+        "            self._send_json(404, {'error': 'not found'}); return\n"
+        "        origin = self.headers.get('Origin')\n"
+        "        if not origin or origin != ALLOWED_ORIGIN:\n"
+        "            self._send_json(403, {'error': 'origin_mismatch'}); return\n"
+        "        matched = self._authenticate()\n"
+        "        if matched is None:\n"
+        "            self._send_json(401, {'error': 'unauthorized'}); return\n"
+        "        allowed_bins = set()\n"
+        "        all_bins = set()\n"
+        "        scope_ok = False\n"
+        "        for bin_set, scope_set in matched:\n"
+        "            all_bins.update(bin_set)\n"
+        "            if req_scope in scope_set:\n"
+        "                scope_ok = True\n"
+        "                allowed_bins.update(bin_set)\n"
+        "        if not scope_ok:\n"
+        "            self._send_json(403, {'error': 'scope_not_allowed'}); return\n"
+        "        try:\n"
+        "            length = int(self.headers.get('Content-Length', '0'))\n"
+        "        except ValueError:\n"
+        "            self._send_json(400, {'error': 'invalid content-length'}); return\n"
+        "        if length <= 0 or length > MAX_BODY:\n"
+        "            self._send_json(400, {'error': 'invalid body size'}); return\n"
+        "        try:\n"
+        "            raw_body = self.rfile.read(length)\n"
+        "        except (TimeoutError, socket.timeout):\n"
+        "            self.close_connection = True\n"
+        "            return\n"
+        "        if len(raw_body) != length:\n"
+        "            self._send_json(400, {'error': 'incomplete body'}); return\n"
+        "        try:\n"
+        "            data = json.loads(raw_body)\n"
+        "            if not isinstance(data, dict):\n"
+        "                raise ValueError('body')\n"
+        "            nonce = int(str(data['nonce']), 0) & 0xFFFFFFFFFFFFFFFF\n"
+        "            bin_id_hex = data['bin_id']\n"
+        "            if not isinstance(bin_id_hex, str) or len(bin_id_hex) != 64 or not all(c in HEX_CHARS for c in bin_id_hex):\n"
+        "                raise ValueError('bin_id')\n"
+        "            bin_id_norm = bin_id_hex.lower()\n"
+        "            bin_id = bytes.fromhex(bin_id_norm)\n"
+        "        except (ValueError, KeyError, TypeError):\n"
+        "            self._send_json(400, {'error': 'invalid request'}); return\n"
+        "        if bin_id_norm not in allowed_bins:\n"
+        "            if bin_id_norm in all_bins:\n"
+        "                self._send_json(403, {'error': 'scope_not_allowed'}); return\n"
+        "            self._send_json(403, {'error': 'bin_id_not_allowed'}); return\n"
+        "        msg = domain + struct.pack('<Q', nonce) + bin_id + ALLOWED_ORIGIN.encode('utf-8')\n"
+        "        proof = hmac.new(SECRET, msg, hashlib.sha256).hexdigest()\n"
+        "        self._send_json(200, {'proof': proof, 'bin_id': bin_id.hex()})\n"
+        "\n"
+        "if __name__ == '__main__':\n"
+        "    ThreadedLeaseServer(('127.0.0.1', PORT), Handler).serve_forever()\n";
+
+    char path[4096];
+    int pn = snprintf(path, sizeof(path), "%s/lease_proxy_example.py", dir);
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) return -1;
+    if (wasm_write_bytes(path, LEASE_PROXY_PY, sizeof(LEASE_PROXY_PY) - 1) != 0) return -1;
+    fprintf(stderr,
+        "note: --web-out loader.js requests HMAC-SHA256 V3 proofs from /api/lease-proof "
+        "(override with window.__JUDECCA_LEASE_PROOF_URL__; /api/rpc-proof issues domain-separated proofs for POST /rpc). Compute "
+        "HMAC-SHA256(FIRL_PROOF_SECRET, \"JUDECCA-WEB-LEASE-V3\\0\" || nonce_le8 || bin_id32 || origin) for /lease "
+        "and HMAC-SHA256(FIRL_PROOF_SECRET, \"JUDECCA-WEB-RPC-V3\\0\" || nonce_le8 || bin_id32 || origin) for /rpc "
+        "on your authenticated backend; never embed FIRL_PROOF_SECRET in browser JS. "
+        "Do not serve lease_proxy_example.py from your public webroot; move it to your backend.\n");
+    return 0;
+}
+
+static const char WASM_INDEX_HTML_PLAIN[] =
+    "<!DOCTYPE html>\n"
+    "<html lang=\"en\">\n"
+    "<head>\n"
+    "  <meta charset=\"utf-8\">\n"
+    "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+    "  <title>JUDECCA FIR WebAssembly</title>\n"
+    "  <style>\n"
+    "    html, body { margin: 0; height: 100%; background: #090c14; display: grid; place-items: center; }\n"
+    "    canvas { max-width: 100vw; max-height: 100vh; border: 1px solid #1e293b; border-radius: 6px; }\n"
+    "  </style>\n"
+    "</head>\n"
+    "<body>\n"
+    "  <canvas id=\"judecca-canvas\" width=\"800\" height=\"500\"></canvas>\n"
+    "  <script src=\"loader.js\"></script>\n"
+    "</body>\n"
+    "</html>\n";
+
+static const char WASM_INDEX_HTML_SHIELD[] =
+    "<!DOCTYPE html>\n"
+    "<html lang=\"en\">\n"
+    "<head>\n"
+    "  <meta charset=\"utf-8\">\n"
+    "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+    "  <title>Service</title>\n"
+    "  <style>\n"
+    "    * { box-sizing: border-box; margin: 0; padding: 0; }\n"
+    "    html, body { width: 100%; height: 100%; overflow: hidden; background: #08090c; display: grid; place-items: center; }\n"
+    "    canvas { max-width: 100vw; max-height: 100vh; display: block; }\n"
+    "  </style>\n"
+    "</head>\n"
+    "<body>\n"
+    "  <canvas id=\"app-canvas\" width=\"800\" height=\"500\"></canvas>\n"
+    "  <script src=\"loader.js\"></script>\n"
+    "</body>\n"
+    "</html>\n";
+
 static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
-                                   const WasmBuf *enc_payload,
-                                   int fir_shield, const char *lease_url) {
+                                   int fir_shield, const char *bin_id_hex,
+                                   const char *lease_url) {
     if (lease_url && lease_url[0] != '\0') {
         if (wasm_validate_lease_url(lease_url) != 0) {
             fprintf(stderr, "wasm: invalid lease_url (must start with http:// or https:// with no quotes, whitespace, or control chars)\n");
             return -1;
         }
     }
-    if (fir_shield && (!enc_payload || !enc_payload->data || enc_payload->len < 84u)) {
-        fprintf(stderr, "wasm: internal error: missing encrypted payload for --fir-shield bundle\n");
-        return -1;
+    if (fir_shield) {
+        uint8_t chk[32];
+        if (!bin_id_hex || wasm_parse_hex32_strict(bin_id_hex, chk) != 0) {
+            fprintf(stderr, "wasm: internal error: missing or invalid bin_id for --fir-shield bundle\n");
+            return -1;
+        }
     }
     if (wasm_mkdir_p(dir) != 0) {
         fprintf(stderr, "wasm: failed to create web-out directory '%s'\n", dir);
@@ -2663,15 +3089,9 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
 
     char path[4096];
 
-    /* 1. app.wasm (decoy-only under --fir-shield; real module otherwise) */
+    /* 1. app.wasm (233B decoy-only under --fir-shield; real module otherwise; ZERO payload.enc!) */
     snprintf(path, sizeof(path), "%s/app.wasm", dir);
     if (wasm_write_bytes(path, wasm->data, wasm->len) != 0) return -1;
-
-    /* 1b. payload.enc (AEAD-V3 encrypted real WASM under --fir-shield) */
-    if (fir_shield) {
-        snprintf(path, sizeof(path), "%s/payload.enc", dir);
-        if (wasm_write_bytes(path, enc_payload->data, enc_payload->len) != 0) return -1;
-    }
 
     /* 2. loader.js */
     snprintf(path, sizeof(path), "%s/loader.js", dir);
@@ -2820,7 +3240,7 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
         const char *lurl = (lease_url && lease_url[0] != '\0') ? lease_url : "";
         char loader_buf[24576];
         int n = snprintf(loader_buf, sizeof(loader_buf),
-            "/* WebAssembly 1.0 Service Loader */\n"
+            "/* WebAssembly 1.0 Service Loader (V4 Ephemeral Stream) */\n"
             "(async function () {\n"
             "  const canvas = document.getElementById('app-canvas') || document.querySelector('canvas');\n"
             "  const useGL2 = (typeof window !== 'undefined' && !!window.FIR_WEBGL2);\n"
@@ -2829,6 +3249,7 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "  const LEASE_URL = (typeof window !== 'undefined' && window.FIR_LEASE_URL)\n"
             "    ? String(window.FIR_LEASE_URL).replace(/\\/+$/, '')\n"
             "    : '%s'.replace(/\\/+$/, '');\n"
+            "  const BIN_ID_HEX = '%s';\n"
             "  function fnv1a64(str) {\n"
             "    let h = 0xcbf29ce484222325n;\n"
             "    const prime = 0x100000001b3n;\n"
@@ -2846,15 +3267,17 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "    const u = (rgb >>> 0);\n"
             "    gl.clearColor(((u >> 16) & 255) / 255, ((u >> 8) & 255) / 255, (u & 255) / 255, 1.0);\n"
             "  }\n"
-            "  function bytesToHex(u8) {\n"
-            "    let s = '';\n"
-            "    for (let i = 0; i < u8.length; i++) s += u8[i].toString(16).padStart(2, '0');\n"
-            "    return s;\n"
+            "  function hexToBytes(hex, byteLen) {\n"
+            "    if (typeof hex !== 'string' || hex.length !== byteLen * 2 || !/^[0-9a-fA-F]+$/.test(hex)) return null;\n"
+            "    const out = new Uint8Array(byteLen);\n"
+            "    for (let i = 0; i < byteLen; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);\n"
+            "    return out;\n"
             "  }\n"
-            "  function hexToBytes(hex) {\n"
-            "    if (typeof hex !== 'string' || !/^[0-9a-fA-F]{64}$/.test(hex)) return null;\n"
-            "    const out = new Uint8Array(32);\n"
-            "    for (let i = 0; i < 32; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);\n"
+            "  function b64ToBytes(b64) {\n"
+            "    if (typeof b64 !== 'string' || !b64.length) return null;\n"
+            "    const bin = atob(b64);\n"
+            "    const out = new Uint8Array(bin.length);\n"
+            "    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xff;\n"
             "    return out;\n"
             "  }\n"
             "  function ctEq(a, b) {\n"
@@ -2999,19 +3422,8 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "    if (!LEASE_URL || typeof crypto === 'undefined' || !crypto.subtle) {\n"
             "      throw new Error('lease');\n"
             "    }\n"
-            "    const encResp = await fetch('payload.enc');\n"
-            "    if (!encResp.ok) throw new Error('payload');\n"
-            "    const raw = new Uint8Array(await encResp.arrayBuffer());\n"
-            "    if (raw.length < 84 || raw[0] !== 0x4a || raw[1] !== 0x57 || raw[2] !== 0x45 || raw[3] !== 0x33) {\n"
-            "      throw new Error('magic');\n"
-            "    }\n"
-            "    const binId = raw.subarray(4, 36);\n"
-            "    const binIdHex = bytesToHex(binId);\n"
-            "    const nonce12 = raw.subarray(36, 48);\n"
-            "    const ctLen = (raw[48] | (raw[49] << 8) | (raw[50] << 16) | (raw[51] << 24)) >>> 0;\n"
-            "    if (raw.length !== 84 + ctLen) throw new Error('length');\n"
-            "    const ct = raw.subarray(52, 52 + ctLen);\n"
-            "    const tag = raw.subarray(52 + ctLen, 84 + ctLen);\n"
+            "    const binId = hexToBytes(BIN_ID_HEX, 32);\n"
+            "    if (!binId) throw new Error('bin_id');\n"
             "    const PROOF_URL = (typeof window !== 'undefined' && window.__JUDECCA_LEASE_PROOF_URL__)\n"
             "      ? window.__JUDECCA_LEASE_PROOF_URL__\n"
             "      : '/api/lease-proof';\n"
@@ -3023,36 +3435,47 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "      method: 'POST',\n"
             "      credentials: 'include',\n"
             "      headers: { 'Content-Type': 'application/json' },\n"
-            "      body: JSON.stringify({ nonce: ch.nonce, bin_id: binIdHex })\n"
+            "      body: JSON.stringify({ nonce: ch.nonce, bin_id: BIN_ID_HEX })\n"
             "    });\n"
             "    if (!prResp.ok) throw new Error('proof');\n"
             "    const pr = await prResp.json();\n"
-            "    let keyHex = null;\n"
-            "    if (pr && typeof pr.key_hex === 'string') {\n"
-            "      keyHex = pr.key_hex;\n"
+            "    let lease = null;\n"
+            "    if (pr && typeof pr.session_key === 'string' && typeof pr.ct_b64 === 'string') {\n"
+            "      lease = pr;\n"
             "    } else {\n"
             "      if (!pr || typeof pr.proof !== 'string') throw new Error('proof');\n"
             "      const leaseResp = await fetch(LEASE_URL + '/lease', {\n"
             "        method: 'POST',\n"
             "        mode: 'cors',\n"
             "        headers: { 'Content-Type': 'application/json' },\n"
-            "        body: JSON.stringify({ nonce: ch.nonce, bin_id: binIdHex, proof: pr.proof })\n"
+            "        body: JSON.stringify({ nonce: ch.nonce, bin_id: BIN_ID_HEX, proof: pr.proof })\n"
             "      });\n"
             "      if (!leaseResp.ok) throw new Error('lease');\n"
-            "      const lease = await leaseResp.json();\n"
-            "      if (!lease || typeof lease.key_hex !== 'string') throw new Error('key');\n"
-            "      keyHex = lease.key_hex;\n"
+            "      lease = await leaseResp.json();\n"
             "    }\n"
-            "    const keyBytes = hexToBytes(keyHex);\n"
-            "    if (!keyBytes) throw new Error('key');\n"
+            "    if (!lease || typeof lease.session_key !== 'string' || typeof lease.nonce !== 'string' ||\n"
+            "        typeof lease.ct_b64 !== 'string' || typeof lease.tag !== 'string') {\n"
+            "      throw new Error('stream');\n"
+            "    }\n"
+            "    if (typeof lease.bin_id === 'string' && lease.bin_id.toLowerCase() !== BIN_ID_HEX.toLowerCase()) {\n"
+            "      throw new Error('bin_id');\n"
+            "    }\n"
+            "    const sessionKey = hexToBytes(lease.session_key, 32);\n"
+            "    const nonce12 = hexToBytes(lease.nonce, 12);\n"
+            "    const tag = hexToBytes(lease.tag, 32);\n"
+            "    const ct = b64ToBytes(lease.ct_b64);\n"
             "    let realWasm = null;\n"
             "    try {\n"
-            "      realWasm = await aeadOpen(keyBytes, nonce12, binId, ct, tag);\n"
+            "      if (!sessionKey || !nonce12 || !tag || !ct) throw new Error('stream');\n"
+            "      realWasm = await aeadOpen(sessionKey, nonce12, binId, ct, tag);\n"
             "      const res = await WebAssembly.instantiate(realWasm, imports);\n"
             "      instance = res.instance;\n"
             "    } finally {\n"
             "      if (realWasm) realWasm.fill(0);\n"
-            "      keyBytes.fill(0);\n"
+            "      if (sessionKey) sessionKey.fill(0);\n"
+            "      if (nonce12) nonce12.fill(0);\n"
+            "      if (tag) tag.fill(0);\n"
+            "      if (ct) ct.fill(0);\n"
             "    }\n"
             "  } catch (_e) {\n"
             "    isDecoy = true;\n"
@@ -3106,300 +3529,184 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "    }\n"
             "  }\n"
             "})();\n",
-            lurl);
+            lurl,
+            bin_id_hex);
         if (n <= 0 || (size_t)n >= sizeof(loader_buf)) return -1;
         if (wasm_write_bytes(path, loader_buf, (size_t)n) != 0) return -1;
     }
 
     if (lease_url && lease_url[0] != '\0') {
-        static const char LEASE_PROXY_PY[] =
-            "#!/usr/bin/env python3\n"
-            "\"\"\"Example authenticated backend endpoint for /api/lease-proof and /api/rpc-proof.\n"
-            "Requires FIRL_PROOF_SECRET (64 hex chars) and either:\n"
-            "  - SESSION_TOKENS (';' or newline separated '<token>@<64-hex-bin_id>' or\n"
-            "    '<user>:<token>@<bin_id1>,<bin_id2>', each token >= 16 chars), or\n"
-            "  - SESSION_TOKEN (>= 16 chars) together with ALLOWED_BIN_IDS (comma-separated 64-hex bin_ids).\n"
-            "Optional: ALLOWED_ORIGIN (default http://127.0.0.1:8000; Origin header is mandatory), PORT (default 19460).\n"
-            "Never embed FIRL_PROOF_SECRET in browser-delivered JavaScript.\n"
-            "Do not serve this file from your public webroot; move it to your backend.\n"
-            "\"\"\"\n"
-            "from collections import defaultdict\n"
-            "import hashlib, hmac, json, os, socket, struct, sys, threading\n"
-            "from http.cookies import SimpleCookie\n"
-            "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
-            "\n"
-            "HEX_CHARS = set('0123456789abcdefABCDEF')\n"
-            "\n"
-            "def _parse_bin_ids(raw, label):\n"
-            "    parts = [p.strip() for p in raw.split(',')]\n"
-            "    if not parts or any(len(p) != 64 or not all(c in HEX_CHARS for c in p) for p in parts):\n"
-            "        print(f'error: {label} must be comma-separated 64-hex bin_ids', file=sys.stderr)\n"
-            "        sys.exit(2)\n"
-            "    return frozenset(p.lower() for p in parts)\n"
-            "\n"
-            "def _load_config():\n"
-            "    raw_secret = os.environ.get('FIRL_PROOF_SECRET', '').strip()\n"
-            "    if len(raw_secret) != 64 or not all(c in HEX_CHARS for c in raw_secret):\n"
-            "        print('error: FIRL_PROOF_SECRET must be 64 hex characters', file=sys.stderr)\n"
-            "        sys.exit(2)\n"
-            "    secret = bytes.fromhex(raw_secret)\n"
-            "    entries = []\n"
-            "    raw_tokens = os.environ.get('SESSION_TOKENS', '')\n"
-            "    if raw_tokens.strip():\n"
-            "        for line in raw_tokens.replace('\\r', '\\n').split('\\n'):\n"
-            "            for item in line.split(';'):\n"
-            "                item = item.strip()\n"
-            "                if not item or item.startswith('#'):\n"
-            "                    continue\n"
-            "                lhs, sep, rhs = item.rpartition('@')\n"
-            "                lhs = lhs.strip()\n"
-            "                rhs = rhs.strip()\n"
-            "                if not sep or not lhs or not rhs:\n"
-            "                    print('error: SESSION_TOKENS entries must bind to 64-hex bin_id(s): <token>@<bin_id>', file=sys.stderr)\n"
-            "                    sys.exit(2)\n"
-            "                bins = _parse_bin_ids(rhs, 'SESSION_TOKENS bin_id')\n"
-            "                if ':' in lhs:\n"
-            "                    user, _, tok = lhs.partition(':')\n"
-            "                    if not user or len(tok) < 16:\n"
-            "                        print('error: SESSION_TOKENS token must be at least 16 characters', file=sys.stderr)\n"
-            "                        sys.exit(2)\n"
-            "                    entries.append((tok.encode('utf-8'), bins))\n"
-            "                    entries.append((lhs.encode('utf-8'), bins))\n"
-            "                else:\n"
-            "                    if len(lhs) < 16:\n"
-            "                        print('error: SESSION_TOKENS token must be at least 16 characters', file=sys.stderr)\n"
-            "                        sys.exit(2)\n"
-            "                    entries.append((lhs.encode('utf-8'), bins))\n"
-            "        if not entries:\n"
-            "            print('error: SESSION_TOKENS has no valid entries', file=sys.stderr)\n"
-            "            sys.exit(2)\n"
-            "    single_tok = os.environ.get('SESSION_TOKEN', '')\n"
-            "    raw_allowed = os.environ.get('ALLOWED_BIN_IDS', '').strip()\n"
-            "    if single_tok:\n"
-            "        if len(single_tok) < 16:\n"
-            "            print('error: SESSION_TOKEN must be at least 16 characters', file=sys.stderr)\n"
-            "            sys.exit(2)\n"
-            "        if not raw_allowed:\n"
-            "            print('error: SESSION_TOKEN requires ALLOWED_BIN_IDS (comma-separated 64-hex bin_ids)', file=sys.stderr)\n"
-            "            sys.exit(2)\n"
-            "        entries.append((single_tok.encode('utf-8'), _parse_bin_ids(raw_allowed, 'ALLOWED_BIN_IDS')))\n"
-            "    if not entries:\n"
-            "        print('error: configure SESSION_TOKENS or both SESSION_TOKEN and ALLOWED_BIN_IDS', file=sys.stderr)\n"
-            "        sys.exit(2)\n"
-            "    try:\n"
-            "        port = int(os.environ.get('PORT', '19460'))\n"
-            "    except ValueError:\n"
-            "        print('error: PORT must be an integer', file=sys.stderr)\n"
-            "        sys.exit(2)\n"
-            "    if port < 1 or port > 65535:\n"
-            "        print('error: PORT must be between 1 and 65535', file=sys.stderr)\n"
-            "        sys.exit(2)\n"
-            "    allowed_origin = os.environ.get('ALLOWED_ORIGIN', 'http://127.0.0.1:8000').strip()\n"
-            "    if not allowed_origin or allowed_origin == '*':\n"
-            "        print('error: ALLOWED_ORIGIN must be an explicit origin (not empty or *)', file=sys.stderr)\n"
-            "        sys.exit(2)\n"
-            "    return secret, tuple(entries), allowed_origin, port\n"
-            "\n"
-            "SECRET, SESSION_ENTRIES, ALLOWED_ORIGIN, PORT = _load_config()\n"
-            "MAX_BODY = 1024\n"
-            "MAX_CONCURRENT = 64\n"
-            "MAX_PER_IP = 8\n"
-            "_CONN_SEM = threading.BoundedSemaphore(MAX_CONCURRENT)\n"
-            "_IP_LOCK = threading.Lock()\n"
-            "_IP_COUNTS = defaultdict(int)\n"
-            "\n"
-            "class ThreadedLeaseServer(ThreadingHTTPServer):\n"
-            "    daemon_threads = True\n"
-            "    allow_reuse_address = True\n"
-            "\n"
-            "class Handler(BaseHTTPRequestHandler):\n"
-            "    timeout = 5\n"
-            "\n"
-            "    def _reject_429(self):\n"
-            "        body = b'{\"error\":\"too_many_requests\"}'\n"
-            "        resp = (\n"
-            "            b'HTTP/1.1 429 Too Many Requests\\r\\n'\n"
-            "            b'Content-Type: application/json\\r\\n'\n"
-            "            b'Content-Length: ' + str(len(body)).encode('ascii') + b'\\r\\n'\n"
-            "            b'Connection: close\\r\\n\\r\\n' + body\n"
-            "        )\n"
-            "        try:\n"
-            "            self.connection.settimeout(0.2)\n"
-            "            try:\n"
-            "                self.connection.recv(4096)\n"
-            "            except OSError:\n"
-            "                pass\n"
-            "            self.wfile.write(resp)\n"
-            "            self.wfile.flush()\n"
-            "            try:\n"
-            "                self.connection.shutdown(socket.SHUT_WR)\n"
-            "            except OSError:\n"
-            "                pass\n"
-            "        except OSError:\n"
-            "            pass\n"
-            "\n"
-            "    def handle(self):\n"
-            "        ip = self.client_address[0] if self.client_address else ''\n"
-            "        if not _CONN_SEM.acquire(blocking=False):\n"
-            "            self._reject_429()\n"
-            "            return\n"
-            "        with _IP_LOCK:\n"
-            "            if _IP_COUNTS[ip] >= MAX_PER_IP:\n"
-            "                over = True\n"
-            "            else:\n"
-            "                _IP_COUNTS[ip] += 1\n"
-            "                over = False\n"
-            "        if over:\n"
-            "            _CONN_SEM.release()\n"
-            "            self._reject_429()\n"
-            "            return\n"
-            "        try:\n"
-            "            super().handle()\n"
-            "        finally:\n"
-            "            with _IP_LOCK:\n"
-            "                _IP_COUNTS[ip] -= 1\n"
-            "                if _IP_COUNTS[ip] <= 0:\n"
-            "                    del _IP_COUNTS[ip]\n"
-            "            _CONN_SEM.release()\n"
-            "\n"
-            "    def _send_json(self, code, payload):\n"
-            "        body = json.dumps(payload, separators=(',', ':')).encode('utf-8')\n"
-            "        self.send_response(code)\n"
-            "        self.send_header('Content-Type', 'application/json')\n"
-            "        self.send_header('Content-Length', str(len(body)))\n"
-            "        self.end_headers()\n"
-            "        self.wfile.write(body)\n"
-            "\n"
-            "    def _authenticate(self):\n"
-            "        cands = []\n"
-            "        auth = self.headers.get('Authorization', '')\n"
-            "        if auth.startswith('Bearer '):\n"
-            "            tok = auth[7:].strip()\n"
-            "            if tok:\n"
-            "                cands.append(tok.encode('utf-8'))\n"
-            "        raw_cookie = self.headers.get('Cookie', '')\n"
-            "        if raw_cookie:\n"
-            "            jar = SimpleCookie()\n"
-            "            try:\n"
-            "                jar.load(raw_cookie)\n"
-            "                m = jar.get('judecca_session')\n"
-            "                if m is not None and m.value:\n"
-            "                    cands.append(m.value.encode('utf-8'))\n"
-            "            except Exception:\n"
-            "                pass\n"
-            "        if not cands:\n"
-            "            return None\n"
-            "        allowed = None\n"
-            "        for tok_bytes, bin_set in SESSION_ENTRIES:\n"
-            "            hit = False\n"
-            "            for cand in cands:\n"
-            "                if hmac.compare_digest(cand, tok_bytes):\n"
-            "                    hit = True\n"
-            "            if hit:\n"
-            "                if allowed is None:\n"
-            "                    allowed = set(bin_set)\n"
-            "                else:\n"
-            "                    allowed.update(bin_set)\n"
-            "        return allowed\n"
-            "\n"
-            "    def do_POST(self):\n"
-            "        if self.path == '/api/lease-proof':\n"
-            "            domain = b'JUDECCA-WEB-LEASE-V3\\x00'\n"
-            "        elif self.path == '/api/rpc-proof':\n"
-            "            domain = b'JUDECCA-WEB-RPC-V3\\x00'\n"
-            "        else:\n"
-            "            self._send_json(404, {'error': 'not found'}); return\n"
-            "        origin = self.headers.get('Origin')\n"
-            "        if not origin or origin != ALLOWED_ORIGIN:\n"
-            "            self._send_json(403, {'error': 'origin_mismatch'}); return\n"
-            "        allowed_bins = self._authenticate()\n"
-            "        if allowed_bins is None:\n"
-            "            self._send_json(401, {'error': 'unauthorized'}); return\n"
-            "        try:\n"
-            "            length = int(self.headers.get('Content-Length', '0'))\n"
-            "        except ValueError:\n"
-            "            self._send_json(400, {'error': 'invalid content-length'}); return\n"
-            "        if length <= 0 or length > MAX_BODY:\n"
-            "            self._send_json(400, {'error': 'invalid body size'}); return\n"
-            "        try:\n"
-            "            data = json.loads(self.rfile.read(length))\n"
-            "            if not isinstance(data, dict):\n"
-            "                raise ValueError('body')\n"
-            "            nonce = int(str(data['nonce']), 0) & 0xFFFFFFFFFFFFFFFF\n"
-            "            bin_id_hex = data['bin_id']\n"
-            "            if not isinstance(bin_id_hex, str) or len(bin_id_hex) != 64 or not all(c in HEX_CHARS for c in bin_id_hex):\n"
-            "                raise ValueError('bin_id')\n"
-            "            bin_id_norm = bin_id_hex.lower()\n"
-            "            bin_id = bytes.fromhex(bin_id_norm)\n"
-            "        except (ValueError, KeyError, TypeError):\n"
-            "            self._send_json(400, {'error': 'invalid request'}); return\n"
-            "        if bin_id_norm not in allowed_bins:\n"
-            "            self._send_json(403, {'error': 'bin_id_not_allowed'}); return\n"
-            "        msg = domain + struct.pack('<Q', nonce) + bin_id + ALLOWED_ORIGIN.encode('utf-8')\n"
-            "        proof = hmac.new(SECRET, msg, hashlib.sha256).hexdigest()\n"
-            "        self._send_json(200, {'proof': proof, 'bin_id': bin_id.hex()})\n"
-            "\n"
-            "if __name__ == '__main__':\n"
-            "    ThreadedLeaseServer(('127.0.0.1', PORT), Handler).serve_forever()\n";
-        snprintf(path, sizeof(path), "%s/lease_proxy_example.py", dir);
-        if (wasm_write_bytes(path, LEASE_PROXY_PY, sizeof(LEASE_PROXY_PY) - 1) != 0) return -1;
-        fprintf(stderr,
-            "note: --web-out loader.js requests HMAC-SHA256 V3 lease proofs from /api/lease-proof "
-            "(override with window.__JUDECCA_LEASE_PROOF_URL__; /api/rpc-proof issues domain-separated proofs for POST /rpc). Compute "
-            "HMAC-SHA256(FIRL_PROOF_SECRET, \"JUDECCA-WEB-LEASE-V3\\0\" || nonce_le8 || bin_id32 || origin) for /lease "
-            "and HMAC-SHA256(FIRL_PROOF_SECRET, \"JUDECCA-WEB-RPC-V3\\0\" || nonce_le8 || bin_id32 || origin) for /rpc "
-            "on your authenticated backend; never embed FIRL_PROOF_SECRET in browser JS. "
-            "Do not serve lease_proxy_example.py from your public webroot; move it to your backend.\n");
+        if (wasm_write_lease_proxy_py(dir) != 0) return -1;
     }
 
     /* 3. index.html (brand-neutral under --fir-shield; responsive canvas + loader.js only) */
-    static const char INDEX_HTML_PLAIN[] =
-        "<!DOCTYPE html>\n"
-        "<html lang=\"en\">\n"
-        "<head>\n"
-        "  <meta charset=\"utf-8\">\n"
-        "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-        "  <title>JUDECCA FIR WebAssembly</title>\n"
-        "  <style>\n"
-        "    html, body { margin: 0; height: 100%; background: #090c14; display: grid; place-items: center; }\n"
-        "    canvas { max-width: 100vw; max-height: 100vh; border: 1px solid #1e293b; border-radius: 6px; }\n"
-        "  </style>\n"
-        "</head>\n"
-        "<body>\n"
-        "  <canvas id=\"judecca-canvas\" width=\"800\" height=\"500\"></canvas>\n"
-        "  <script src=\"loader.js\"></script>\n"
-        "</body>\n"
-        "</html>\n";
-    static const char INDEX_HTML_SHIELD[] =
-        "<!DOCTYPE html>\n"
-        "<html lang=\"en\">\n"
-        "<head>\n"
-        "  <meta charset=\"utf-8\">\n"
-        "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-        "  <title>Service</title>\n"
-        "  <style>\n"
-        "    * { box-sizing: border-box; margin: 0; padding: 0; }\n"
-        "    html, body { width: 100%; height: 100%; overflow: hidden; background: #08090c; display: grid; place-items: center; }\n"
-        "    canvas { max-width: 100vw; max-height: 100vh; display: block; }\n"
-        "  </style>\n"
-        "</head>\n"
-        "<body>\n"
-        "  <canvas id=\"app-canvas\" width=\"800\" height=\"500\"></canvas>\n"
-        "  <script src=\"loader.js\"></script>\n"
-        "</body>\n"
-        "</html>\n";
-
     snprintf(path, sizeof(path), "%s/index.html", dir);
     if (fir_shield) {
-        if (wasm_write_bytes(path, INDEX_HTML_SHIELD, sizeof(INDEX_HTML_SHIELD) - 1) != 0) return -1;
+        if (wasm_write_bytes(path, WASM_INDEX_HTML_SHIELD, sizeof(WASM_INDEX_HTML_SHIELD) - 1) != 0) return -1;
     } else {
-        if (wasm_write_bytes(path, INDEX_HTML_PLAIN, sizeof(INDEX_HTML_PLAIN) - 1) != 0) return -1;
+        if (wasm_write_bytes(path, WASM_INDEX_HTML_PLAIN, sizeof(WASM_INDEX_HTML_PLAIN) - 1) != 0) return -1;
     }
     return 0;
 }
 
-int fir_build_wasm_ex(const char *in_path, const char *out_wasm, const char *web_out_dir,
-                      int fir_shield, const char *lease_url, const char *key_hex) {
+/*
+ * Emit thin Web Enclave bundle for `--target wasm32 --fir-enclave`:
+ *   - 233B decoy-only app.wasm (0 bytes of secret code)
+ *   - loader.js exporting window.judeccaEnclaveCall(fnId, args) via
+ *     GET LEASE_URL + '/challenge' -> POST '/api/rpc-proof' -> POST LEASE_URL + '/rpc'
+ *   - lease_proxy_example.py (backend helper)
+ *   - index.html
+ */
+static int fir_emit_wasm_web_enclave(const char *web_out_dir, const char *out_wasm,
+                                     const uint8_t bin_id[32], const char *lease_url) {
+    if (!web_out_dir || !web_out_dir[0] || !bin_id || !lease_url || !lease_url[0]) {
+        fprintf(stderr, "wasm-enclave: --web-out <dir> and --fir-lease <url> are required\n");
+        return 1;
+    }
+    if (wasm_validate_lease_url(lease_url) != 0) {
+        fprintf(stderr, "wasm-enclave: invalid lease URL '%s' (expected http:// or https://)\n", lease_url);
+        return 1;
+    }
+    if (wasm_mkdir_p(web_out_dir) != 0) {
+        fprintf(stderr, "wasm-enclave: failed to create web-out directory '%s'\n", web_out_dir);
+        return 1;
+    }
+
+    WasmBuf decoy;
+    wasm_buf_init(&decoy);
+    if (wasm_emit_decoy_module(&decoy) != 0 || decoy.oom || decoy.len < 8u) {
+        fprintf(stderr, "wasm-enclave: failed to emit decoy app.wasm\n");
+        wasm_buf_free(&decoy);
+        return 1;
+    }
+
+    char bin_id_hex[65];
+    if (fir_2fa_hex_encode(bin_id, 32u, bin_id_hex, sizeof(bin_id_hex)) != 0) {
+        wasm_buf_free(&decoy);
+        return 1;
+    }
+
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/app.wasm", web_out_dir);
+    if (wasm_write_bytes(path, decoy.data, decoy.len) != 0) {
+        wasm_buf_free(&decoy);
+        return 1;
+    }
+    if (out_wasm && out_wasm[0] != '\0') {
+        if (wasm_write_bytes(out_wasm, decoy.data, decoy.len) != 0) {
+            wasm_buf_free(&decoy);
+            return 1;
+        }
+    }
+
+    char loader_buf[12288];
+    int n = snprintf(loader_buf, sizeof(loader_buf),
+        "/* WebAssembly 1.0 Thin Enclave RPC Loader (0 bytes secret code in browser) */\n"
+        "(function () {\n"
+        "  const LEASE_URL = (typeof window !== 'undefined' && window.FIR_LEASE_URL)\n"
+        "    ? String(window.FIR_LEASE_URL).replace(/\\/+$/, '')\n"
+        "    : '%s'.replace(/\\/+$/, '');\n"
+        "  const BIN_ID_HEX = '%s';\n"
+        "  async function judeccaEnclaveCall(fnId, args) {\n"
+        "    if (!LEASE_URL) throw new Error('missing lease URL');\n"
+        "    const fid = Number(fnId);\n"
+        "    if (!Number.isInteger(fid) || fid < 0 || fid > 0xffffffff) {\n"
+        "      throw new Error('invalid fnId');\n"
+        "    }\n"
+        "    const normArgs = Array.isArray(args)\n"
+        "      ? args.map((v) => (typeof v === 'bigint' ? v.toString() : String(v)))\n"
+        "      : [];\n"
+        "    const RPC_PROOF_URL = (typeof window !== 'undefined' && window.__JUDECCA_RPC_PROOF_URL__)\n"
+        "      ? window.__JUDECCA_RPC_PROOF_URL__\n"
+        "      : '/api/rpc-proof';\n"
+        "    const chResp = await fetch(LEASE_URL + '/challenge', { method: 'GET', mode: 'cors' });\n"
+        "    if (!chResp.ok) throw new Error('challenge failed: ' + chResp.status);\n"
+        "    const ch = await chResp.json();\n"
+        "    if (!ch || !ch.nonce) throw new Error('missing challenge nonce');\n"
+        "    const prResp = await fetch(RPC_PROOF_URL, {\n"
+        "      method: 'POST',\n"
+        "      credentials: 'include',\n"
+        "      headers: { 'Content-Type': 'application/json' },\n"
+        "      body: JSON.stringify({ nonce: ch.nonce, bin_id: BIN_ID_HEX })\n"
+        "    });\n"
+        "    if (!prResp.ok) throw new Error('rpc proof failed: ' + prResp.status);\n"
+        "    const pr = await prResp.json();\n"
+        "    if (!pr || typeof pr.proof !== 'string') throw new Error('invalid rpc proof');\n"
+        "    const rpcResp = await fetch(LEASE_URL + '/rpc', {\n"
+        "      method: 'POST',\n"
+        "      mode: 'cors',\n"
+        "      headers: { 'Content-Type': 'application/json' },\n"
+        "      body: JSON.stringify({\n"
+        "        nonce: ch.nonce,\n"
+        "        bin_id: BIN_ID_HEX,\n"
+        "        proof: pr.proof,\n"
+        "        fn_id: fid,\n"
+        "        args: normArgs\n"
+        "      })\n"
+        "    });\n"
+        "    const rpc = await rpcResp.json();\n"
+        "    if (!rpcResp.ok || !rpc || !rpc.ok) {\n"
+        "      throw new Error((rpc && rpc.error) ? String(rpc.error) : ('rpc failed: ' + rpcResp.status));\n"
+        "    }\n"
+        "    return rpc;\n"
+        "  }\n"
+        "  if (typeof window !== 'undefined') {\n"
+        "    window.judeccaEnclaveCall = judeccaEnclaveCall;\n"
+        "    window.__JUDECCA_ENCLAVE_BIN_ID__ = BIN_ID_HEX;\n"
+        "  }\n"
+        "  (async function () {\n"
+        "    try {\n"
+        "      const canvas = document.getElementById('app-canvas') || document.querySelector('canvas');\n"
+        "      const ctx = canvas ? canvas.getContext('2d') : null;\n"
+        "      function rgbHex(rgb) { return '#' + ((rgb >>> 0) & 0xffffff).toString(16).padStart(6, '0'); }\n"
+        "      const imports = {\n"
+        "        env: {\n"
+        "          web_clear(rgb) { if (!ctx) return; ctx.fillStyle = rgbHex(rgb); ctx.fillRect(0, 0, canvas.width, canvas.height); },\n"
+        "          web_rect(x, y, w, h, rgb) { if (!ctx) return; ctx.fillStyle = rgbHex(rgb); ctx.fillRect(x, y, w, h); },\n"
+        "          web_text(x, y, val, rgb) { if (!ctx) return; ctx.fillStyle = rgbHex(rgb); ctx.font = 'bold 14px monospace'; ctx.textBaseline = 'top'; ctx.fillText(val.toString(), x, y); }\n"
+        "        }\n"
+        "      };\n"
+        "      const dResp = await fetch('app.wasm');\n"
+        "      if (!dResp.ok) return;\n"
+        "      const { instance } = await WebAssembly.instantiate(await dResp.arrayBuffer(), imports);\n"
+        "      if (typeof instance.exports.fir_decoy_frame === 'function') instance.exports.fir_decoy_frame(0n, 0n);\n"
+        "      else if (typeof instance.exports.decoy_render === 'function') instance.exports.decoy_render();\n"
+        "    } catch (_e) {}\n"
+        "  })();\n"
+        "})();\n",
+        lease_url,
+        bin_id_hex);
+    if (n <= 0 || (size_t)n >= sizeof(loader_buf)) {
+        wasm_buf_free(&decoy);
+        return 1;
+    }
+
+    snprintf(path, sizeof(path), "%s/loader.js", web_out_dir);
+    if (wasm_write_bytes(path, loader_buf, (size_t)n) != 0) {
+        wasm_buf_free(&decoy);
+        return 1;
+    }
+
+    if (wasm_write_lease_proxy_py(web_out_dir) != 0) {
+        wasm_buf_free(&decoy);
+        return 1;
+    }
+
+    snprintf(path, sizeof(path), "%s/index.html", web_out_dir);
+    if (wasm_write_bytes(path, WASM_INDEX_HTML_SHIELD, sizeof(WASM_INDEX_HTML_SHIELD) - 1) != 0) {
+        wasm_buf_free(&decoy);
+        return 1;
+    }
+
+    printf("built wasm32 web enclave: %s (app.wasm=%zuB [decoy], bin_id=%s)\n",
+           web_out_dir, decoy.len, bin_id_hex);
+    wasm_buf_free(&decoy);
+    return 0;
+}
+
+int fir_build_wasm_v4(const char *in_path, const char *out_wasm, const char *web_out_dir,
+                      int fir_shield, const char *lease_url, const char *key_hex,
+                      const char *wasm_bundle_out, const char *enclave_sign_key_hex) {
     FILE *f = fopen(in_path, "rb");
     if (!f) {
         fprintf(stderr, "wasm: failed to open '%s': %s\n", in_path, strerror(errno));
@@ -3437,74 +3744,106 @@ int fir_build_wasm_ex(const char *in_path, const char *out_wasm, const char *web
     }
     free(src);
 
+    int has_web_out = (web_out_dir && web_out_dir[0] != '\0') ? 1 : 0;
+    int has_out_wasm = (out_wasm && out_wasm[0] != '\0') ? 1 : 0;
+
     WasmBuf out_bin;
-    WasmBuf enc_payload;
     wasm_buf_init(&out_bin);
-    wasm_buf_init(&enc_payload);
     uint8_t bin_id[32];
     memset(bin_id, 0, sizeof(bin_id));
     char bin_id_hex[65];
     bin_id_hex[0] = '\0';
+    char bundle_path[4096];
+    bundle_path[0] = '\0';
 
     const WasmBuf *emit_wasm = &real_wasm;
     if (fir_shield) {
-        if (wasm_seal_payload_v3(&real_wasm, key_hex, &enc_payload, bin_id, err_msg, sizeof(err_msg)) != 0) {
-            fprintf(stderr, "wasm shield error (%s): %s\n", in_path, err_msg[0] ? err_msg : "payload seal failed");
+        if (wasm_bundle_out && wasm_bundle_out[0] != '\0') {
+            int bn = snprintf(bundle_path, sizeof(bundle_path), "%s", wasm_bundle_out);
+            if (bn <= 0 || (size_t)bn >= sizeof(bundle_path)) {
+                fprintf(stderr, "wasm shield error: --wasm-bundle-out path too long\n");
+                fir_2fa_memzero(real_wasm.data, real_wasm.len);
+                wasm_buf_free(&real_wasm);
+                return 1;
+            }
+        } else if (has_web_out) {
+            if (wasm_mkdir_p(web_out_dir) != 0) {
+                fprintf(stderr, "wasm: failed to create web-out directory '%s'\n", web_out_dir);
+                fir_2fa_memzero(real_wasm.data, real_wasm.len);
+                wasm_buf_free(&real_wasm);
+                return 1;
+            }
+            int bn = snprintf(bundle_path, sizeof(bundle_path), "%s/server_only.firwasm", web_out_dir);
+            if (bn <= 0 || (size_t)bn >= sizeof(bundle_path)) {
+                fprintf(stderr, "wasm shield error: web-out path too long\n");
+                fir_2fa_memzero(real_wasm.data, real_wasm.len);
+                wasm_buf_free(&real_wasm);
+                return 1;
+            }
+        } else if (has_out_wasm) {
+            int bn = snprintf(bundle_path, sizeof(bundle_path), "%s.firwasm", out_wasm);
+            if (bn <= 0 || (size_t)bn >= sizeof(bundle_path)) {
+                fprintf(stderr, "wasm shield error: output path too long\n");
+                fir_2fa_memzero(real_wasm.data, real_wasm.len);
+                wasm_buf_free(&real_wasm);
+                return 1;
+            }
+        } else {
+            fprintf(stderr, "wasm shield error: missing output path\n");
             fir_2fa_memzero(real_wasm.data, real_wasm.len);
             wasm_buf_free(&real_wasm);
-            wasm_buf_free(&enc_payload);
+            return 1;
+        }
+
+        if (wasm_write_stream_bundle_v4(&real_wasm, key_hex, enclave_sign_key_hex,
+                                        bundle_path, bin_id, err_msg, sizeof(err_msg)) != 0) {
+            fprintf(stderr, "wasm shield error (%s): %s\n", in_path, err_msg[0] ? err_msg : "bundle seal failed");
+            fir_2fa_memzero(real_wasm.data, real_wasm.len);
+            wasm_buf_free(&real_wasm);
             return 1;
         }
         fir_2fa_memzero(real_wasm.data, real_wasm.len);
         wasm_buf_free(&real_wasm);
+
         if (wasm_emit_decoy_module(&out_bin) != 0 || out_bin.oom || out_bin.len < 8u) {
             fprintf(stderr, "wasm shield error (%s): failed to emit decoy app.wasm\n", in_path);
             wasm_buf_free(&out_bin);
-            wasm_buf_free(&enc_payload);
             return 1;
         }
         (void)fir_2fa_hex_encode(bin_id, sizeof(bin_id), bin_id_hex, sizeof(bin_id_hex));
         emit_wasm = &out_bin;
     }
 
-    int has_web_out = (web_out_dir && web_out_dir[0] != '\0') ? 1 : 0;
-    int has_out_wasm = (out_wasm && out_wasm[0] != '\0') ? 1 : 0;
-
     if (has_out_wasm) {
         if (wasm_write_bytes(out_wasm, emit_wasm->data, emit_wasm->len) != 0) {
             wasm_buf_free(&real_wasm);
             wasm_buf_free(&out_bin);
-            wasm_buf_free(&enc_payload);
             return 1;
-        }
-        if (fir_shield && !has_web_out) {
-            char enc_path[4096];
-            int en = snprintf(enc_path, sizeof(enc_path), "%s.enc", out_wasm);
-            if (en <= 0 || (size_t)en >= sizeof(enc_path) ||
-                wasm_write_bytes(enc_path, enc_payload.data, enc_payload.len) != 0) {
-                fprintf(stderr, "wasm: failed to write encrypted payload next to '%s'\n", out_wasm);
-                wasm_buf_free(&real_wasm);
-                wasm_buf_free(&out_bin);
-                wasm_buf_free(&enc_payload);
-                return 1;
-            }
         }
     }
 
     if (has_web_out) {
-        if (wasm_emit_web_bundle_ex(web_out_dir, emit_wasm, fir_shield ? &enc_payload : NULL,
-                                    fir_shield, lease_url) != 0) {
+        if (wasm_emit_web_bundle_ex(web_out_dir, emit_wasm, fir_shield,
+                                    fir_shield ? bin_id_hex : NULL, lease_url) != 0) {
             wasm_buf_free(&real_wasm);
             wasm_buf_free(&out_bin);
-            wasm_buf_free(&enc_payload);
             return 1;
         }
+    }
+
+    if (fir_shield) {
+        fprintf(stderr,
+            "note: %s is a signed server-only WASM stream bundle (bin_id=%s). "
+            "Do NOT serve it from your public webroot; move it to your backend and run: "
+            "firl-web-serve --wasm-bundle %s\n",
+            bundle_path, bin_id_hex, bundle_path);
+        fflush(stderr);
     }
 
     if (has_web_out) {
         if (fir_shield) {
-            printf("built wasm32 web bundle: %s (app.wasm=%zuB [decoy], payload.enc=%zuB, bin_id=%s, forge_id=0x%016llx, shield=aead-v3)\n",
-                   web_out_dir, emit_wasm->len, enc_payload.len, bin_id_hex,
+            printf("built wasm32 web bundle: %s (app.wasm=%zuB [decoy], server_bundle=%s, bin_id=%s, forge_id=0x%016llx, shield=stream-v4)\n",
+                   web_out_dir, emit_wasm->len, bundle_path, bin_id_hex,
                    (unsigned long long)forge_id);
         } else {
             printf("built wasm32 web bundle: %s (app.wasm=%zuB, forge_id=0x%016llx)\n",
@@ -3512,8 +3851,8 @@ int fir_build_wasm_ex(const char *in_path, const char *out_wasm, const char *web
         }
     } else if (has_out_wasm) {
         if (fir_shield) {
-            printf("built wasm32 binary: %s (%zuB [decoy], %s.enc=%zuB, bin_id=%s, forge_id=0x%016llx, shield=aead-v3)\n",
-                   out_wasm, emit_wasm->len, out_wasm, enc_payload.len, bin_id_hex,
+            printf("built wasm32 binary: %s (%zuB [decoy], server_bundle=%s, bin_id=%s, forge_id=0x%016llx, shield=stream-v4)\n",
+                   out_wasm, emit_wasm->len, bundle_path, bin_id_hex,
                    (unsigned long long)forge_id);
         } else {
             printf("built wasm32 binary: %s (%zuB, forge_id=0x%016llx)\n",
@@ -3523,8 +3862,12 @@ int fir_build_wasm_ex(const char *in_path, const char *out_wasm, const char *web
 
     wasm_buf_free(&real_wasm);
     wasm_buf_free(&out_bin);
-    wasm_buf_free(&enc_payload);
     return 0;
+}
+
+int fir_build_wasm_ex(const char *in_path, const char *out_wasm, const char *web_out_dir,
+                      int fir_shield, const char *lease_url, const char *key_hex) {
+    return fir_build_wasm_v4(in_path, out_wasm, web_out_dir, fir_shield, lease_url, key_hex, NULL, NULL);
 }
 
 /* Append a W3C WebAssembly 1.0 Custom Section (section id = 0) with unsigned

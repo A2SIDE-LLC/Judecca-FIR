@@ -208,6 +208,66 @@ static void firl_compute_bin_id(const uint8_t *in_bytes, size_t in_len, uint8_t 
     fir_2fa_memzero(rand16, sizeof(rand16));
 }
 
+/* Write a single KEY=HEX64 secret line to path with mode 0600 (O_NOFOLLOW + fchmod + fsync),
+ * zero-wiping all buffers and printing ZERO secret bytes to stderr. */
+static int firl_write_secret_file(const char *path, const char *key_name, const char *hex64) {
+    if (!path || !path[0] || !key_name || !key_name[0] || !hex64 || !hex64[0]) {
+        fprintf(stderr, "error: invalid --key-out arguments\n");
+        return -1;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        fprintf(stderr, "error: failed to open --key-out '%s': %s\n", path, strerror(errno));
+        return -1;
+    }
+    if (fchmod(fd, 0600) != 0) {
+        fprintf(stderr, "error: failed to set mode 0600 on '%s': %s\n", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    char line[256];
+    memset(line, 0, sizeof(line));
+    int n = snprintf(line, sizeof(line), "%s=%s\n", key_name, hex64);
+    if (n <= 0 || (size_t)n >= sizeof(line)) {
+        fir_2fa_memzero(line, sizeof(line));
+        close(fd);
+        fprintf(stderr, "error: secret line exceeds buffer for '%s'\n", path);
+        return -1;
+    }
+    size_t total = (size_t)n;
+    size_t off = 0u;
+    while (off < total) {
+        ssize_t w = write(fd, line + off, total - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            fir_2fa_memzero(line, sizeof(line));
+            close(fd);
+            fprintf(stderr, "error: failed writing --key-out '%s': %s\n", path, strerror(errno));
+            return -1;
+        }
+        if (w == 0) {
+            fir_2fa_memzero(line, sizeof(line));
+            close(fd);
+            fprintf(stderr, "error: short write to --key-out '%s'\n", path);
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    fir_2fa_memzero(line, sizeof(line));
+    if (fsync(fd) != 0) {
+        fprintf(stderr, "error: fsync failed on --key-out '%s': %s\n", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    if (close(fd) != 0) {
+        fprintf(stderr, "error: close failed on --key-out '%s': %s\n", path, strerror(errno));
+        return -1;
+    }
+    fprintf(stderr, "[judecca] wrote %s to %s (mode 0600)\n", key_name, path);
+    fflush(stderr);
+    return 0;
+}
+
 /* Pure JUDECCA Speck128/128 wrappers (used only by experimental non-Linux stub targets). */
 static int firl_jud_speck_block(
     const uint64_t k[2],
@@ -908,6 +968,8 @@ typedef struct {
     uint8_t rbuf[FIRL_CONN_RBUF];
     size_t rlen;
     uint8_t wbuf[FIRL_CONN_WBUF];
+    uint8_t *dyn_wbuf;
+    size_t dyn_wcap;
     size_t wlen;
     size_t wsent;
     int64_t last_active_ms;
@@ -933,6 +995,12 @@ static void firl_conn_close(FirlConn *c) {
         close(c->fd);
         c->fd = -1;
     }
+    if (c->dyn_wbuf) {
+        fir_2fa_memzero(c->dyn_wbuf, c->dyn_wcap);
+        free(c->dyn_wbuf);
+        c->dyn_wbuf = NULL;
+        c->dyn_wcap = 0u;
+    }
     fir_2fa_memzero(c->rbuf, sizeof(c->rbuf));
     fir_2fa_memzero(c->wbuf, sizeof(c->wbuf));
     c->rlen = 0;
@@ -949,8 +1017,9 @@ static int firl_conn_flush(FirlConn *c, int64_t now) {
 #else
     const int send_flags = 0;
 #endif
+    const uint8_t *wsrc = c->dyn_wbuf ? c->dyn_wbuf : c->wbuf;
     while (c->wsent < c->wlen) {
-        ssize_t w = send(c->fd, c->wbuf + c->wsent, c->wlen - c->wsent, send_flags);
+        ssize_t w = send(c->fd, wsrc + c->wsent, c->wlen - c->wsent, send_flags);
         if (w > 0) {
             c->wsent += (size_t)w;
             c->last_active_ms = now;
@@ -962,7 +1031,14 @@ static int firl_conn_flush(FirlConn *c, int64_t now) {
         }
         return -1;
     }
-    if (c->wlen > 0) {
+    if (c->dyn_wbuf) {
+        fir_2fa_memzero(c->dyn_wbuf, c->dyn_wcap);
+        free(c->dyn_wbuf);
+        c->dyn_wbuf = NULL;
+        c->dyn_wcap = 0u;
+        c->wlen = 0;
+        c->wsent = 0;
+    } else if (c->wlen > 0) {
         fir_2fa_memzero(c->wbuf, sizeof(c->wbuf));
         c->wlen = 0;
         c->wsent = 0;
@@ -1001,9 +1077,13 @@ static int firl_v3_handle_frame(
     const uint8_t *master_key,
     FirlAuthConfig *auth_cfg,
     const FirEnclaveStore *enclave_store,
+    const FirStreamStore *stream_store,
+    int allow_static_key_lease,
     const FirlFnAllowlist *allow_fns,
     uint8_t *resp_out,
     size_t resp_cap,
+    uint8_t **dyn_resp_out,
+    size_t *dyn_resp_cap_out,
     size_t *resp_len_out
 ) {
     static const uint8_t V3_INFO_LBL[16] = {
@@ -1011,7 +1091,11 @@ static int firl_v3_handle_frame(
     };
     static const uint8_t REQ_AAD_PFX[5] = { 'F','3','R','E','Q' };
     static const uint8_t RSP_AAD_PFX[5] = { 'F','3','R','S','P' };
+    static const uint8_t F4_RSP_AAD_PFX[5] = { 'F','4','R','S','P' };
+    const size_t F4_MAX_BODY = (16u << 20);
 
+    *dyn_resp_out = NULL;
+    *dyn_resp_cap_out = 0u;
     *resp_len_out = 0u;
     if (frame_len < 4u + 112u || frame_len > 4096u) return -1;
     if (frame[0] != (uint8_t)'F' || frame[1] != (uint8_t)'3') return -1;
@@ -1071,6 +1155,8 @@ static int firl_v3_handle_frame(
     /* Parse plaintext: op(1) || bin_id(32) || tok_len(2 LE) || token[tok_len] || ... */
     size_t resp_pt_len = 1u;
     resp_pt[0] = 0x04u; /* BAD_REQUEST */
+    int is_stream_op = (ct_len >= 1u && pt[0] == 0x03u) ? 1 : 0;
+    const FirStreamEntry *stream_entry = NULL;
 
     if (ct_len >= 36u) {
         uint8_t op = pt[0];
@@ -1086,7 +1172,10 @@ static int firl_v3_handle_frame(
                 resp_pt[0] = 0x01u; /* AUTH_FAILED */
                 resp_pt_len = 1u;
             } else if (op == 0x01u) {
-                if (tail_off != ct_len) {
+                if (!allow_static_key_lease) {
+                    resp_pt[0] = 0x04u; /* BAD_REQUEST (static K_bin lease disabled by default) */
+                    resp_pt_len = 1u;
+                } else if (tail_off != ct_len) {
                     resp_pt[0] = 0x04u; /* BAD_REQUEST */
                     resp_pt_len = 1u;
                 } else if (!master_key) {
@@ -1098,6 +1187,22 @@ static int firl_v3_handle_frame(
                     memcpy(resp_pt + 1u, k_bin, 32u);
                     resp_pt_len = 33u;
                     fir_2fa_memzero(k_bin, sizeof(k_bin));
+                }
+            } else if (op == 0x03u) {
+                if (tail_off != ct_len) {
+                    resp_pt[0] = 0x04u; /* BAD_REQUEST */
+                    resp_pt_len = 1u;
+                } else {
+                    const FirStreamEntry *se = stream_store ? fir_stream_find(stream_store, bin_id) : NULL;
+                    if (!se || !se->payload || se->payload_len == 0u) {
+                        resp_pt[0] = 0x02u; /* NOT_FOUND */
+                        resp_pt_len = 1u;
+                    } else if (se->payload_len > F4_MAX_BODY - 45u) {
+                        resp_pt[0] = 0x04u; /* BAD_REQUEST */
+                        resp_pt_len = 1u;
+                    } else {
+                        stream_entry = se;
+                    }
                 }
             } else if (op == 0x02u) {
                 if (ct_len - tail_off < 5u) {
@@ -1143,27 +1248,88 @@ static int firl_v3_handle_frame(
         }
     }
 
-    uint16_t resp_body_len = (uint16_t)(12u + resp_pt_len + 32u);
-    if (4u + (size_t)resp_body_len > resp_cap) {
-        goto done;
-    }
+    if (is_stream_op) {
+        firl_fill_random(resp_nonce, sizeof(resp_nonce));
+        memcpy(resp_aad, F4_RSP_AAD_PFX, 5u);
+        memcpy(resp_aad + 5u, e_pub, 32u);
+        if (stream_entry != NULL) {
+            size_t pt_total = 1u + stream_entry->payload_len;
+            uint32_t f4_body_len = (uint32_t)(12u + pt_total + 32u);
+            size_t frame_total = 6u + (size_t)f4_body_len;
+            uint8_t *dyn_pt = (uint8_t *)malloc(pt_total);
+            uint8_t *dyn_frame = (uint8_t *)malloc(frame_total);
+            if (!dyn_pt || !dyn_frame) {
+                if (dyn_pt) { fir_2fa_memzero(dyn_pt, pt_total); free(dyn_pt); }
+                if (dyn_frame) { fir_2fa_memzero(dyn_frame, frame_total); free(dyn_frame); }
+                goto done;
+            }
+            dyn_pt[0] = 0x00u;
+            memcpy(dyn_pt + 1u, stream_entry->payload, stream_entry->payload_len);
+            int seal_rc = fir_aead_seal(okm + 32u, resp_nonce, resp_aad, 37u,
+                                        dyn_pt, pt_total,
+                                        dyn_frame + 18u, dyn_frame + 18u + pt_total);
+            fir_2fa_memzero(dyn_pt, pt_total);
+            free(dyn_pt);
+            if (seal_rc != 0) {
+                fir_2fa_memzero(dyn_frame, frame_total);
+                free(dyn_frame);
+                goto done;
+            }
+            dyn_frame[0] = (uint8_t)'F';
+            dyn_frame[1] = (uint8_t)'4';
+            dyn_frame[2] = (uint8_t)((f4_body_len >> 24) & 0xffu);
+            dyn_frame[3] = (uint8_t)((f4_body_len >> 16) & 0xffu);
+            dyn_frame[4] = (uint8_t)((f4_body_len >> 8) & 0xffu);
+            dyn_frame[5] = (uint8_t)(f4_body_len & 0xffu);
+            memcpy(dyn_frame + 6u, resp_nonce, 12u);
+            *dyn_resp_out = dyn_frame;
+            *dyn_resp_cap_out = frame_total;
+            *resp_len_out = frame_total;
+            rc = 0;
+        } else {
+            uint32_t f4_body_len = (uint32_t)(12u + resp_pt_len + 32u);
+            if (6u + (size_t)f4_body_len > resp_cap) {
+                goto done;
+            }
+            if (fir_aead_seal(okm + 32u, resp_nonce, resp_aad, 37u,
+                              resp_pt, resp_pt_len, resp_ct, resp_tag) != 0) {
+                goto done;
+            }
+            resp_out[0] = (uint8_t)'F';
+            resp_out[1] = (uint8_t)'4';
+            resp_out[2] = (uint8_t)((f4_body_len >> 24) & 0xffu);
+            resp_out[3] = (uint8_t)((f4_body_len >> 16) & 0xffu);
+            resp_out[4] = (uint8_t)((f4_body_len >> 8) & 0xffu);
+            resp_out[5] = (uint8_t)(f4_body_len & 0xffu);
+            memcpy(resp_out + 6u, resp_nonce, 12u);
+            memcpy(resp_out + 18u, resp_ct, resp_pt_len);
+            memcpy(resp_out + 18u + resp_pt_len, resp_tag, 32u);
+            *resp_len_out = 6u + (size_t)f4_body_len;
+            rc = 0;
+        }
+    } else {
+        uint16_t resp_body_len = (uint16_t)(12u + resp_pt_len + 32u);
+        if (4u + (size_t)resp_body_len > resp_cap) {
+            goto done;
+        }
 
-    firl_fill_random(resp_nonce, sizeof(resp_nonce));
-    memcpy(resp_aad, RSP_AAD_PFX, 5u);
-    memcpy(resp_aad + 5u, e_pub, 32u);
-    if (fir_aead_seal(okm + 32u, resp_nonce, resp_aad, 37u, resp_pt, resp_pt_len, resp_ct, resp_tag) != 0) {
-        goto done;
-    }
+        firl_fill_random(resp_nonce, sizeof(resp_nonce));
+        memcpy(resp_aad, RSP_AAD_PFX, 5u);
+        memcpy(resp_aad + 5u, e_pub, 32u);
+        if (fir_aead_seal(okm + 32u, resp_nonce, resp_aad, 37u, resp_pt, resp_pt_len, resp_ct, resp_tag) != 0) {
+            goto done;
+        }
 
-    resp_out[0] = (uint8_t)'F';
-    resp_out[1] = (uint8_t)'3';
-    resp_out[2] = (uint8_t)((resp_body_len >> 8) & 0xffu);
-    resp_out[3] = (uint8_t)(resp_body_len & 0xffu);
-    memcpy(resp_out + 4u, resp_nonce, 12u);
-    memcpy(resp_out + 16u, resp_ct, resp_pt_len);
-    memcpy(resp_out + 16u + resp_pt_len, resp_tag, 32u);
-    *resp_len_out = 4u + (size_t)resp_body_len;
-    rc = 0;
+        resp_out[0] = (uint8_t)'F';
+        resp_out[1] = (uint8_t)'3';
+        resp_out[2] = (uint8_t)((resp_body_len >> 8) & 0xffu);
+        resp_out[3] = (uint8_t)(resp_body_len & 0xffu);
+        memcpy(resp_out + 4u, resp_nonce, 12u);
+        memcpy(resp_out + 16u, resp_ct, resp_pt_len);
+        memcpy(resp_out + 16u + resp_pt_len, resp_tag, 32u);
+        *resp_len_out = 4u + (size_t)resp_body_len;
+        rc = 0;
+    }
 
 done:
     fir_2fa_memzero(ss, sizeof(ss));
@@ -1189,6 +1355,7 @@ static void firl_serve_print_usage(FILE *out, const char *prog) {
         "[--server-key-hex <64-hex> | FIRL_SERVER_KEY_HEX] "
         "(--user-token <tok@bin_id> | --user-tokens-file <path> | FIRL_USER_TOKENS) "
         "[--allow-unbound-tokens] [--allow-fn <u32>] "
+        "[--lease-bundle <file.firbin>] [--lease-dir <dir>] [--allow-static-key-lease] "
         "[--enclave <file.firsrv>] [--enclave-dir <dir>] "
         "[--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] "
         "[--max-requests N] [--rate-limit N]\n"
@@ -1211,13 +1378,19 @@ static int cmd_firl_serve(int argc, char **argv) {
     int have_enclave_sign_key_hex = 0;
     int enclave_sign_key_overflow = 0;
     int allow_unsigned_enclave = 0;
+    int allow_static_key_lease = 0;
     long max_requests = 0;
     long rate_limit = 30;
     int have_enclave_opt = 0;
+    int have_lease_opt = 0;
     const char *enclave_files[64];
     size_t num_enclave_files = 0u;
     const char *enclave_dirs[16];
     size_t num_enclave_dirs = 0u;
+    const char *lease_bundle_files[64];
+    size_t num_lease_bundle_files = 0u;
+    const char *lease_bundle_dirs[16];
+    size_t num_lease_bundle_dirs = 0u;
     int exit_rc = 1;
 
     FirlAuthConfig auth_cfg;
@@ -1228,6 +1401,9 @@ static int cmd_firl_serve(int argc, char **argv) {
 
     FirEnclaveStore enclave_store;
     fir_enclave_store_init(&enclave_store);
+
+    FirStreamStore stream_store;
+    fir_stream_store_init(&stream_store);
 
     uint8_t master_key[32];
     uint8_t enclave_verify_key[32];
@@ -1335,6 +1511,24 @@ static int cmd_firl_serve(int argc, char **argv) {
             have_enclave_sign_key_hex = 1;
         } else if (strcmp(argv[i], "--allow-unsigned-enclave") == 0) {
             allow_unsigned_enclave = 1;
+        } else if (strcmp(argv[i], "--lease-bundle") == 0 && i + 1 < argc) {
+            if (num_lease_bundle_files >= 64u) {
+                fprintf(stderr, "firl-serve: too many --lease-bundle entries (max 64)\n");
+                exit_rc = 2;
+                goto cleanup;
+            }
+            lease_bundle_files[num_lease_bundle_files++] = argv[++i];
+            have_lease_opt = 1;
+        } else if (strcmp(argv[i], "--lease-dir") == 0 && i + 1 < argc) {
+            if (num_lease_bundle_dirs >= 16u) {
+                fprintf(stderr, "firl-serve: too many --lease-dir entries (max 16)\n");
+                exit_rc = 2;
+                goto cleanup;
+            }
+            lease_bundle_dirs[num_lease_bundle_dirs++] = argv[++i];
+            have_lease_opt = 1;
+        } else if (strcmp(argv[i], "--allow-static-key-lease") == 0) {
+            allow_static_key_lease = 1;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             firl_serve_print_usage(stdout, argv[0]);
             exit_rc = 0;
@@ -1421,10 +1615,15 @@ static int cmd_firl_serve(int argc, char **argv) {
         }
     }
 
-    if (!bind_spec || (!have_master_key_hex && !have_enclave_opt)) {
+    if (!bind_spec || (!have_master_key_hex && !have_enclave_opt && !have_lease_opt)) {
         firl_serve_print_usage(stderr, argv[0]);
         exit_rc = 2;
         goto cleanup;
+    }
+    if (allow_static_key_lease) {
+        fprintf(stderr,
+            "[firl-serve] warning: --allow-static-key-lease enabled; legacy op=0x01 static K_bin leases are exposed\n");
+        fflush(stderr);
     }
 
     /* Enforce bin_id binding unless --allow-unbound-tokens was explicitly passed. */
@@ -1544,6 +1743,32 @@ static int cmd_firl_serve(int argc, char **argv) {
             fprintf(stderr, "firl-serve: failed to load enclave directory: %s\n", enclave_dirs[i]);
             exit_rc = 2;
             goto cleanup;
+        }
+    }
+    if (have_lease_opt) {
+        if (!has_master_key) {
+            fprintf(stderr, "firl-serve: --lease-bundle / --lease-dir requires --key-hex (or FIRL_KEY_HEX)\n");
+            exit_rc = 2;
+            goto cleanup;
+        }
+        static const char NATIVE_KBIN_DOM[19] = "JUDECCA-BIN-KEY-V3";
+        for (size_t i = 0; i < num_lease_bundle_files; i++) {
+            if (fir_stream_load_file(&stream_store, lease_bundle_files[i], "FBN4",
+                                     master_key, NATIVE_KBIN_DOM, sizeof(NATIVE_KBIN_DOM),
+                                     enclave_verify_key) != 0) {
+                fprintf(stderr, "firl-serve: failed to load lease bundle: %s\n", lease_bundle_files[i]);
+                exit_rc = 2;
+                goto cleanup;
+            }
+        }
+        for (size_t i = 0; i < num_lease_bundle_dirs; i++) {
+            if (fir_stream_load_dir(&stream_store, lease_bundle_dirs[i], ".firbin", "FBN4",
+                                    master_key, NATIVE_KBIN_DOM, sizeof(NATIVE_KBIN_DOM),
+                                    enclave_verify_key) < 0) {
+                fprintf(stderr, "firl-serve: failed to load lease bundle directory: %s\n", lease_bundle_dirs[i]);
+                exit_rc = 2;
+                goto cleanup;
+            }
         }
     }
     fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
@@ -1746,6 +1971,8 @@ static int cmd_firl_serve(int argc, char **argv) {
                         conns[slot].fd = cli;
                         conns[slot].client_ip = client_ip;
                         conns[slot].rlen = 0;
+                        conns[slot].dyn_wbuf = NULL;
+                        conns[slot].dyn_wcap = 0u;
                         conns[slot].wlen = 0;
                         conns[slot].wsent = 0;
                         conns[slot].last_active_ms = now;
@@ -1833,8 +2060,11 @@ static int cmd_firl_serve(int argc, char **argv) {
                     has_master_key ? master_key : NULL,
                     &auth_cfg,
                     &enclave_store,
+                    &stream_store,
+                    allow_static_key_lease,
                     &allow_fns,
-                    c->wbuf, sizeof(c->wbuf), &resp_len
+                    c->wbuf, sizeof(c->wbuf),
+                    &c->dyn_wbuf, &c->dyn_wcap, &resp_len
                 );
                 fir_2fa_memzero(frame_copy, frame_len);
                 c->req_count++;
@@ -1868,6 +2098,7 @@ cleanup:
     }
     free(rl_ring);
     if (srv >= 0) close(srv);
+    fir_stream_store_free(&stream_store);
     fir_enclave_store_free(&enclave_store);
     fir_2fa_memzero(&auth_cfg, sizeof(auth_cfg));
     fir_2fa_memzero(master_key, sizeof(master_key));
@@ -2190,6 +2421,266 @@ static int firl_write_fir3_runner_c(
     return 0;
 }
 
+/* Thin V4 streaming client runner (--fir-lease): embeds ZERO bytes of code and ZERO bytes of K_bin.
+ * Only embeds S_pub[32], bin_id[32], lease_host, and lease_port.
+ * Requests op=0x03 (STREAM_EXEC) over X25519 V3, receives F4 ephemeral-key-encrypted payload,
+ * decrypts into anonymous mmap, mprotect(PROT_READ|PROT_EXEC), executes, re-protects, wipes & munmaps. */
+static int firl_write_fir4_stream_runner_c(
+    const char *c_path,
+    const uint8_t bin_id[32],
+    const uint8_t server_pub[32],
+    const char *lease_host,
+    uint16_t lease_port,
+    int print_result
+) {
+    int cfd = open(c_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (cfd < 0) {
+        fprintf(stderr, "failed to create runner source %s: %s\n", c_path, strerror(errno));
+        return -1;
+    }
+    FILE *f = fdopen(cfd, "wb");
+    if (!f) {
+        fprintf(stderr, "failed to fdopen runner source %s: %s\n", c_path, strerror(errno));
+        close(cfd);
+        unlink(c_path);
+        return -1;
+    }
+
+    fprintf(f,
+        "#define _DEFAULT_SOURCE\n"
+        "#define _POSIX_C_SOURCE 200809L\n"
+        "#include <errno.h>\n"
+        "#include <stdint.h>\n"
+        "#include <stddef.h>\n"
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "#include <string.h>\n"
+        "#include <unistd.h>\n"
+        "#include <sys/mman.h>\n"
+        "#include <sys/resource.h>\n"
+        "#include <arpa/inet.h>\n"
+        "#include <netinet/in.h>\n"
+        "#include <sys/socket.h>\n"
+        "#include <sys/time.h>\n"
+        "#ifdef __linux__\n"
+        "#include <sys/prctl.h>\n"
+        "#endif\n"
+        "#ifndef MAP_ANONYMOUS\n"
+        "#define MAP_ANONYMOUS MAP_ANON\n"
+        "#endif\n"
+        "static void __attribute__((constructor)) fir_harden_nodump(void) {\n"
+        "    struct rlimit rl = { 0, 0 };\n"
+        "    (void)setrlimit(RLIMIT_CORE, &rl);\n"
+        "#ifdef __linux__\n"
+        "#ifdef PR_SET_DUMPABLE\n"
+        "    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);\n"
+        "#endif\n"
+        "#endif\n"
+        "}\n\n"
+    );
+
+    if (fir_emit_x25519_aead_c(f) != 0) {
+        fclose(f);
+        firl_wipe_and_unlink(c_path);
+        return -1;
+    }
+    fprintf(f, "\n");
+
+    firl_emit_byte_array(f, "FIR4_BIN_ID", bin_id, 32u);
+    firl_emit_byte_array(f, "FIR4_SERVER_PUB", server_pub, 32u);
+    fprintf(f,
+        "static const char FIR4_LEASE_HOST[] = \"%s\";\n"
+        "static const uint16_t FIR4_LEASE_PORT = %u;\n\n"
+        "static int fir4_send_all(int fd, const uint8_t *buf, size_t n) {\n"
+        "#ifdef MSG_NOSIGNAL\n"
+        "    const int flags = MSG_NOSIGNAL;\n"
+        "#else\n"
+        "    const int flags = 0;\n"
+        "#endif\n"
+        "    size_t sent = 0u;\n"
+        "    while (sent < n) {\n"
+        "        ssize_t w = send(fd, buf + sent, n - sent, flags);\n"
+        "        if (w < 0) {\n"
+        "            if (errno == EINTR) continue;\n"
+        "            return 0;\n"
+        "        }\n"
+        "        if (w == 0) return 0;\n"
+        "        sent += (size_t)w;\n"
+        "    }\n"
+        "    return 1;\n"
+        "}\n"
+        "static int fir4_recv_all(int fd, uint8_t *buf, size_t n) {\n"
+        "    size_t got = 0u;\n"
+        "    while (got < n) {\n"
+        "        ssize_t r = recv(fd, buf + got, n - got, 0);\n"
+        "        if (r < 0) {\n"
+        "            if (errno == EINTR) continue;\n"
+        "            return 0;\n"
+        "        }\n"
+        "        if (r == 0) return 0;\n"
+        "        got += (size_t)r;\n"
+        "    }\n"
+        "    return 1;\n"
+        "}\n"
+        "static int fir4_stream_payload(uint8_t **code_out, size_t *plen_out, size_t *map_len_out) {\n"
+        "    static const uint8_t v3_lbl[16] = {\n"
+        "        'J','U','D','E','C','C','A','-','F','I','R','L','-','V','3',0\n"
+        "    };\n"
+        "    static const uint8_t req_pfx[5] = { 'F','3','R','E','Q' };\n"
+        "    static const uint8_t rsp_pfx[5] = { 'F','4','R','S','P' };\n"
+        "    *code_out = NULL; *plen_out = 0u; *map_len_out = 0u;\n"
+        "    const char *tok = getenv(\"FIR_USER_TOKEN\");\n"
+        "    if (!tok) return 0;\n"
+        "    size_t tok_len = strlen(tok);\n"
+        "    if (tok_len < 1u || tok_len > 256u) return 0;\n"
+        "    uint8_t e_priv[32], e_pub[32], ss[32], info[80], okm[64];\n"
+        "    uint8_t req_nonce[12], req_aad[37], resp_aad[37];\n"
+        "    uint8_t pt[35 + 256];\n"
+        "    uint8_t frame[4 + 32 + 12 + 35 + 256 + 32];\n"
+        "    uint8_t resp_hdr[6];\n"
+        "    uint8_t *rbody = NULL; size_t rbody_len = 0u;\n"
+        "    uint8_t *rpt = NULL; size_t rct_len = 0u;\n"
+        "    int ok = 0, fd = -1;\n"
+        "    memset(e_priv, 0, sizeof(e_priv)); memset(e_pub, 0, sizeof(e_pub));\n"
+        "    memset(ss, 0, sizeof(ss)); memset(info, 0, sizeof(info)); memset(okm, 0, sizeof(okm));\n"
+        "    memset(req_nonce, 0, sizeof(req_nonce)); memset(req_aad, 0, sizeof(req_aad));\n"
+        "    memset(resp_aad, 0, sizeof(resp_aad)); memset(pt, 0, sizeof(pt));\n"
+        "    memset(frame, 0, sizeof(frame)); memset(resp_hdr, 0, sizeof(resp_hdr));\n"
+        "    if (_fx_urandom(e_priv, 32u) != 0) goto out;\n"
+        "    _fx_x25519_public(e_pub, e_priv);\n"
+        "    _fx_x25519(ss, e_priv, FIR4_SERVER_PUB);\n"
+        "    _fx_memzero(e_priv, sizeof(e_priv));\n"
+        "    if (_fx_x25519_is_zero(ss)) goto out;\n"
+        "    memcpy(info, v3_lbl, 16u);\n"
+        "    memcpy(info + 16u, e_pub, 32u);\n"
+        "    memcpy(info + 48u, FIR4_SERVER_PUB, 32u);\n"
+        "    _fx_hkdf(ss, 32u, NULL, 0u, info, 80u, okm, 64u);\n"
+        "    _fx_memzero(ss, sizeof(ss));\n"
+        "    pt[0] = 0x03u;\n"
+        "    memcpy(pt + 1u, FIR4_BIN_ID, 32u);\n"
+        "    pt[33] = (uint8_t)(tok_len & 0xffu);\n"
+        "    pt[34] = (uint8_t)((tok_len >> 8) & 0xffu);\n"
+        "    memcpy(pt + 35u, tok, tok_len);\n"
+        "    size_t pt_len = 35u + tok_len;\n"
+        "    memcpy(req_aad, req_pfx, 5u);\n"
+        "    memcpy(req_aad + 5u, e_pub, 32u);\n"
+        "    if (_fx_urandom(req_nonce, 12u) != 0) goto out;\n"
+        "    uint16_t body_len = (uint16_t)(32u + 12u + pt_len + 32u);\n"
+        "    frame[0] = (uint8_t)'F'; frame[1] = (uint8_t)'3';\n"
+        "    frame[2] = (uint8_t)((body_len >> 8) & 0xffu);\n"
+        "    frame[3] = (uint8_t)(body_len & 0xffu);\n"
+        "    memcpy(frame + 4u, e_pub, 32u);\n"
+        "    memcpy(frame + 36u, req_nonce, 12u);\n"
+        "    if (_fx_aead_seal(okm, req_nonce, req_aad, 37u, pt, pt_len,\n"
+        "                      frame + 48u, frame + 48u + pt_len) != 0) goto out;\n"
+        "    _fx_memzero(pt, sizeof(pt));\n"
+        "    fd = socket(AF_INET, SOCK_STREAM, 0);\n"
+        "    if (fd < 0) goto out;\n"
+        "    struct timeval tv; tv.tv_sec = 5; tv.tv_usec = 0;\n"
+        "    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));\n"
+        "    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));\n"
+        "    struct sockaddr_in sa; memset(&sa, 0, sizeof(sa));\n"
+        "    sa.sin_family = AF_INET; sa.sin_port = htons(FIR4_LEASE_PORT);\n"
+        "    if (strcmp(FIR4_LEASE_HOST, \"localhost\") == 0) {\n"
+        "        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);\n"
+        "    } else if (inet_pton(AF_INET, FIR4_LEASE_HOST, &sa.sin_addr) != 1) {\n"
+        "        goto out;\n"
+        "    }\n"
+        "    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) goto out;\n"
+        "    if (!fir4_send_all(fd, frame, 4u + (size_t)body_len)) goto out;\n"
+        "    _fx_memzero(frame, sizeof(frame));\n"
+        "    if (!fir4_recv_all(fd, resp_hdr, 6u)) goto out;\n"
+        "    if (resp_hdr[0] != (uint8_t)'F' || resp_hdr[1] != (uint8_t)'4') goto out;\n"
+        "    uint32_t rbl = _fx_ld_be32(resp_hdr + 2u);\n"
+        "    if (rbl < 45u || rbl > (16u << 20)) goto out;\n"
+        "    rbody_len = (size_t)rbl;\n"
+        "    rbody = (uint8_t *)malloc(rbody_len);\n"
+        "    if (!rbody) goto out;\n"
+        "    if (!fir4_recv_all(fd, rbody, rbody_len)) goto out;\n"
+        "    close(fd); fd = -1;\n"
+        "    rct_len = rbody_len - 44u;\n"
+        "    rpt = (uint8_t *)malloc(rct_len);\n"
+        "    if (!rpt) goto out;\n"
+        "    memcpy(resp_aad, rsp_pfx, 5u);\n"
+        "    memcpy(resp_aad + 5u, e_pub, 32u);\n"
+        "    int dec_rc = _fx_aead_open(okm + 32u, rbody, resp_aad, 37u,\n"
+        "                               rbody + 12u, rct_len, rbody + 12u + rct_len, rpt);\n"
+        "    _fx_memzero(okm, sizeof(okm));\n"
+        "    _fx_memzero(rbody, rbody_len); free(rbody); rbody = NULL; rbody_len = 0u;\n"
+        "    if (dec_rc != 0 || rct_len < 2u || rpt[0] != 0x00u) goto out;\n"
+        "    size_t plen = rct_len - 1u;\n"
+        "    size_t map_len = (plen + 4095u) & ~((size_t)4095u);\n"
+        "    if (map_len == 0u) map_len = 4096u;\n"
+        "    uint8_t *code = (uint8_t *)mmap(NULL, map_len, PROT_READ | PROT_WRITE,\n"
+        "                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);\n"
+        "    if (code == MAP_FAILED) goto out;\n"
+        "    memcpy(code, rpt + 1u, plen);\n"
+        "    _fx_memzero(rpt, rct_len); free(rpt); rpt = NULL; rct_len = 0u;\n"
+        "    *code_out = code; *plen_out = plen; *map_len_out = map_len;\n"
+        "    ok = 1;\n"
+        "out:\n"
+        "    if (fd >= 0) close(fd);\n"
+        "    if (rbody) { _fx_memzero(rbody, rbody_len); free(rbody); }\n"
+        "    if (rpt) { _fx_memzero(rpt, rct_len); free(rpt); }\n"
+        "    _fx_memzero(e_priv, sizeof(e_priv)); _fx_memzero(e_pub, sizeof(e_pub));\n"
+        "    _fx_memzero(ss, sizeof(ss)); _fx_memzero(info, sizeof(info));\n"
+        "    _fx_memzero(okm, sizeof(okm)); _fx_memzero(req_nonce, sizeof(req_nonce));\n"
+        "    _fx_memzero(req_aad, sizeof(req_aad)); _fx_memzero(resp_aad, sizeof(resp_aad));\n"
+        "    _fx_memzero(pt, sizeof(pt)); _fx_memzero(frame, sizeof(frame));\n"
+        "    _fx_memzero(resp_hdr, sizeof(resp_hdr));\n"
+        "    return ok;\n"
+        "}\n\n"
+        "int main(void) {\n"
+        "    uint8_t *code = NULL;\n"
+        "    size_t plen = 0u, map_len = 0u;\n"
+        "    if (!fir4_stream_payload(&code, &plen, &map_len)) {\n"
+        "        return 5;\n"
+        "    }\n"
+        "    if (mprotect(code, map_len, PROT_READ | PROT_EXEC) != 0) {\n"
+        "        _fx_memzero(code, plen);\n"
+        "        munmap(code, map_len);\n"
+        "        return 1;\n"
+        "    }\n"
+        "    uint64_t ret_rax = 0, ret_rdx = 0;\n"
+        "    uint64_t dummy_ctx[8] = {0};\n"
+        "    __asm__ volatile(\n"
+        "        \"mov %%[ctx], %%%%r12\\n\\t\"\n"
+        "        \"call *%%[fn]\\n\\t\"\n"
+        "        : \"=a\"(ret_rax), \"=d\"(ret_rdx)\n"
+        "        : [fn] \"r\"(code), [ctx] \"r\"(dummy_ctx)\n"
+        "        : \"rcx\", \"rsi\", \"rdi\", \"r8\", \"r9\", \"r10\", \"r11\", \"r12\", \"memory\", \"cc\"\n"
+        "    );\n"
+        "    if (mprotect(code, map_len, PROT_READ | PROT_WRITE) == 0) {\n"
+        "        _fx_memzero(code, plen);\n"
+        "    }\n"
+        "    _fx_memzero(dummy_ctx, sizeof(dummy_ctx));\n"
+        "    munmap(code, map_len);\n"
+        "    if (ret_rdx != 0) return 6;\n",
+        lease_host,
+        (unsigned)lease_port
+    );
+    if (print_result) {
+        fprintf(f,
+            "    printf(\"%%llu\\n\", (unsigned long long)ret_rax);\n"
+            "    return 0;\n"
+            "}\n"
+        );
+    } else {
+        fprintf(f,
+            "    return (int)(ret_rax & 0xffULL);\n"
+            "}\n"
+        );
+    }
+
+    int err = ferror(f) ? -1 : 0;
+    if (fclose(f) != 0) err = -1;
+    if (err != 0) {
+        firl_wipe_and_unlink(c_path);
+        return -1;
+    }
+    return 0;
+}
+
 /* Compile input .jud/.jds/.jjs to x86-64 native code via pure JUDECCA compiler,
  * also returning bin_id = SHA-256(raw_in_bytes || 16B urandom). */
 static int firl_compile_native_payload(
@@ -2260,7 +2751,11 @@ static int cmd_build_fir(int argc, char **argv) {
     const char *out_path = NULL;
     const char *target = "linux-x86_64";
     const char *lease_spec = NULL;
+    const char *lease_bundle_out = NULL;
+    const char *wasm_bundle_out = NULL;
+    const char *key_out_path = NULL;
     const char *enclave_spec = NULL;
+    int fir_enclave_mode = 0;
     const char *enclave_out = NULL;
     const char *enclave_export = NULL;
     const char *entry_fn = NULL;
@@ -2336,8 +2831,17 @@ static int cmd_build_fir(int argc, char **argv) {
             entry_fn = argv[++i];
         } else if (strcmp(argv[i], "--fir-lease") == 0 && i + 1 < argc) {
             lease_spec = argv[++i];
-        } else if (strcmp(argv[i], "--fir-enclave") == 0 && i + 1 < argc) {
-            enclave_spec = argv[++i];
+        } else if (strcmp(argv[i], "--lease-bundle-out") == 0 && i + 1 < argc) {
+            lease_bundle_out = argv[++i];
+        } else if (strcmp(argv[i], "--wasm-bundle-out") == 0 && i + 1 < argc) {
+            wasm_bundle_out = argv[++i];
+        } else if (strcmp(argv[i], "--key-out") == 0 && i + 1 < argc) {
+            key_out_path = argv[++i];
+        } else if (strcmp(argv[i], "--fir-enclave") == 0) {
+            fir_enclave_mode = 1;
+            if (i + 1 < argc && argv[i + 1][0] != '-' && strchr(argv[i + 1], ':') != NULL) {
+                enclave_spec = argv[++i];
+            }
         } else if (strcmp(argv[i], "--enclave-out") == 0 && i + 1 < argc) {
             enclave_out = argv[++i];
         } else if (strcmp(argv[i], "--enclave-export") == 0 && i + 1 < argc) {
@@ -2418,15 +2922,141 @@ static int cmd_build_fir(int argc, char **argv) {
         goto cleanup;
     }
 
-    /* WASM32 target dispatch (unchanged) */
+    /* WASM32 target dispatch (supports V4 --fir-shield streaming & --fir-enclave RPC) */
     {
         int is_wasm_target = (strcmp(target, "wasm32") == 0 ||
                               strcmp(target, "wasm32-unknown-unknown") == 0 ||
                               strcmp(target, "wasm") == 0);
         if (is_wasm_target) {
+            if (fir_enclave_mode) {
+                if (fir_shield) {
+                    fprintf(stderr, "error: --fir-enclave and --fir-shield are mutually exclusive\n");
+                    exit_rc = 2;
+                    goto cleanup;
+                }
+                const char *web_rpc_url = (lease_spec && lease_spec[0]) ? lease_spec : enclave_spec;
+                if (!in_path || !enclave_out || !enclave_out[0] ||
+                    !web_out_dir || !web_out_dir[0] || !web_rpc_url || !web_rpc_url[0]) {
+                    fprintf(stderr,
+                        "Usage: %s build <in.jds|in.jjs> --target wasm32 --fir-enclave --enclave-out <app.firsrv> --web-out <dir> --fir-lease <http(s)://url> [--enclave-export <fn1,...>] [--enclave-sign-key-hex <64-hex>] [--key-out <path>]\n",
+                        argv[0]);
+                    exit_rc = 2;
+                    goto cleanup;
+                }
+                if (wasm_validate_lease_url(web_rpc_url) != 0) {
+                    fprintf(stderr, "error: --target wasm32 --fir-enclave requires a valid http(s):// URL\n");
+                    exit_rc = 2;
+                    goto cleanup;
+                }
+                size_t in_len = 0;
+                uint8_t *in_bytes = read_entire_file(in_path, &in_len);
+                if (!in_bytes) {
+                    exit_rc = 1;
+                    goto cleanup;
+                }
+                firl_compute_bin_id(in_bytes, in_len, bin_id);
+                free(in_bytes);
+
+                int generated_enclave_sign_key = 0;
+                if (have_enclave_sign_key_hex) {
+                    if (firl_parse_hex32_quiet(enclave_sign_key_hex_buf,
+                                               strlen(enclave_sign_key_hex_buf),
+                                               enclave_sign_key) != 0) {
+                        fprintf(stderr, "error: --enclave-sign-key-hex must be 64 hex characters\n");
+                        exit_rc = 2;
+                        goto cleanup;
+                    }
+                } else {
+                    const char *env_esk = getenv("FIRL_ENCLAVE_KEY_HEX");
+                    if (env_esk && env_esk[0] != '\0') {
+                        if (firl_parse_hex32_quiet(env_esk, strlen(env_esk), enclave_sign_key) != 0) {
+                            fprintf(stderr, "error: FIRL_ENCLAVE_KEY_HEX must be 64 hex characters\n");
+                            exit_rc = 2;
+                            goto cleanup;
+                        }
+                    } else {
+                        const char *kh = have_key_hex ? key_hex_buf : getenv("FIR_KEY_HEX");
+                        if (!kh || kh[0] == '\0') {
+                            kh = getenv("FIRL_KEY_HEX");
+                        }
+                        if (kh && kh[0] != '\0') {
+                            if (wasm_parse_master_key_256(kh, key32) != 0) {
+                                fprintf(stderr, "error: invalid --fir-key-hex (expected 32 or 64 hex characters)\n");
+                                exit_rc = 2;
+                                goto cleanup;
+                            }
+                            firl_derive_enclave_sign_key(key32, enclave_sign_key);
+                            fir_2fa_memzero(key32, sizeof(key32));
+                        } else {
+                            firl_fill_random(enclave_sign_key, sizeof(enclave_sign_key));
+                            generated_enclave_sign_key = 1;
+                        }
+                    }
+                }
+                fir_2fa_memzero(enclave_sign_key_hex_buf, sizeof(enclave_sign_key_hex_buf));
+
+                char tmp_dir[] = "/tmp/judecca_wenc_XXXXXX";
+                if (!mkdtemp(tmp_dir)) {
+                    fprintf(stderr, "judecca-selfhost: mkdtemp failed\n");
+                    exit_rc = 1;
+                    goto cleanup;
+                }
+                char tmp_client_c[512];
+                snprintf(tmp_client_c, sizeof(tmp_client_c), "%s/client.c", tmp_dir);
+                uint8_t dummy_pub[32];
+                memset(dummy_pub, 1, sizeof(dummy_pub));
+                int brc = fir_compile_enclave_bundle(
+                    in_path,
+                    enclave_out,
+                    tmp_client_c,
+                    bin_id,
+                    "127.0.0.1",
+                    1,
+                    dummy_pub,
+                    print_result,
+                    enclave_export,
+                    enclave_sign_key
+                );
+                firl_wipe_and_unlink(tmp_client_c);
+                rmdir(tmp_dir);
+                if (brc == 0 && generated_enclave_sign_key) {
+                    char esk_hex[65];
+                    if (fir_2fa_hex_encode(enclave_sign_key, sizeof(enclave_sign_key),
+                                           esk_hex, sizeof(esk_hex)) == 0) {
+                        if (key_out_path && key_out_path[0]) {
+                            if (firl_write_secret_file(key_out_path, "FIRL_ENCLAVE_KEY_HEX", esk_hex) != 0) {
+                                fir_2fa_memzero(esk_hex, sizeof(esk_hex));
+                                fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+                                exit_rc = 1;
+                                goto cleanup;
+                            }
+                        } else {
+                            fprintf(stderr, "FIRL_ENCLAVE_KEY_HEX=%s\n", esk_hex);
+                            fprintf(stderr, "(hint: pass --key-out <file> to keep secrets out of CI logs)\n");
+                            fflush(stderr);
+                        }
+                    }
+                    fir_2fa_memzero(esk_hex, sizeof(esk_hex));
+                }
+                fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+                if (brc != 0) {
+                    exit_rc = 1;
+                    goto cleanup;
+                }
+                exit_rc = fir_emit_wasm_web_enclave(web_out_dir, out_path, bin_id, web_rpc_url);
+                if (exit_rc == 0) {
+                    char bin_id_hex[65];
+                    if (fir_2fa_hex_encode(bin_id, sizeof(bin_id), bin_id_hex, sizeof(bin_id_hex)) == 0) {
+                        fprintf(stderr, "bin_id=%s\n", bin_id_hex);
+                        fflush(stderr);
+                    }
+                }
+                goto cleanup;
+            }
+
             if (!in_path || (!out_path && !web_out_dir)) {
                 fprintf(stderr,
-                    "Usage: %s build <in.jds|in.jjs> --target wasm32 [-o <out.wasm>] [--web-out <dir>] [--fir-shield] [--fir-lease <host:port|url>] [--fir-key-hex <32-or-64-hex>]\n",
+                    "Usage: %s build <in.jds|in.jjs> --target wasm32 [-o <out.wasm>] [--web-out <dir>] [--fir-shield] [--wasm-bundle-out <path.firwasm>] [--fir-lease <host:port|url>] [--fir-key-hex <32-or-64-hex>]\n",
                     argv[0]);
                 exit_rc = 2;
                 goto cleanup;
@@ -2446,11 +3076,18 @@ static int cmd_build_fir(int argc, char **argv) {
                 (void)setenv("JUDECCA_FORGE_SEED", active_seed, 1);
                 set_temp_env = 1;
             }
-#ifdef FIR_HAS_BUILD_WASM_EX
+#ifdef FIR_HAS_BUILD_WASM_V4
+            exit_rc = fir_build_wasm_v4(in_path, out_path, web_out_dir, fir_shield, lease_spec,
+                                        have_key_hex ? key_hex_buf : NULL,
+                                        wasm_bundle_out,
+                                        have_enclave_sign_key_hex ? enclave_sign_key_hex_buf : NULL);
+#elif defined(FIR_HAS_BUILD_WASM_EX)
+            (void)wasm_bundle_out;
             exit_rc = fir_build_wasm_ex(in_path, out_path, web_out_dir, fir_shield, lease_spec,
                                         have_key_hex ? key_hex_buf : NULL);
 #else
             (void)fir_shield;
+            (void)wasm_bundle_out;
             exit_rc = fir_build_wasm(in_path, out_path, web_out_dir);
 #endif
             if (set_temp_env) {
@@ -2509,7 +3146,7 @@ static int cmd_build_fir(int argc, char **argv) {
             target);
     }
 
-    int mode_count = (external_key ? 1 : 0) + (lease_spec ? 1 : 0) + (enclave_spec ? 1 : 0);
+    int mode_count = (external_key ? 1 : 0) + (lease_spec ? 1 : 0) + (fir_enclave_mode ? 1 : 0);
     if (mode_count > 1) {
         fprintf(stderr, "error: --external-key, --fir-lease, and --fir-enclave are mutually exclusive\n");
         exit_rc = 2;
@@ -2548,7 +3185,12 @@ static int cmd_build_fir(int argc, char **argv) {
         }
 
         /* ---- Mode B: --fir-enclave (K2 Server-Enclave Split Execution) ---- */
-        if (enclave_spec != NULL) {
+        if (fir_enclave_mode) {
+            if (!enclave_spec || !enclave_spec[0]) {
+                fprintf(stderr, "--fir-enclave requires <host:port> endpoint\n");
+                exit_rc = 2;
+                goto cleanup;
+            }
             char enc_host[256];
             uint16_t enc_port = 0;
             if (firl_parse_host_port(enclave_spec, enc_host, sizeof(enc_host), &enc_port) != 0 || enc_port == 0) {
@@ -2647,8 +3289,20 @@ static int cmd_build_fir(int argc, char **argv) {
                 char esk_hex[65];
                 if (fir_2fa_hex_encode(enclave_sign_key, sizeof(enclave_sign_key),
                                        esk_hex, sizeof(esk_hex)) == 0) {
-                    fprintf(stderr, "FIRL_ENCLAVE_KEY_HEX=%s\n", esk_hex);
-                    fflush(stderr);
+                    if (key_out_path && key_out_path[0]) {
+                        if (firl_write_secret_file(key_out_path, "FIRL_ENCLAVE_KEY_HEX", esk_hex) != 0) {
+                            fir_2fa_memzero(esk_hex, sizeof(esk_hex));
+                            fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+                            firl_wipe_and_unlink(tmp_client_c);
+                            rmdir(tmp_dir);
+                            exit_rc = 1;
+                            goto cleanup;
+                        }
+                    } else {
+                        fprintf(stderr, "FIRL_ENCLAVE_KEY_HEX=%s\n", esk_hex);
+                        fprintf(stderr, "(hint: pass --key-out <file> to keep secrets out of CI logs)\n");
+                        fflush(stderr);
+                    }
                 }
                 fir_2fa_memzero(esk_hex, sizeof(esk_hex));
             }
@@ -2743,9 +3397,59 @@ static int cmd_build_fir(int argc, char **argv) {
             goto cleanup;
         }
 
+        char bundle_path_buf[4096];
+        bundle_path_buf[0] = '\0';
+        const char *bundle_path = NULL;
+
         if (lease_mode) {
             firl_derive_bin_key(key32, bin_id, k_bin);
+            if (have_enclave_sign_key_hex) {
+                if (firl_parse_hex32_quiet(enclave_sign_key_hex_buf,
+                                           strlen(enclave_sign_key_hex_buf),
+                                           enclave_sign_key) != 0) {
+                    fprintf(stderr, "error: --enclave-sign-key-hex must be 64 hex characters\n");
+                    exit_rc = 2;
+                    goto cleanup;
+                }
+            } else {
+                const char *env_esk = getenv("FIRL_ENCLAVE_KEY_HEX");
+                if (env_esk && env_esk[0] != '\0') {
+                    if (firl_parse_hex32_quiet(env_esk, strlen(env_esk), enclave_sign_key) != 0) {
+                        fprintf(stderr, "error: FIRL_ENCLAVE_KEY_HEX must be 64 hex characters\n");
+                        exit_rc = 2;
+                        goto cleanup;
+                    }
+                } else {
+                    firl_derive_enclave_sign_key(key32, enclave_sign_key);
+                }
+            }
             fir_2fa_memzero(key32, sizeof(key32));
+            fir_2fa_memzero(enclave_sign_key_hex_buf, sizeof(enclave_sign_key_hex_buf));
+
+            if (lease_bundle_out && lease_bundle_out[0] != '\0') {
+                bundle_path = lease_bundle_out;
+            } else {
+                int bn = snprintf(bundle_path_buf, sizeof(bundle_path_buf), "%s.firbin", out_path);
+                if (bn <= 0 || (size_t)bn >= sizeof(bundle_path_buf)) {
+                    fprintf(stderr, "error: default --lease-bundle-out path too long\n");
+                    exit_rc = 1;
+                    goto cleanup;
+                }
+                bundle_path = bundle_path_buf;
+            }
+
+            if (fir_stream_write_bundle(bundle_path, "FBN4", bin_id, k_bin, enclave_sign_key,
+                                        plain_code, plain_len) != 0) {
+                fprintf(stderr, "error: failed to write lease stream bundle '%s'\n", bundle_path);
+                exit_rc = 1;
+                goto cleanup;
+            }
+            (void)chmod(bundle_path, 0600);
+            fir_2fa_memzero(k_bin, sizeof(k_bin));
+            fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+            fir_2fa_memzero(plain_code, plain_len);
+            free(plain_code);
+            plain_code = NULL;
         } else {
             if (has_input_key) {
                 firl_derive_ext_key(key32, bin_id, k_bin);
@@ -2753,34 +3457,43 @@ static int cmd_build_fir(int argc, char **argv) {
             } else {
                 firl_fill_random(k_bin, sizeof(k_bin));
             }
-        }
-        firl_fill_random(nonce12, sizeof(nonce12));
+            firl_fill_random(nonce12, sizeof(nonce12));
 
-        enc_code = (uint8_t *)malloc(plain_len);
-        if (!enc_code) {
-            exit_rc = 1;
-            goto cleanup;
-        }
-        if (fir_aead_seal(k_bin, nonce12, bin_id, 32u, plain_code, plain_len, enc_code, tag32) != 0) {
-            fprintf(stderr, "FIR3 AEAD seal failed\n");
-            exit_rc = 1;
-            goto cleanup;
-        }
-        if (!lease_mode) {
-            char ext_hex[65];
-            if (fir_2fa_hex_encode(k_bin, sizeof(k_bin), ext_hex, sizeof(ext_hex)) != 0) {
-                fir_2fa_memzero(ext_hex, sizeof(ext_hex));
+            enc_code = (uint8_t *)malloc(plain_len);
+            if (!enc_code) {
                 exit_rc = 1;
                 goto cleanup;
             }
-            fprintf(stderr, "FIR_EXEC_KEY=%s\n", ext_hex);
-            fflush(stderr);
-            fir_2fa_memzero(ext_hex, sizeof(ext_hex));
+            if (fir_aead_seal(k_bin, nonce12, bin_id, 32u, plain_code, plain_len, enc_code, tag32) != 0) {
+                fprintf(stderr, "FIR3 AEAD seal failed\n");
+                exit_rc = 1;
+                goto cleanup;
+            }
+            {
+                char ext_hex[65];
+                if (fir_2fa_hex_encode(k_bin, sizeof(k_bin), ext_hex, sizeof(ext_hex)) != 0) {
+                    fir_2fa_memzero(ext_hex, sizeof(ext_hex));
+                    exit_rc = 1;
+                    goto cleanup;
+                }
+                if (key_out_path && key_out_path[0]) {
+                    if (firl_write_secret_file(key_out_path, "FIR_EXEC_KEY", ext_hex) != 0) {
+                        fir_2fa_memzero(ext_hex, sizeof(ext_hex));
+                        exit_rc = 1;
+                        goto cleanup;
+                    }
+                } else {
+                    fprintf(stderr, "FIR_EXEC_KEY=%s\n", ext_hex);
+                    fprintf(stderr, "(hint: pass --key-out <file> to keep secrets out of CI logs)\n");
+                    fflush(stderr);
+                }
+                fir_2fa_memzero(ext_hex, sizeof(ext_hex));
+            }
+            fir_2fa_memzero(k_bin, sizeof(k_bin));
+            fir_2fa_memzero(plain_code, plain_len);
+            free(plain_code);
+            plain_code = NULL;
         }
-        fir_2fa_memzero(k_bin, sizeof(k_bin));
-        fir_2fa_memzero(plain_code, plain_len);
-        free(plain_code);
-        plain_code = NULL;
 
         guard_seed = firl_rand_u64() | 1ULL;
 
@@ -2793,9 +3506,20 @@ static int cmd_build_fir(int argc, char **argv) {
         char tmp_c[512];
         snprintf(tmp_c, sizeof(tmp_c), "%s/runner.c", tmp_dir);
 
-        if (firl_write_fir3_runner_c(
+        int emit_rc = 0;
+        if (lease_mode) {
+            emit_rc = firl_write_fir4_stream_runner_c(
                 tmp_c,
-                lease_mode,
+                bin_id,
+                server_pub,
+                lease_host,
+                lease_port,
+                print_result
+            );
+        } else {
+            emit_rc = firl_write_fir3_runner_c(
+                tmp_c,
+                0,
                 bin_id,
                 nonce12,
                 enc_code,
@@ -2805,9 +3529,12 @@ static int cmd_build_fir(int argc, char **argv) {
                 lease_host,
                 lease_port,
                 print_result
-            ) != 0) {
+            );
+        }
+        if (emit_rc != 0) {
             firl_wipe_and_unlink(tmp_c);
             rmdir(tmp_dir);
+            if (lease_mode && bundle_path) firl_wipe_and_unlink(bundle_path);
             exit_rc = 1;
             goto cleanup;
         }
@@ -2819,6 +3546,7 @@ static int cmd_build_fir(int argc, char **argv) {
                 fprintf(stderr, "judecca-selfhost: --shield guard failed on runner\n");
                 firl_wipe_and_unlink(tmp_c);
                 rmdir(tmp_dir);
+                if (lease_mode && bundle_path) firl_wipe_and_unlink(bundle_path);
                 exit_rc = 1;
                 goto cleanup;
             }
@@ -2828,6 +3556,7 @@ static int cmd_build_fir(int argc, char **argv) {
                 fprintf(stderr, "judecca-selfhost: --enc-strings failed on runner\n");
                 firl_wipe_and_unlink(tmp_c);
                 rmdir(tmp_dir);
+                if (lease_mode && bundle_path) firl_wipe_and_unlink(bundle_path);
                 exit_rc = 1;
                 goto cleanup;
             }
@@ -2854,11 +3583,15 @@ static int cmd_build_fir(int argc, char **argv) {
         if (rc == 0) {
             char bin_id_hex[65];
             if (fir_2fa_hex_encode(bin_id, sizeof(bin_id), bin_id_hex, sizeof(bin_id_hex)) == 0) {
+                if (lease_mode && bundle_path) {
+                    fprintf(stderr, "lease stream bundle: %s (bin_id=%s)\n", bundle_path, bin_id_hex);
+                }
                 fprintf(stderr, "bin_id=%s\n", bin_id_hex);
                 fflush(stderr);
             }
             exit_rc = 0;
         } else {
+            if (lease_mode && bundle_path) firl_wipe_and_unlink(bundle_path);
             exit_rc = 1;
         }
         goto cleanup;

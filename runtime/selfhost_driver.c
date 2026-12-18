@@ -1747,11 +1747,11 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s forge-unbind <in> <out> --seed <64-hex>\n"
         "  %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n"
         "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] -o <out>\n"
-        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--external-key] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex>] [--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>] [--enclave-sign-key-hex <64-hex>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
+        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--external-key [--key-out <path>]] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex> [--lease-bundle-out <path.firbin>]] [--fir-enclave [<host:port>] [--server-pub-hex <64-hex>] --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>] [--enclave-sign-key-hex <64-hex>] [--key-out <path>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--wasm-bundle-out <path.firwasm>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
         "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>]\n"
         "  %s stdlib-table <seed-hex>\n"
         "  %s firl-keygen\n"
-        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32> (restrict RPC to listed fn_id(s), intersection with public exports)] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] [--max-requests N]\n"
+        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32> (restrict RPC to listed fn_id(s), intersection with public exports)] [--lease-bundle <file.firbin>] [--lease-dir <dir>] [--allow-static-key-lease] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] [--max-requests N]\n"
         "  %s check <file> [--json]\n"
         "  %s fmt <file> [-w|--write]\n"
         "  %s init <dir>\n"
@@ -1982,8 +1982,15 @@ int main(int argc, char **argv) {
                     filtered_argv[fa++] = argv[i++];
                     filtered_argv[fa++] = argv[i];
                     continue;
+                } else if (strcmp(argv[i], "--fir-enclave") == 0) {
+                    filtered_argv[fa++] = argv[i];
+                    if (i + 1 < argc && argv[i + 1][0] != '-' && strchr(argv[i + 1], ':') != NULL) {
+                        filtered_argv[fa++] = argv[++i];
+                    }
+                    continue;
                 } else if ((strcmp(argv[i], "--target") == 0 || strcmp(argv[i], "--function") == 0 ||
-                            strcmp(argv[i], "--fir-lease") == 0 || strcmp(argv[i], "--fir-enclave") == 0 ||
+                            strcmp(argv[i], "--fir-lease") == 0 || strcmp(argv[i], "--key-out") == 0 ||
+                            strcmp(argv[i], "--lease-bundle-out") == 0 || strcmp(argv[i], "--wasm-bundle-out") == 0 ||
                             strcmp(argv[i], "--server-pub-hex") == 0 || strcmp(argv[i], "--enclave-out") == 0 ||
                             strcmp(argv[i], "--enclave-export") == 0) &&
                            i + 1 < argc) {
@@ -2194,7 +2201,8 @@ int main(int argc, char **argv) {
                 strcmp(argv[i], "--key-hex") == 0 || strcmp(argv[i], "--external-key") == 0 ||
                 strcmp(argv[i], "--fir-enclave") == 0 || strcmp(argv[i], "--server-pub-hex") == 0 ||
                 strcmp(argv[i], "--enclave-out") == 0 || strcmp(argv[i], "--enclave-export") == 0 ||
-                strcmp(argv[i], "--enclave-sign-key-hex") == 0) {
+                strcmp(argv[i], "--enclave-sign-key-hex") == 0 || strcmp(argv[i], "--key-out") == 0 ||
+                strcmp(argv[i], "--lease-bundle-out") == 0 || strcmp(argv[i], "--wasm-bundle-out") == 0) {
                 is_fir_mode = 1;
                 break;
             }
