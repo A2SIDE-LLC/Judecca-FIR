@@ -171,6 +171,19 @@ static void firl_derive_bin_key(const uint8_t master_key[32], const uint8_t bin_
     fir_2fa_memzero(msg, sizeof(msg));
 }
 
+/* Derive per-binary 32-byte key for --external-key (domain-separated from --fir-lease):
+ * HMAC-SHA256(exec_key, "JUDECCA-EXT-KEY-V3\0" (19B) || bin_id[32]). */
+static void firl_derive_ext_key(const uint8_t exec_key[32], const uint8_t bin_id[32], uint8_t k_bin_out[32]) {
+    static const uint8_t label[19] = {
+        'J','U','D','E','C','C','A','-','E','X','T','-','K','E','Y','-','V','3',0
+    };
+    uint8_t msg[51];
+    memcpy(msg, label, 19u);
+    memcpy(msg + 19u, bin_id, 32u);
+    fir_2fa_hmac_sha256(exec_key, 32u, msg, 51u, k_bin_out);
+    fir_2fa_memzero(msg, sizeof(msg));
+}
+
 /* Generate unique 32-byte bin_id = SHA-256(in_bytes || 16B urandom). */
 static void firl_compute_bin_id(const uint8_t *in_bytes, size_t in_len, uint8_t bin_id_out[32]) {
     uint8_t rand16[16];
@@ -389,65 +402,307 @@ static int cmd_firl_keygen(int argc, char **argv) {
 }
 
 /* =========================================================================
- * Per-User Token Authentication & Hot-Reload File Support
+ * Per-User Token Authentication (bin_id-Bound ACL) & Hot-Reload File Support
  * ========================================================================= */
 
 enum {
     FIRL_MAX_CLI_TOKENS = 64,
     FIRL_MAX_TOKEN_LEN = 256,
-    FIRL_MAX_TOKEN_FILE_BYTES = 65536
+    FIRL_MAX_BIN_IDS_PER_TOKEN = 16,
+    FIRL_MAX_TOKEN_FILE_BYTES = 65536,
+    FIRL_MAX_ALLOW_FNS = 64
 };
 
 typedef struct {
     uint8_t bytes[FIRL_MAX_TOKEN_LEN];
     size_t len;
+    uint8_t full_bytes[FIRL_MAX_TOKEN_LEN];
+    size_t full_len;
+    uint8_t bin_ids[FIRL_MAX_BIN_IDS_PER_TOKEN][32];
+    size_t bin_id_count;
+    int wildcard;   /* 1 if explicit @* */
+    int is_unbound; /* 1 if bare token with no '@' suffix */
 } FirlUserToken;
 
 typedef struct {
     FirlUserToken static_tokens[FIRL_MAX_CLI_TOKENS];
     size_t static_count;
     const char *tokens_file;
+    int allow_unbound;
+    int has_wildcard;
 } FirlAuthConfig;
 
-static int firl_auth_add_static(FirlAuthConfig *cfg, const char *tok, size_t len) {
-    if (!cfg || !tok || len < 1u || len > FIRL_MAX_TOKEN_LEN) return -1;
-    if (cfg->static_count >= FIRL_MAX_CLI_TOKENS) return -2;
-    memcpy(cfg->static_tokens[cfg->static_count].bytes, tok, len);
-    cfg->static_tokens[cfg->static_count].len = len;
-    cfg->static_count++;
-    return 0;
-}
+typedef struct {
+    uint32_t ids[FIRL_MAX_ALLOW_FNS];
+    size_t count;
+} FirlFnAllowlist;
 
-static int firl_auth_add_csv_env(FirlAuthConfig *cfg, const char *csv) {
-    if (!csv || !csv[0]) return 0;
-    const char *p = csv;
-    while (*p != '\0') {
-        const char *comma = strchr(p, ',');
-        const char *end = comma ? comma : (p + strlen(p));
-        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
-        while (end > p && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n')) end--;
-        size_t len = (size_t)(end - p);
-        if (len > 0u) {
-            int rc = firl_auth_add_static(cfg, p, len);
-            if (rc != 0) return rc;
-        }
-        if (!comma) break;
-        p = comma + 1;
+static int firl_parse_hex32_quiet(const char *s, size_t len, uint8_t out[32]) {
+    if (!s || len != 64u) return -1;
+    for (size_t i = 0; i < 32u; i++) {
+        int hi = hex_nibble(s[i * 2u]);
+        int lo = hex_nibble(s[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (uint8_t)((hi << 4) | lo);
     }
     return 0;
 }
 
-/* Scan tokens file (re-read every call so revocations take effect immediately).
- * If req_tok != NULL, checks constant-time match against every line (<token> or <user>:<token>).
- * If out_count != NULL, stores number of valid tokens parsed from file.
+static int firl_parse_u32_strict(const char *s, uint32_t *out) {
+    if (!s || !out || s[0] < '0' || s[0] > '9') return 0;
+    int base = 10;
+    const char *p = s;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        base = 16;
+        p = s + 2;
+        if (*p == '\0') return 0;
+    }
+    errno = 0;
+    char *end = NULL;
+    unsigned long long v = strtoull(p, &end, base);
+    if (errno != 0 || !end || *end != '\0' || v > 0xFFFFFFFFULL) return 0;
+    *out = (uint32_t)v;
+    return 1;
+}
+
+static int firl_fn_is_allowed(const FirlFnAllowlist *al, uint32_t fn_id) {
+    if (!al || al->count == 0u) return 1;
+    for (size_t i = 0; i < al->count; i++) {
+        if (al->ids[i] == fn_id) return 1;
+    }
+    return 0;
+}
+
+/* Parse a single token ACL entry:
+ *   <token>@<64-hex-bin_id>[,<64-hex-bin_id>...]   (up to 16 bin_ids)
+ *   <user>:<token>@<64-hex-bin_id>[,...]
+ *   <token>@*  or  <user>:<token>@*                (explicit wildcard)
+ *   <token>    or  <user>:<token>                  (unbound; flagged in out->is_unbound)
+ * Returns 0 on valid parse, -1 on syntax/length/hex/count error. */
+static int firl_auth_parse_entry(const char *raw, size_t raw_len, FirlUserToken *out) {
+    if (!raw || !out) return -1;
+    memset(out, 0, sizeof(*out));
+
+    while (raw_len > 0u && (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n')) {
+        raw++;
+        raw_len--;
+    }
+    while (raw_len > 0u &&
+           (raw[raw_len - 1u] == ' ' || raw[raw_len - 1u] == '\t' ||
+            raw[raw_len - 1u] == '\r' || raw[raw_len - 1u] == '\n')) {
+        raw_len--;
+    }
+    if (raw_len == 0u) return -1;
+
+    const char *at = NULL;
+    for (size_t i = raw_len; i > 0u; i--) {
+        if (raw[i - 1u] == '@') {
+            at = raw + (i - 1u);
+            break;
+        }
+    }
+
+    const char *lhs = raw;
+    size_t lhs_len = raw_len;
+    if (at != NULL) {
+        lhs_len = (size_t)(at - raw);
+        const char *rhs = at + 1u;
+        size_t rhs_len = raw_len - lhs_len - 1u;
+        while (rhs_len > 0u && (*rhs == ' ' || *rhs == '\t')) {
+            rhs++;
+            rhs_len--;
+        }
+        while (rhs_len > 0u && (rhs[rhs_len - 1u] == ' ' || rhs[rhs_len - 1u] == '\t')) {
+            rhs_len--;
+        }
+        if (lhs_len == 0u || rhs_len == 0u) return -1;
+
+        if (rhs_len == 1u && rhs[0] == '*') {
+            out->wildcard = 1;
+            out->is_unbound = 0;
+        } else {
+            const char *p = rhs;
+            const char *rhs_end = rhs + rhs_len;
+            while (p <= rhs_end) {
+                const char *comma = (const char *)memchr(p, ',', (size_t)(rhs_end - p));
+                const char *item_end = comma ? comma : rhs_end;
+                const char *is = p;
+                const char *ie = item_end;
+                while (is < ie && (*is == ' ' || *is == '\t')) is++;
+                while (ie > is && (ie[-1] == ' ' || ie[-1] == '\t')) ie--;
+                if (ie == is) {
+                    fir_2fa_memzero(out, sizeof(*out));
+                    return -1;
+                }
+                if (out->bin_id_count >= FIRL_MAX_BIN_IDS_PER_TOKEN) {
+                    fir_2fa_memzero(out, sizeof(*out));
+                    return -1;
+                }
+                if (firl_parse_hex32_quiet(is, (size_t)(ie - is), out->bin_ids[out->bin_id_count]) != 0) {
+                    fir_2fa_memzero(out, sizeof(*out));
+                    return -1;
+                }
+                out->bin_id_count++;
+                if (!comma) break;
+                p = comma + 1;
+            }
+            if (out->bin_id_count == 0u) {
+                fir_2fa_memzero(out, sizeof(*out));
+                return -1;
+            }
+            out->wildcard = 0;
+            out->is_unbound = 0;
+        }
+    } else {
+        out->wildcard = 0;
+        out->is_unbound = 1;
+    }
+
+    const char *colon = (const char *)memchr(lhs, ':', lhs_len);
+    if (colon && colon > lhs && (size_t)(colon - lhs) + 1u < lhs_len) {
+        const char *after = colon + 1u;
+        size_t after_len = lhs_len - (size_t)(after - lhs);
+        if (after_len < 1u || after_len > FIRL_MAX_TOKEN_LEN) {
+            fir_2fa_memzero(out, sizeof(*out));
+            return -1;
+        }
+        memcpy(out->bytes, after, after_len);
+        out->len = after_len;
+        if (lhs_len <= FIRL_MAX_TOKEN_LEN) {
+            memcpy(out->full_bytes, lhs, lhs_len);
+            out->full_len = lhs_len;
+        }
+    } else {
+        if (lhs_len < 1u || lhs_len > FIRL_MAX_TOKEN_LEN) {
+            fir_2fa_memzero(out, sizeof(*out));
+            return -1;
+        }
+        memcpy(out->bytes, lhs, lhs_len);
+        out->len = lhs_len;
+        out->full_len = 0u;
+    }
+    return 0;
+}
+
+static int firl_auth_add_static(FirlAuthConfig *cfg, const char *tok, size_t len) {
+    if (!cfg || !tok || len < 1u) return -1;
+    if (cfg->static_count >= FIRL_MAX_CLI_TOKENS) return -2;
+    FirlUserToken *slot = &cfg->static_tokens[cfg->static_count];
+    if (firl_auth_parse_entry(tok, len, slot) != 0) {
+        fir_2fa_memzero(slot, sizeof(*slot));
+        return -1;
+    }
+    if (slot->wildcard) {
+        cfg->has_wildcard = 1;
+    }
+    cfg->static_count++;
+    return 0;
+}
+
+/* Parse FIRL_USER_TOKENS env var:
+ * Entries are separated by ';' or newline; ',' also separates entries when
+ * not inside '@hex,hex' (i.e., either before any '@' in the current entry,
+ * or when the next comma-delimited piece contains '@' or ':'). */
+static int firl_auth_add_env(FirlAuthConfig *cfg, const char *raw) {
+    if (!raw || !raw[0]) return 0;
+    const char *p = raw;
+    while (*p != '\0') {
+        const char *seg_start = p;
+        while (*p != '\0' && *p != ';' && *p != '\n' && *p != '\r') p++;
+        const char *seg_end = p;
+        if (*p != '\0') p++;
+
+        const char *cur_start = seg_start;
+        int seen_at = 0;
+        for (const char *q = seg_start; q <= seg_end; q++) {
+            int split = 0;
+            if (q == seg_end) {
+                split = 1;
+            } else if (*q == '@') {
+                seen_at = 1;
+            } else if (*q == ',') {
+                if (!seen_at) {
+                    split = 1;
+                } else {
+                    const char *next_start = q + 1;
+                    const char *next_comma = (const char *)memchr(next_start, ',', (size_t)(seg_end - next_start));
+                    const char *next_end = next_comma ? next_comma : seg_end;
+                    int next_has_delim = 0;
+                    for (const char *r = next_start; r < next_end; r++) {
+                        if (*r == '@' || *r == ':') {
+                            next_has_delim = 1;
+                            break;
+                        }
+                    }
+                    if (next_has_delim) {
+                        split = 1;
+                    }
+                }
+            }
+            if (split) {
+                const char *es = cur_start;
+                const char *ee = q;
+                while (es < ee && (*es == ' ' || *es == '\t')) es++;
+                while (ee > es && (ee[-1] == ' ' || ee[-1] == '\t')) ee--;
+                if (ee > es && *es != '#') {
+                    int rc = firl_auth_add_static(cfg, es, (size_t)(ee - es));
+                    if (rc != 0) return rc;
+                }
+                cur_start = q + 1;
+                seen_at = 0;
+            }
+        }
+    }
+    return 0;
+}
+
+static int firl_auth_entry_matches(
+    const FirlUserToken *entry,
+    const uint8_t *req_tok,
+    size_t req_len,
+    const uint8_t req_bin_id[32],
+    int allow_unbound
+) {
+    int tok_ok = 0;
+    if (entry->len == req_len && fir_2fa_ct_eq(entry->bytes, req_tok, req_len)) {
+        tok_ok = 1;
+    }
+    if (entry->full_len > 0u && entry->full_len == req_len &&
+        fir_2fa_ct_eq(entry->full_bytes, req_tok, req_len)) {
+        tok_ok = 1;
+    }
+
+    int bin_ok = 0;
+    if (entry->wildcard) {
+        bin_ok = 1;
+    } else if (entry->is_unbound) {
+        bin_ok = allow_unbound ? 1 : 0;
+    } else if (req_bin_id) {
+        for (size_t j = 0; j < entry->bin_id_count; j++) {
+            bin_ok |= fir_2fa_ct_eq(entry->bin_ids[j], req_bin_id, 32u);
+        }
+    }
+    return (tok_ok && bin_ok) ? 1 : 0;
+}
+
+/* Scan tokens file (re-read every call so revocations and bin_id ACL edits take effect immediately).
+ * If req_tok != NULL && req_bin_id != NULL, checks constant-time match of both token and bin_id ACL.
  * Returns 1 if matched, 0 if not matched, -1 if file could not be read. */
 static int firl_auth_scan_file(
     const char *path,
     const uint8_t *req_tok,
     size_t req_len,
-    size_t *out_count
+    const uint8_t *req_bin_id,
+    int allow_unbound,
+    size_t *out_count,
+    int *out_has_wildcard,
+    int *out_has_unbound,
+    int *out_has_malformed
 ) {
     if (out_count) *out_count = 0u;
+    if (out_has_wildcard) *out_has_wildcard = 0;
+    if (out_has_unbound) *out_has_unbound = 0;
+    if (out_has_malformed) *out_has_malformed = 0;
     if (!path || !path[0]) return 0;
 
     int fd = open(path, O_RDONLY);
@@ -484,6 +739,9 @@ static int firl_auth_scan_file(
 
     int matched = 0;
     size_t valid_count = 0u;
+    FirlUserToken entry;
+    memset(&entry, 0, sizeof(entry));
+
     size_t pos = 0u;
     while (pos < got) {
         size_t line_start = pos;
@@ -502,48 +760,48 @@ static int firl_auth_scan_file(
         size_t llen = line_end - line_start;
         if (llen == 0u || buf[line_start] == '#') continue;
 
-        const uint8_t *line = buf + line_start;
-        const uint8_t *colon = (const uint8_t *)memchr(line, ':', llen);
-        if (colon && colon > line && (size_t)(colon - line) + 1u < llen) {
-            const uint8_t *after = colon + 1u;
-            size_t after_len = llen - (size_t)(after - line);
-            if (after_len >= 1u && after_len <= FIRL_MAX_TOKEN_LEN) {
-                valid_count++;
-                if (req_tok && req_len == after_len &&
-                    fir_2fa_ct_eq(after, req_tok, req_len)) {
-                    matched = 1;
-                }
-            }
-            if (llen <= FIRL_MAX_TOKEN_LEN && req_tok && req_len == llen &&
-                fir_2fa_ct_eq(line, req_tok, req_len)) {
-                matched = 1;
-            }
-        } else if (llen >= 1u && llen <= FIRL_MAX_TOKEN_LEN) {
-            valid_count++;
-            if (req_tok && req_len == llen &&
-                fir_2fa_ct_eq(line, req_tok, req_len)) {
+        if (firl_auth_parse_entry((const char *)(buf + line_start), llen, &entry) != 0) {
+            if (out_has_malformed) *out_has_malformed = 1;
+            continue;
+        }
+        if (entry.is_unbound) {
+            if (out_has_unbound) *out_has_unbound = 1;
+            if (!allow_unbound) continue;
+        }
+        if (entry.wildcard) {
+            if (out_has_wildcard) *out_has_wildcard = 1;
+        }
+        valid_count++;
+        if (req_tok && req_bin_id) {
+            if (firl_auth_entry_matches(&entry, req_tok, req_len, req_bin_id, allow_unbound)) {
                 matched = 1;
             }
         }
     }
 
+    fir_2fa_memzero(&entry, sizeof(entry));
     fir_2fa_memzero(buf, flen + 1u);
     free(buf);
     if (out_count) *out_count = valid_count;
     return matched;
 }
 
-static int firl_auth_verify(const FirlAuthConfig *cfg, const uint8_t *req_tok, size_t req_len) {
-    if (!cfg || !req_tok || req_len < 1u || req_len > FIRL_MAX_TOKEN_LEN) return 0;
+static int firl_auth_verify(
+    const FirlAuthConfig *cfg,
+    const uint8_t *req_tok,
+    size_t req_len,
+    const uint8_t req_bin_id[32]
+) {
+    if (!cfg || !req_tok || !req_bin_id || req_len < 1u || req_len > FIRL_MAX_TOKEN_LEN) return 0;
     int matched = 0;
     for (size_t i = 0; i < cfg->static_count; i++) {
-        if (cfg->static_tokens[i].len == req_len &&
-            fir_2fa_ct_eq(cfg->static_tokens[i].bytes, req_tok, req_len)) {
+        if (firl_auth_entry_matches(&cfg->static_tokens[i], req_tok, req_len, req_bin_id, cfg->allow_unbound)) {
             matched = 1;
         }
     }
     if (cfg->tokens_file && cfg->tokens_file[0]) {
-        int fmatch = firl_auth_scan_file(cfg->tokens_file, req_tok, req_len, NULL);
+        int fmatch = firl_auth_scan_file(cfg->tokens_file, req_tok, req_len, req_bin_id,
+                                         cfg->allow_unbound, NULL, NULL, NULL, NULL);
         if (fmatch == 1) {
             matched = 1;
         }
@@ -698,6 +956,7 @@ static int firl_v3_handle_frame(
     const uint8_t *master_key,
     const FirlAuthConfig *auth_cfg,
     const FirEnclaveStore *enclave_store,
+    const FirlFnAllowlist *allow_fns,
     uint8_t *resp_out,
     size_t resp_cap,
     size_t *resp_len_out
@@ -778,7 +1037,7 @@ static int firl_v3_handle_frame(
             const uint8_t *tok = pt + 35u;
             size_t tail_off = 35u + (size_t)tok_len;
 
-            if (!firl_auth_verify(auth_cfg, tok, (size_t)tok_len)) {
+            if (!firl_auth_verify(auth_cfg, tok, (size_t)tok_len, bin_id)) {
                 resp_pt[0] = 0x01u; /* AUTH_FAILED */
                 resp_pt_len = 1u;
             } else if (op == 0x01u) {
@@ -805,6 +1064,9 @@ static int firl_v3_handle_frame(
                     if (nargs > 8u || ct_len - tail_off != 5u + (size_t)nargs * 8u) {
                         resp_pt[0] = 0x04u; /* BAD_REQUEST */
                         resp_pt_len = 1u;
+                    } else if (!firl_fn_is_allowed(allow_fns, fn_id)) {
+                        resp_pt[0] = 0x01u; /* AUTH_FAILED */
+                        resp_pt_len = 1u;
                     } else if (!firl_enclave_has_fn(enclave_store, bin_id, fn_id)) {
                         resp_pt[0] = 0x02u; /* NOT_FOUND */
                         resp_pt_len = 1u;
@@ -817,6 +1079,9 @@ static int firl_v3_handle_frame(
                             resp_pt[0] = 0x00u; /* OK */
                             firl_wr64_le(resp_pt + 1u, ret_val);
                             resp_pt_len = 9u;
+                        } else if (erc == FIR_ENCLAVE_ERR_FORBIDDEN) {
+                            resp_pt[0] = 0x01u; /* AUTH_FAILED */
+                            resp_pt_len = 1u;
                         } else if (erc == -2) {
                             resp_pt[0] = 0x03u; /* FUEL_EXCEEDED */
                             resp_pt_len = 1u;
@@ -890,6 +1155,9 @@ static int cmd_firl_serve(int argc, char **argv) {
     FirlAuthConfig auth_cfg;
     memset(&auth_cfg, 0, sizeof(auth_cfg));
 
+    FirlFnAllowlist allow_fns;
+    memset(&allow_fns, 0, sizeof(allow_fns));
+
     FirEnclaveStore enclave_store;
     fir_enclave_store_init(&enclave_store);
 
@@ -942,12 +1210,30 @@ static int cmd_firl_serve(int argc, char **argv) {
                 exit_rc = 2;
                 goto cleanup;
             } else if (trc != 0) {
-                fprintf(stderr, "firl-serve: --user-token must be 1..%d bytes\n", FIRL_MAX_TOKEN_LEN);
+                fprintf(stderr,
+                    "firl-serve: invalid --user-token (expected <token>@<64-hex-bin_id>[,...] or <token>@*; token 1..%d bytes, max %d bin_ids)\n",
+                    FIRL_MAX_TOKEN_LEN, FIRL_MAX_BIN_IDS_PER_TOKEN);
                 exit_rc = 2;
                 goto cleanup;
             }
         } else if (strcmp(argv[i], "--user-tokens-file") == 0 && i + 1 < argc) {
             auth_cfg.tokens_file = argv[++i];
+        } else if (strcmp(argv[i], "--allow-unbound-tokens") == 0) {
+            auth_cfg.allow_unbound = 1;
+        } else if (strcmp(argv[i], "--allow-fn") == 0 && i + 1 < argc) {
+            const char *farg = argv[++i];
+            uint32_t fid = 0;
+            if (!firl_parse_u32_strict(farg, &fid)) {
+                fprintf(stderr, "firl-serve: invalid --allow-fn '%s' (expected u32)\n", farg);
+                exit_rc = 2;
+                goto cleanup;
+            }
+            if (allow_fns.count >= FIRL_MAX_ALLOW_FNS) {
+                fprintf(stderr, "firl-serve: too many --allow-fn entries (max %d)\n", FIRL_MAX_ALLOW_FNS);
+                exit_rc = 2;
+                goto cleanup;
+            }
+            allow_fns.ids[allow_fns.count++] = fid;
         } else if (strcmp(argv[i], "--enclave") == 0 && i + 1 < argc) {
             const char *epath = argv[++i];
             if (fir_enclave_load_file(&enclave_store, epath) != 0) {
@@ -1030,10 +1316,11 @@ static int cmd_firl_serve(int argc, char **argv) {
     {
         const char *env_toks = getenv("FIRL_USER_TOKENS");
         if (env_toks && env_toks[0] != '\0') {
-            int erc = firl_auth_add_csv_env(&auth_cfg, env_toks);
+            int erc = firl_auth_add_env(&auth_cfg, env_toks);
             if (erc != 0) {
-                fprintf(stderr, "firl-serve: invalid FIRL_USER_TOKENS (max %d tokens, 1..%d bytes each)\n",
-                        FIRL_MAX_CLI_TOKENS, FIRL_MAX_TOKEN_LEN);
+                fprintf(stderr,
+                    "firl-serve: invalid FIRL_USER_TOKENS (max %d tokens, <token>@<64-hex-bin_id>[,...] or <token>@*)\n",
+                    FIRL_MAX_CLI_TOKENS);
                 exit_rc = 2;
                 goto cleanup;
             }
@@ -1045,7 +1332,8 @@ static int cmd_firl_serve(int argc, char **argv) {
             "Usage: %s firl-serve --bind <addr:port> "
             "[--key-hex <64-hex> | FIRL_KEY_HEX] "
             "[--server-key-hex <64-hex> | FIRL_SERVER_KEY_HEX] "
-            "(--user-token <tok> | --user-tokens-file <path> | FIRL_USER_TOKENS) "
+            "(--user-token <tok@bin_id> | --user-tokens-file <path> | FIRL_USER_TOKENS) "
+            "[--allow-unbound-tokens] [--allow-fn <u32>] "
             "[--enclave <file.firsrv>] [--enclave-dir <dir>] "
             "[--max-requests N] [--rate-limit N]\n",
             argv[0]);
@@ -1053,13 +1341,44 @@ static int cmd_firl_serve(int argc, char **argv) {
         goto cleanup;
     }
 
-    /* Fail closed if NO user tokens are configured. */
+    /* Enforce bin_id binding unless --allow-unbound-tokens was explicitly passed. */
+    if (!auth_cfg.allow_unbound) {
+        for (size_t i = 0; i < auth_cfg.static_count; i++) {
+            if (auth_cfg.static_tokens[i].is_unbound) {
+                fprintf(stderr,
+                    "error: token must bind to a 64-hex bin_id (<token>@<bin_id>) or explicit wildcard (<token>@*), or pass --allow-unbound-tokens\n");
+                exit_rc = 2;
+                goto cleanup;
+            }
+        }
+    }
+
+    /* Fail closed if NO user tokens are configured, or tokens file has unbound/malformed entries. */
     size_t file_token_count = 0u;
+    int file_has_wildcard = 0;
+    int file_has_unbound = 0;
+    int file_has_malformed = 0;
     if (auth_cfg.tokens_file && auth_cfg.tokens_file[0]) {
-        if (firl_auth_scan_file(auth_cfg.tokens_file, NULL, 0u, &file_token_count) < 0) {
+        if (firl_auth_scan_file(auth_cfg.tokens_file, NULL, 0u, NULL, auth_cfg.allow_unbound,
+                                &file_token_count, &file_has_wildcard,
+                                &file_has_unbound, &file_has_malformed) < 0) {
             fprintf(stderr, "firl-serve: failed to read --user-tokens-file: %s\n", auth_cfg.tokens_file);
             exit_rc = 2;
             goto cleanup;
+        }
+        if (file_has_unbound && !auth_cfg.allow_unbound) {
+            fprintf(stderr,
+                "error: token must bind to a 64-hex bin_id (<token>@<bin_id>) or explicit wildcard (<token>@*), or pass --allow-unbound-tokens\n");
+            exit_rc = 2;
+            goto cleanup;
+        }
+        if (file_has_malformed) {
+            fprintf(stderr, "firl-serve: invalid token ACL entry in --user-tokens-file: %s\n", auth_cfg.tokens_file);
+            exit_rc = 2;
+            goto cleanup;
+        }
+        if (file_has_wildcard) {
+            auth_cfg.has_wildcard = 1;
         }
     }
     if (auth_cfg.static_count == 0u && file_token_count == 0u) {
@@ -1067,6 +1386,11 @@ static int cmd_firl_serve(int argc, char **argv) {
             "error: at least one user token is required (--user-token, --user-tokens-file, or FIRL_USER_TOKENS)\n");
         exit_rc = 2;
         goto cleanup;
+    }
+    if (auth_cfg.has_wildcard) {
+        fprintf(stderr,
+            "[firl-serve] warning: wildcard @* token configured; bind tokens to specific bin_id in production\n");
+        fflush(stderr);
     }
 
     if (have_master_key_hex) {
@@ -1363,6 +1687,7 @@ static int cmd_firl_serve(int argc, char **argv) {
                     has_master_key ? master_key : NULL,
                     &auth_cfg,
                     &enclave_store,
+                    &allow_fns,
                     c->wbuf, sizeof(c->wbuf), &resp_len
                 );
                 fir_2fa_memzero(frame_copy, frame_len);
@@ -1637,7 +1962,7 @@ static int firl_write_fir3_runner_c(
             "}\n"
             "static int fir3_obtain_key(uint8_t k_bin_out[32]) {\n"
             "    static const uint8_t lbl[19] = {\n"
-            "        'J','U','D','E','C','C','A','-','B','I','N','-','K','E','Y','-','V','3',0\n"
+            "        'J','U','D','E','C','C','A','-','E','X','T','-','K','E','Y','-','V','3',0\n"
             "    };\n"
             "    const char *ek = getenv(\"FIR_EXEC_KEY\");\n"
             "    if (!ek || strlen(ek) != 64u) return 0;\n"
@@ -1799,6 +2124,7 @@ static int cmd_build_fir(int argc, char **argv) {
     const char *lease_spec = NULL;
     const char *enclave_spec = NULL;
     const char *enclave_out = NULL;
+    const char *enclave_export = NULL;
     const char *entry_fn = NULL;
     char key_hex_buf[256];
     char server_pub_hex_buf[256];
@@ -1870,6 +2196,8 @@ static int cmd_build_fir(int argc, char **argv) {
             enclave_spec = argv[++i];
         } else if (strcmp(argv[i], "--enclave-out") == 0 && i + 1 < argc) {
             enclave_out = argv[++i];
+        } else if (strcmp(argv[i], "--enclave-export") == 0 && i + 1 < argc) {
+            enclave_export = argv[++i];
         } else if (strcmp(argv[i], "--server-pub-hex") == 0 && i + 1 < argc) {
             const char *parg = argv[++i];
             size_t plen = strlen(parg);
@@ -1980,7 +2308,7 @@ static int cmd_build_fir(int argc, char **argv) {
         fprintf(stderr,
             "Usage: %s build <in> -o <out> [--fir] [--external-key] "
             "[--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex>] "
-            "[--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv>] "
+            "[--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>]] "
             "[--with-stdlib] [--print-result] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32]\n",
             argv[0]);
         exit_rc = 2;
@@ -2110,7 +2438,8 @@ static int cmd_build_fir(int argc, char **argv) {
                     enc_host,
                     (int)enc_port,
                     server_pub,
-                    print_result
+                    print_result,
+                    enclave_export
                 ) != 0) {
                 firl_wipe_and_unlink(tmp_client_c);
                 rmdir(tmp_dir);
@@ -2209,7 +2538,11 @@ static int cmd_build_fir(int argc, char **argv) {
             goto cleanup;
         }
 
-        firl_derive_bin_key(key32, bin_id, k_bin);
+        if (lease_mode) {
+            firl_derive_bin_key(key32, bin_id, k_bin);
+        } else {
+            firl_derive_ext_key(key32, bin_id, k_bin);
+        }
         fir_2fa_memzero(key32, sizeof(key32));
         firl_fill_random(nonce12, sizeof(nonce12));
 
@@ -2297,7 +2630,16 @@ static int cmd_build_fir(int argc, char **argv) {
         int rc = run_process(cc_argv);
         firl_wipe_and_unlink(tmp_c);
         rmdir(tmp_dir);
-        exit_rc = (rc == 0) ? 0 : 1;
+        if (rc == 0) {
+            char bin_id_hex[65];
+            if (fir_2fa_hex_encode(bin_id, sizeof(bin_id), bin_id_hex, sizeof(bin_id_hex)) == 0) {
+                fprintf(stderr, "bin_id=%s\n", bin_id_hex);
+                fflush(stderr);
+            }
+            exit_rc = 0;
+        } else {
+            exit_rc = 1;
+        }
         goto cleanup;
     }
 

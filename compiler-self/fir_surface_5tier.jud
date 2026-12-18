@@ -1555,11 +1555,14 @@
     [cond_st::8 :u16_from_word :bytes_new_u16];
     cond_st 0 :u16_from_word st :sf_get_ti :sf_set_u16;
     cond_st 4 :u16_from_word 1 :bytes_set_u16;
+    cond_st 5 :u16_from_word st 5 :u16_from_word :bytes_get_u16 :bytes_set_u16;
     cond_st 6 :u16_from_word st 6 :u16_from_word :sf_get_u16 :sf_set_u16;
 
     src toks consts cond_buf cond_st :jds_lower_expr;
     st 0 :u16_from_word cond_st :sf_get_ti :sf_set_u16;
     cond_st :sf_is_ok :not ?{ st :sf_fail; }:{ 0 :drop; };
+
+    [is_u8::st 5 :u16_from_word :bytes_get_u16 1 =];
 
     toks st :sf_peek 33 = ?{
         st :sf_bump;
@@ -1572,7 +1575,21 @@
             out st limit :sf_emit_u16_dec;
         };
     }:{
-        out st 255 :u16_from_word :sf_emit_u16_dec;
+        is_u8 ?{
+            out st 255 :u16_from_word :sf_emit_u16_dec;
+        }:{
+            // 1000000000 (1 followed by nine 0s)
+            out st 49 :sf_emit_b;
+            out st 48 :sf_emit_b;
+            out st 48 :sf_emit_b;
+            out st 48 :sf_emit_b;
+            out st 48 :sf_emit_b;
+            out st 48 :sf_emit_b;
+            out st 48 :sf_emit_b;
+            out st 48 :sf_emit_b;
+            out st 48 :sf_emit_b;
+            out st 48 :sf_emit_b;
+        };
     };
     out st 35 :sf_emit_b;
     out st 123 :sf_emit_b;
@@ -1597,6 +1614,19 @@
     out st 125 :sf_emit_b;
     out st 58 :sf_emit_b;
     out st 123 :sf_emit_b;
+    is_u8 :not ?{
+        out st :sf_emit_space;
+        out st 58 :sf_emit_b;
+        out st 98 :sf_emit_b;
+        out st 114 :sf_emit_b;
+        out st 101 :sf_emit_b;
+        out st 97 :sf_emit_b;
+        out st 107 :sf_emit_b;
+        out st 59 :sf_emit_b;
+        out st :sf_emit_space;
+    }:{
+        0 :drop;
+    };
     out st 125 :sf_emit_b;
     out st 59 :sf_emit_b;
     out st :sf_emit_nl;
@@ -1850,6 +1880,17 @@
     st :sf_bump;
     toks st :sf_peek 8 = ?{
         [w_ti::st :sf_get_ti];
+        [w_start::toks w_ti :sf_tok_start];
+        [w_len::toks w_ti :sf_tok_len];
+        w_len 2 :u16_from_word :u16_eq ?{
+            src w_start 117 56 :sf_match2 ?{
+                st 5 :u16_from_word 1 :bytes_set_u16;
+            }:{
+                st 5 :u16_from_word 0 :bytes_set_u16;
+            };
+        }:{
+            st 5 :u16_from_word 0 :bytes_set_u16;
+        };
         st :sf_bump;
         toks st 15 :sf_expect;
         out st 37 :sf_emit_b;

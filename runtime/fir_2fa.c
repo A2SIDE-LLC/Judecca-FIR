@@ -989,7 +989,7 @@ cleanup:
 
 static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
     size_t len = pin ? strlen(pin) : 0;
-    if (len < 8u) {
+    if (len < FIR_2FA_MIN_PIN_LEN) {
         if (reason) *reason = "2FA PIN must be at least 8 characters";
         return 1;
     }
@@ -1020,24 +1020,57 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
     }
     {
         static const char *const k_common_pins[] = {
-            "password", "passw0rd", "qwerty", "qwer1234", "1234qwer",
+            "password", "qwerty", "qwer1234", "1234qwer", "1q2w3e4r",
+            "1qaz2wsx", "qazwsx", "zaq12wsx", "asdfgh", "zxcvbn",
             "123456", "654321", "1234abcd", "abcd1234", "admin123",
-            "letmein", "welcome1", "iloveyou", "000000", "111111"
+            "admin", "letmein", "welcome", "iloveyou", "000000",
+            "111111", "summer", "winter", "spring", "autumn",
+            "monkey", "dragon", "master", "shadow", "sunshine",
+            "football", "baseball", "princess", "trustno1", "abc123",
+            "judecca"
         };
         char lower[65];
+        char leet[65];
+        char leet_l[65];
         size_t clen = len < 64u ? len : 64u;
         for (size_t i = 0; i < clen; i++) {
-            lower[i] = (char)tolower((unsigned char)pin[i]);
+            unsigned char uc = (unsigned char)pin[i];
+            char lc = (uc >= 'A' && uc <= 'Z') ? (char)(uc - 'A' + 'a') : (char)uc;
+            lower[i] = lc;
+            char m1 = lc;
+            char m2 = lc;
+            switch (lc) {
+                case '@': case '4': m1 = 'a'; m2 = 'a'; break;
+                case '3':           m1 = 'e'; m2 = 'e'; break;
+                case '1':           m1 = 'i'; m2 = 'l'; break;
+                case '!':           m1 = 'i'; m2 = 'i'; break;
+                case '0':           m1 = 'o'; m2 = 'o'; break;
+                case '$': case '5': m1 = 's'; m2 = 's'; break;
+                case '7':           m1 = 't'; m2 = 't'; break;
+                default: break;
+            }
+            leet[i] = m1;
+            leet_l[i] = m2;
         }
         lower[clen] = '\0';
+        leet[clen] = '\0';
+        leet_l[clen] = '\0';
+        int matched = 0;
         for (size_t i = 0; i < sizeof(k_common_pins) / sizeof(k_common_pins[0]); i++) {
-            if (strstr(lower, k_common_pins[i]) != NULL) {
-                fir_2fa_memzero(lower, sizeof(lower));
-                if (reason) *reason = "2FA PIN is too common or predictable";
-                return 1;
+            if (strstr(lower, k_common_pins[i]) != NULL ||
+                strstr(leet, k_common_pins[i]) != NULL ||
+                strstr(leet_l, k_common_pins[i]) != NULL) {
+                matched = 1;
+                break;
             }
         }
         fir_2fa_memzero(lower, sizeof(lower));
+        fir_2fa_memzero(leet, sizeof(leet));
+        fir_2fa_memzero(leet_l, sizeof(leet_l));
+        if (matched) {
+            if (reason) *reason = "2FA PIN is too common or predictable";
+            return 1;
+        }
     }
     int classes = has_lower + has_upper + has_digit + has_other;
     if (classes < 2 && len < 12u) {
@@ -1134,6 +1167,13 @@ int fir_2fa_unlock_local(const char *vault_path, const char *pin, uint32_t totp_
     if (!vault_path || !pin || pin[0] == '\0' || !out_seed_hex || seed_cap < 65u) {
         return -1;
     }
+    if (strlen(pin) < FIR_2FA_MIN_PIN_LEN) {
+        const char *strict = getenv("JUDECCA_2FA_STRICT_PIN");
+        if (strict && strcmp(strict, "1") == 0) {
+            fprintf(stderr, "error: OTP key file PIN is shorter than 8 characters (rejected by JUDECCA_2FA_STRICT_PIN=1)\n");
+            return -1;
+        }
+    }
 
     fir_2fa_opened_vault_t pre_open;
     fir_2fa_opened_vault_t locked_open;
@@ -1207,7 +1247,7 @@ int fir_2fa_unlock_local(const char *vault_path, const char *pin, uint32_t totp_
         goto cleanup;
     }
 
-    if (pin && strlen(pin) < 8u) {
+    if (pin && strlen(pin) < FIR_2FA_MIN_PIN_LEN) {
         fprintf(stderr, "warning: OTP key file uses a weak PIN (<8 chars); re-initialize with a stronger PIN.\n");
     }
 

@@ -100,6 +100,7 @@ fn sum_to(n: word) -> word {
     return total;
 }
 ```
+> **Note (`v1.4.8`):** `word u64;` `while` loops without an explicit `max <N>` bound lower with a `1,000,000,000` bound + early `:break;`, fixing the previous 255-iteration cap across enclave, VM, and native targets (runaway loops cleanly hit the 1M-step fuel limit in enclaves instead of silently returning at iteration 255).
 
 ### `for` Loops (`..` and `step`)
 ```rust

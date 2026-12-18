@@ -1747,11 +1747,11 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s forge-unbind <in> <out> --seed <64-hex>\n"
         "  %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n"
         "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] -o <out>\n"
-        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--external-key] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex>] [--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv>] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
+        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--external-key] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex>] [--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
         "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>]\n"
         "  %s stdlib-table <seed-hex>\n"
         "  %s firl-keygen\n"
-        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok> | --user-tokens-file <path>) [--enclave <file.firsrv>] [--enclave-dir <dir>] [--max-requests N]\n"
+        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32>] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--max-requests N]\n"
         "  %s check <file> [--json]\n"
         "  %s fmt <file> [-w|--write]\n"
         "  %s init <dir>\n"
@@ -1969,7 +1969,8 @@ int main(int argc, char **argv) {
                     continue;
                 } else if ((strcmp(argv[i], "--target") == 0 || strcmp(argv[i], "--function") == 0 ||
                             strcmp(argv[i], "--fir-lease") == 0 || strcmp(argv[i], "--fir-enclave") == 0 ||
-                            strcmp(argv[i], "--server-pub-hex") == 0 || strcmp(argv[i], "--enclave-out") == 0) &&
+                            strcmp(argv[i], "--server-pub-hex") == 0 || strcmp(argv[i], "--enclave-out") == 0 ||
+                            strcmp(argv[i], "--enclave-export") == 0) &&
                            i + 1 < argc) {
                     filtered_argv[fa++] = argv[i++];
                     filtered_argv[fa++] = argv[i];
@@ -2165,7 +2166,7 @@ int main(int argc, char **argv) {
                 strcmp(argv[i], "--fir-lease") == 0 || strcmp(argv[i], "--fir-key-hex") == 0 ||
                 strcmp(argv[i], "--key-hex") == 0 || strcmp(argv[i], "--external-key") == 0 ||
                 strcmp(argv[i], "--fir-enclave") == 0 || strcmp(argv[i], "--server-pub-hex") == 0 ||
-                strcmp(argv[i], "--enclave-out") == 0) {
+                strcmp(argv[i], "--enclave-out") == 0 || strcmp(argv[i], "--enclave-export") == 0) {
                 is_fir_mode = 1;
                 break;
             }

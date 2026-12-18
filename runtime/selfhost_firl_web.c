@@ -61,6 +61,7 @@
 #define FIRL_WEB_RATE_WINDOW      10
 #define FIRL_WEB_HDR_DEADLINE_MS  1500LL
 #define FIRL_WEB_BODY_DEADLINE_MS 3000LL
+#define FIRL_WEB_MAX_ALLOW_FNS    64
 
 #ifndef JUDECCA_FIR_CT_EQ_DEFINED
 #define JUDECCA_FIR_CT_EQ_DEFINED
@@ -125,7 +126,34 @@ typedef struct {
     int has_proxy_secret;
     int ttl_sec;
     int rate_limit;
+    uint32_t allow_fns[FIRL_WEB_MAX_ALLOW_FNS];
+    size_t allow_fn_count;
 } FirlWebState;
+
+static int firl_web_parse_u32(const char *s, uint32_t *out) {
+    if (!s || !out || s[0] < '0' || s[0] > '9') return 0;
+    int base = 10;
+    const char *p = s;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        base = 16;
+        p = s + 2;
+        if (*p == '\0') return 0;
+    }
+    errno = 0;
+    char *end = NULL;
+    unsigned long long v = strtoull(p, &end, base);
+    if (errno != 0 || !end || *end != '\0' || v > 0xFFFFFFFFULL) return 0;
+    *out = (uint32_t)v;
+    return 1;
+}
+
+static int firl_web_fn_allowed(const FirlWebState *st, uint32_t fn_id) {
+    if (!st || st->allow_fn_count == 0u) return 1;
+    for (size_t i = 0; i < st->allow_fn_count; i++) {
+        if (st->allow_fns[i] == fn_id) return 1;
+    }
+    return 0;
+}
 
 static volatile sig_atomic_t g_firl_web_stop = 0;
 
@@ -1340,6 +1368,11 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
             return;
         }
         uint32_t fn_id = (uint32_t)fn_id_u64;
+        if (!firl_web_fn_allowed(st, fn_id)) {
+            firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL,
+                               "{\"error\":\"fn_not_allowed\"}");
+            return;
+        }
 
         uint64_t args[FIR_ENCLAVE_MAX_ARGS];
         memset(args, 0, sizeof(args));
@@ -1364,14 +1397,19 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
                                "{\"ok\":false,\"error\":\"enclave_fn_not_found\"}");
             return;
         }
+
+        uint64_t ret = 0;
+        int rc = fir_enclave_exec(&st->enclaves, bin_id, fn_id, args, nargs, &ret);
+        if (rc == FIR_ENCLAVE_ERR_FORBIDDEN) {
+            firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL,
+                               "{\"error\":\"fn_not_exported\"}");
+            return;
+        }
         if (nargs != (uint32_t)fn->nargs) {
             firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL,
                                "{\"ok\":false,\"error\":\"arity_mismatch\"}");
             return;
         }
-
-        uint64_t ret = 0;
-        int rc = fir_enclave_exec(&st->enclaves, bin_id, fn_id, args, nargs, &ret);
         if (rc == -2) {
             firl_web_send_json(cfd, 422, "Unprocessable Entity", cors_allow, NULL,
                                "{\"ok\":false,\"error\":\"fuel_exceeded\"}");
@@ -1415,6 +1453,8 @@ int cmd_firl_web_serve(int argc, char **argv) {
     size_t num_enclave_files = 0;
     const char *enclave_dirs[16];
     size_t num_enclave_dirs = 0;
+    uint32_t allow_fns[FIRL_WEB_MAX_ALLOW_FNS];
+    size_t num_allow_fns = 0;
 
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
@@ -1449,6 +1489,23 @@ int cmd_firl_web_serve(int argc, char **argv) {
                 return 2;
             }
             enclave_dirs[num_enclave_dirs++] = ed;
+        } else if (strcmp(argv[i], "--allow-fn") == 0 && i + 1 < argc) {
+            const char *farg = argv[++i];
+            uint32_t fid = 0;
+            if (!firl_web_parse_u32(farg, &fid)) {
+                fir_2fa_memzero(key_buf, sizeof(key_buf));
+                fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fprintf(stderr, "firl-web-serve: invalid --allow-fn '%s' (expected u32)\n", farg);
+                return 2;
+            }
+            if (num_allow_fns >= FIRL_WEB_MAX_ALLOW_FNS) {
+                fir_2fa_memzero(key_buf, sizeof(key_buf));
+                fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fprintf(stderr, "firl-web-serve: too many --allow-fn arguments (max %d)\n",
+                        FIRL_WEB_MAX_ALLOW_FNS);
+                return 2;
+            }
+            allow_fns[num_allow_fns++] = fid;
         } else if ((strcmp(argv[i], "--key-hex") == 0 || strcmp(argv[i], "--fir-key-hex") == 0) && i + 1 < argc) {
             char *karg = argv[++i];
             size_t klen = strlen(karg);
@@ -1485,7 +1542,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
             printf("Usage: firl-web-serve [--bind 127.0.0.1] [--port 9460] --origin <https://app.example.com> "
                    "[--allow-wildcard-origin] [--trust-proxy-header <hdr>] [--ttl 5] [--rate-limit 20] "
                    "[--key-hex <32-or-64-hex> | --key-file <path>] [--proof-secret <64-hex>] "
-                   "[--enclave <file.firsrv>] [--enclave-dir <dir>]\n");
+                   "[--enclave <file.firsrv>] [--enclave-dir <dir>] [--allow-fn <u32>]\n");
             return 0;
         } else if (argv[i][0] == '-') {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
@@ -1682,6 +1739,10 @@ int cmd_firl_web_serve(int argc, char **argv) {
     }
     st->ttl_sec = ttl_sec;
     st->rate_limit = rate_limit;
+    for (size_t i = 0; i < num_allow_fns; i++) {
+        st->allow_fns[i] = allow_fns[i];
+    }
+    st->allow_fn_count = num_allow_fns;
 
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) {

@@ -2813,7 +2813,8 @@ static int fir_compile_enclave_bundle(
     const char *server_host,
     int server_port,
     const uint8_t server_pub[32],
-    int print_result
+    int print_result,
+    const char *export_csv
 ) {
     if (!in_path || !in_path[0] || !out_firsrv || !out_firsrv[0] ||
         !out_client_c || !out_client_c[0] || !bin_id || !server_pub ||
@@ -3029,6 +3030,7 @@ static int fir_compile_enclave_bundle(
     }
 
     FirEnclaveFn enc_fns[129];
+    memset(enc_fns, 0, sizeof(enc_fns));
     uint32_t enc_count = 0u;
     size_t bc_total = 0u;
     for (int fi = 0; fi < total_slots; fi++) {
@@ -3044,12 +3046,123 @@ static int fir_compile_enclave_bundle(
         enc_fns[enc_count].nlocals = (uint16_t)slot_locals[fi].count;
         enc_fns[enc_count].bc_off = (uint32_t)bc_total;
         enc_fns[enc_count].bc_len = (uint32_t)slot_bc[fi].len;
+        enc_fns[enc_count].flags = 0u;
         bc_total += slot_bc[fi].len;
         enc_count++;
     }
 
     if (enc_count == 0u) {
         fprintf(stderr, "fir-enclave: no pure enclave-eligible functions found in %s\n", in_path);
+        goto cleanup;
+    }
+
+    /* Assign public export allowlist flags (all functions start private: flags = 0) */
+    if (export_csv != NULL && export_csv[0] != '\0') {
+        const char *p = export_csv;
+        while (*p != '\0') {
+            const char *seg_start = p;
+            while (*p != '\0' && *p != ',') p++;
+            const char *seg_end = p;
+            if (*p == ',') p++;
+
+            while (seg_start < seg_end &&
+                   (*seg_start == ' ' || *seg_start == '\t' ||
+                    *seg_start == '\r' || *seg_start == '\n')) {
+                seg_start++;
+            }
+            while (seg_end > seg_start &&
+                   (seg_end[-1] == ' ' || seg_end[-1] == '\t' ||
+                    seg_end[-1] == '\r' || seg_end[-1] == '\n')) {
+                seg_end--;
+            }
+            size_t nlen = (size_t)(seg_end - seg_start);
+            if (nlen == 0u) continue;
+
+            int matched = 0;
+            for (uint32_t k = 0; k < enc_count; k++) {
+                uint32_t fi = enc_fns[k].fn_id;
+                const char *fname = (fi == (uint32_t)n_fns) ? "__top" : fns[fi].name;
+                if (strlen(fname) == nlen && memcmp(fname, seg_start, nlen) == 0) {
+                    enc_fns[k].flags |= FIR_ENCLAVE_FLAG_PUBLIC;
+                    matched = 1;
+                    break;
+                }
+            }
+            if (!matched) {
+                fprintf(stderr, "fir-enclave: export function '%.*s' is not an enclaved function\n",
+                        (int)nlen, seg_start);
+                goto cleanup;
+            }
+        }
+    } else {
+        int main_idx = -1;
+        for (int fi = 0; fi < n_fns; fi++) {
+            if (strcmp(fns[fi].name, "main") == 0) {
+                main_idx = fi;
+                break;
+            }
+        }
+        int main_elig = (main_idx >= 0 && slot_elig[main_idx]) ? 1 : 0;
+        int top_elig = (has_top && slot_elig[n_fns]) ? 1 : 0;
+
+        if ((has_top && top_elig) || (!has_top && main_elig)) {
+            for (uint32_t k = 0; k < enc_count; k++) {
+                uint32_t fi = enc_fns[k].fn_id;
+                if ((top_elig && fi == (uint32_t)n_fns) ||
+                    (main_elig && fi == (uint32_t)main_idx)) {
+                    enc_fns[k].flags |= FIR_ENCLAVE_FLAG_PUBLIC;
+                }
+            }
+        } else {
+            uint8_t client_called[129];
+            memset(client_called, 0, sizeof(client_called));
+            for (int fi = 0; fi < total_slots; fi++) {
+                if (slot_elig[fi]) continue;
+                int is_top = (fi == n_fns);
+                size_t bstart = is_top ? top_start : fns[fi].body_start;
+                size_t bend = is_top ? top_end : fns[fi].body_end;
+                for (size_t ti = bstart; ti < bend; ti++) {
+                    const JTok *tok = &tv.items[ti];
+                    if (tok->kind != JTOK_COLON_IDENT) continue;
+                    if (jtok_eq(tok, "and") || jtok_eq(tok, "or") || jtok_eq(tok, "not") ||
+                        jtok_eq(tok, "drop") || jtok_eq(tok, "dup") || jtok_eq(tok, "swap") ||
+                        jtok_eq(tok, "break") || jtok_eq(tok, "continue") || jtok_eq(tok, "return")) {
+                        continue;
+                    }
+                    for (int cj = 0; cj < n_fns; cj++) {
+                        if (strlen(fns[cj].name) == tok->len &&
+                            memcmp(fns[cj].name, tok->ptr, tok->len) == 0) {
+                            if (slot_elig[cj]) client_called[cj] = 1u;
+                            break;
+                        }
+                    }
+                }
+            }
+            uint32_t marked = 0u;
+            for (uint32_t k = 0; k < enc_count; k++) {
+                uint32_t fi = enc_fns[k].fn_id;
+                if (fi < (uint32_t)n_fns && client_called[fi]) {
+                    enc_fns[k].flags |= FIR_ENCLAVE_FLAG_PUBLIC;
+                    marked++;
+                }
+            }
+            if (marked == 0u && !has_top && main_idx < 0 && n_fns > 0 && slot_elig[n_fns - 1]) {
+                for (uint32_t k = 0; k < enc_count; k++) {
+                    if (enc_fns[k].fn_id == (uint32_t)(n_fns - 1)) {
+                        enc_fns[k].flags |= FIR_ENCLAVE_FLAG_PUBLIC;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    uint32_t pub_count = 0u;
+    for (uint32_t k = 0; k < enc_count; k++) {
+        if ((enc_fns[k].flags & FIR_ENCLAVE_FLAG_PUBLIC) != 0u) pub_count++;
+    }
+    if (export_csv != NULL && export_csv[0] != '\0' && pub_count == 0u) {
+        fprintf(stderr, "fir-enclave: export list selected no public functions\n");
         goto cleanup;
     }
 
@@ -3077,8 +3190,8 @@ static int fir_compile_enclave_bundle(
         bin_id_hex[i * 2 + 1] = hex_digits[bin_id[i] & 0xFu];
     }
     bin_id_hex[64] = '\0';
-    fprintf(stderr, "enclave bundle: %s (%u functions, bin_id=%s)\n",
-            out_firsrv, (unsigned)enc_count, bin_id_hex);
+    fprintf(stderr, "enclave bundle: %s (%u functions, %u public, bin_id=%s)\n",
+            out_firsrv, (unsigned)enc_count, (unsigned)pub_count, bin_id_hex);
 
     /* Build standalone C11 client tail (after fir_emit_x25519_aead_c) */
     sb_append_cstr(&client_tail, "\n");

@@ -17,7 +17,7 @@
 ### Tier 2 (`--external-key` / `--fir-lease`) or Tier 3 (`--fir-enclave`) binary fails to start or exits with code `5`
 - **Cause:**
   - For Tier 2 `--external-key` (`FIR3` AEAD), `FIR_EXEC_KEY` is missing or wrong (zero key bytes are stored in the binary).
-  - For Tier 2 `--fir-lease` (`firl-serve` V3 X25519 + HKDF-SHA256 + AEAD) or Tier 3 `--fir-enclave`, the server is unreachable or `FIR_USER_TOKEN` is missing/revoked in `--user-tokens-file` (note: `v1.4.7` Lease V3 does **not** use legacy `FIR_LEASE` tokens or permit replay).
+  - For Tier 2 `--fir-lease` (`firl-serve` V3 X25519 + HKDF-SHA256 + AEAD) or Tier 3 `--fir-enclave`, the server is unreachable, `FIR_USER_TOKEN` is missing/revoked in `--user-tokens-file`, or the token is not bound to the target `bin_id` (`<user>:<token>@<bin_id>` or `@*` required as of `v1.4.8`, unless `--allow-unbound-tokens` is passed; Lease V3 does **not** use legacy `FIR_LEASE` tokens or permit replay). For Tier 3 `.firsrv` v2 enclaves, also ensure the invoked function is exported (`FIR_ENCLAVE_FLAG_PUBLIC` / `--enclave-export` / `--allow-fn`).
 - **Fix:** Provide the matching `FIR_EXEC_KEY` (for `--external-key`), or verify `firl-serve` V3 is running and pass an active `FIR_USER_TOKEN` listed in `--user-tokens-file`:
   ```bash
   FIR_EXEC_KEY="<64-hex-key>" ./your_ext_app
@@ -42,13 +42,13 @@
 ### Why did my teammate get a different result from my `.j9` file?
 Because **Personal Forge (`FIRF1`)** seals `.j9` payloads to a specific 256-bit seed. To share the same unseal/build identity across a team or CI, store one 64-hex seed in `.fir_forge.key` and pass it to `./judeccaFIR forge-seal` / `forge-unseal` (or `--seed`).
 
-### Which security tier should I choose in `v1.4.7`?
+### Which security tier should I choose in `v1.4.8`?
 - **Tier 1 (`--fir` / `--fir --shield=max` / `--with-stdlib --fir`)**: Offline Hardened Poly-VM + MBA v2 (`5.7×` on 20M mod-LCG loop) — raises static/automated reversing cost, though determined analysts can still reverse self-contained offline binaries.
-- **Tier 2 (`--external-key`, `--fir-lease`, WASM `--fir-shield`)**: Zero decryption key bytes inside client binaries or browser files (233 B decoy-only `app.wasm` + `JWE3` `payload.enc`), with revocable `FIR_USER_TOKEN`; an authorized user running locally can still dump decrypted code from their own RAM.
-- **Tier 3 (`--fir-enclave` / `POST /rpc`)**: **0 bytes of secret functions** in the client; secret logic runs inside a zero-syscall, 1M-instruction fuel-limited server `.firsrv` sandbox, blocking even authorized-client `gdb` dumps.
+- **Tier 2 (`--external-key`, `--fir-lease`, WASM `--fir-shield`)**: Zero decryption key bytes inside client binaries or browser files (233 B decoy-only `app.wasm` + `JWE3` `payload.enc`), domain-separated `--external-key` (`"JUDECCA-EXT-KEY-V3\0"`), and revocable per-`bin_id` `FIR_USER_TOKEN` ACLs; an authorized user running locally can still dump decrypted code from their own RAM.
+- **Tier 3 (`--fir-enclave` / `POST /rpc`)**: **0 bytes of secret functions** in the client; secret logic runs inside a zero-syscall, 1M-instruction fuel-limited server `.firsrv` v2 sandbox with a `FIR_ENCLAVE_FLAG_PUBLIC` export allowlist, blocking even authorized-client `gdb` dumps. *(Honest caveat: functions with a tiny input domain such as a single `u8` argument can still be enumerated by an authorized caller via black-box queries — design enclave APIs around wide inputs/context and rate limits.)*
 
 ### Does Judecca FIR have any external Rust crate dependencies?
-**Zero.** On `main` (`v1.4.7`), there are **0 Rust files** and **0 external crates**. Download the standalone `judeccaFIR` binary (`make download-seed`) and rebuild offline with `make selfhost` using only your system C compiler/linker (`cc`).
+**Zero.** On `main` (`v1.4.8`), there are **0 Rust files** and **0 external crates**. Download the standalone `judeccaFIR` binary (`make download-seed`) and rebuild offline with `make selfhost` using only your system C compiler/linker (`cc`).
 
 ### Is Judecca FIR truly free for commercial use?
 **Yes.** Judecca FIR is licensed under the **MIT License**.

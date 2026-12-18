@@ -872,18 +872,22 @@ static int fir_emit_x25519_aead_c(FILE *fp) {
  * 3. Shared Sandboxed Enclave Bytecode Format (.firsrv) & Executor
  * ========================================================================= */
 
-#define FIR_ENCLAVE_MAGIC          "FSRV"
-#define FIR_ENCLAVE_VERSION        1u
-#define FIR_ENCLAVE_HEADER_SIZE    44u
-#define FIR_ENCLAVE_FN_ENTRY_SIZE  16u
-#define FIR_ENCLAVE_MAX_FILE_SIZE  (8u * 1024u * 1024u)
-#define FIR_ENCLAVE_MAX_FNS        256u
-#define FIR_ENCLAVE_MAX_ARGS       8u
-#define FIR_ENCLAVE_MAX_LOCALS     64u
-#define FIR_ENCLAVE_STACK_CAP      256
-#define FIR_ENCLAVE_LOOP_CAP       64
-#define FIR_ENCLAVE_MAX_DEPTH      32u
-#define FIR_ENCLAVE_FUEL_LIMIT     1000000u
+#define FIR_ENCLAVE_MAGIC            "FSRV"
+#define FIR_ENCLAVE_VERSION_V1       1u
+#define FIR_ENCLAVE_VERSION          2u
+#define FIR_ENCLAVE_HEADER_SIZE      44u
+#define FIR_ENCLAVE_FN_ENTRY_SIZE_V1 16u
+#define FIR_ENCLAVE_FN_ENTRY_SIZE    20u
+#define FIR_ENCLAVE_FLAG_PUBLIC      1u
+#define FIR_ENCLAVE_ERR_FORBIDDEN    (-3)
+#define FIR_ENCLAVE_MAX_FILE_SIZE    (8u * 1024u * 1024u)
+#define FIR_ENCLAVE_MAX_FNS          256u
+#define FIR_ENCLAVE_MAX_ARGS         8u
+#define FIR_ENCLAVE_MAX_LOCALS       64u
+#define FIR_ENCLAVE_STACK_CAP        256
+#define FIR_ENCLAVE_LOOP_CAP         64
+#define FIR_ENCLAVE_MAX_DEPTH        32u
+#define FIR_ENCLAVE_FUEL_LIMIT       1000000u
 
 typedef struct {
     uint32_t fn_id;
@@ -891,6 +895,7 @@ typedef struct {
     uint16_t nlocals;
     uint32_t bc_off;
     uint32_t bc_len;
+    uint32_t flags;
 } FirEnclaveFn;
 
 typedef struct {
@@ -1000,6 +1005,7 @@ static int fir_enclave_write_file(const char *path, const uint8_t bin_id[32],
             fir_x25519_store_le16(p + 6u,  fns[i].nlocals);
             fir_x25519_store_le32(p + 8u,  fns[i].bc_off);
             fir_x25519_store_le32(p + 12u, fns[i].bc_len);
+            fir_x25519_store_le32(p + 16u, fns[i].flags);
         }
     }
 
@@ -1056,7 +1062,12 @@ static int fir_enclave_load_file(FirEnclaveStore *st, const char *path) {
         return -1;
     }
     uint32_t ver = fir_x25519_load_le32(raw + 4u);
-    if (ver != FIR_ENCLAVE_VERSION) {
+    size_t entry_size = 0u;
+    if (ver == FIR_ENCLAVE_VERSION_V1) {
+        entry_size = FIR_ENCLAVE_FN_ENTRY_SIZE_V1;
+    } else if (ver == FIR_ENCLAVE_VERSION) {
+        entry_size = FIR_ENCLAVE_FN_ENTRY_SIZE;
+    } else {
         free(raw);
         return -1;
     }
@@ -1066,7 +1077,7 @@ static int fir_enclave_load_file(FirEnclaveStore *st, const char *path) {
         free(raw);
         return -1;
     }
-    size_t table_len = (size_t)fn_count * FIR_ENCLAVE_FN_ENTRY_SIZE;
+    size_t table_len = (size_t)fn_count * entry_size;
     if (file_len < FIR_ENCLAVE_HEADER_SIZE + table_len) {
         free(raw);
         return -1;
@@ -1083,12 +1094,15 @@ static int fir_enclave_load_file(FirEnclaveStore *st, const char *path) {
             return -1;
         }
         for (uint32_t i = 0; i < fn_count; i++) {
-            const uint8_t *p = raw + FIR_ENCLAVE_HEADER_SIZE + (size_t)i * FIR_ENCLAVE_FN_ENTRY_SIZE;
+            const uint8_t *p = raw + FIR_ENCLAVE_HEADER_SIZE + (size_t)i * entry_size;
             fns[i].fn_id   = fir_x25519_load_le32(p + 0u);
             fns[i].nargs   = fir_x25519_load_le16(p + 4u);
             fns[i].nlocals = fir_x25519_load_le16(p + 6u);
             fns[i].bc_off  = fir_x25519_load_le32(p + 8u);
             fns[i].bc_len  = fir_x25519_load_le32(p + 12u);
+            fns[i].flags   = (ver == FIR_ENCLAVE_VERSION_V1)
+                                 ? FIR_ENCLAVE_FLAG_PUBLIC
+                                 : fir_x25519_load_le32(p + 16u);
         }
         if (fir_enclave_validate_fns(fns, fn_count, bc_total) != 0) {
             free(fns);
@@ -1629,6 +1643,7 @@ static int fir_enclave_exec(const FirEnclaveStore *st,
 
     const FirEnclaveFn *fn = fir_enclave_find_fn(bundle, fn_id);
     if (!fn) return -1;
+    if ((fn->flags & FIR_ENCLAVE_FLAG_PUBLIC) == 0u) return FIR_ENCLAVE_ERR_FORBIDDEN;
 
     uint32_t fuel = FIR_ENCLAVE_FUEL_LIMIT;
     uint64_t ret = 0ULL;
