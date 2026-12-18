@@ -16,8 +16,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef FIR_2FA_C_INCLUDED
+#include "fir_2fa.c"
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#define FIR_SM_MAYBE_UNUSED __attribute__((unused))
+#else
+#define FIR_SM_MAYBE_UNUSED
+#endif
+
 #define FIR_SHIELD_MAX_FILE_BYTES (8u * 1024u * 1024u)
 #define FIR_POLY_VM_OP_COUNT      46
+#define FIR_POLY_VM_V2_SLOTS      64
 #define FIR_BINDGEN_MAX_FUNCS     512
 #define FIR_BINDGEN_NAME_LEN      96
 #define FIR_BINDGEN_TYPE_LEN      128
@@ -158,6 +169,7 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
     }
 
     uint64_t decoy_val = (seed ^ 0x4040ULL) & 0x7FFFULL;
+    uint64_t taint_val = (seed ^ 0xA55A3C69F1E2D3C4ULL) | 1ULL;
 
     const char *top_preamble =
         "/* @JUDECCA_SHIELD_GUARD_V2@ */\n"
@@ -171,10 +183,10 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "#endif\n";
     size_t pre_len = strlen(top_preamble);
 
-    char guard_block[4096];
+    char guard_block[6144];
     int gn = snprintf(
         guard_block, sizeof(guard_block),
-        "\n/* === JUDECCA FIR Runtime Anti-Tamper Silent-Decoy Guard V2 === */\n"
+        "\n/* === JUDECCA FIR Runtime Anti-Tamper Silent-Taint Guard V2 === */\n"
         "#include <stddef.h>\n"
         "#include <stdint.h>\n"
         "#include <stdio.h>\n"
@@ -202,13 +214,16 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "    (void)setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});\n"
         "}\n"
         "#endif\n"
+        "#ifndef FIR_HAS_DBG_TAINT\n"
+        "static volatile uint64_t g_fir_dbg_taint = 0ULL;\n"
         "#if defined(__GNUC__) || defined(__clang__)\n"
-        "__attribute__((noinline))\n"
+        "__attribute__((noinline, unused))\n"
         "#endif\n"
         "static int fir_runtime_decoy_result(void) {\n"
         "    volatile uint64_t _d = 0x%016llxULL;\n"
         "    return (int)(((_d & 0x7Fu) | 1u));\n"
         "}\n"
+        "#endif\n"
         "#if defined(__GNUC__) || defined(__clang__)\n"
         "__attribute__((noinline))\n"
         "#endif\n"
@@ -275,8 +290,19 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         return -1;
     }
 
-    const char *entry_check =
-        "\n    if (!fir_runtime_integrity_ok((uintptr_t)&main)) { return fir_runtime_decoy_result(); }\n";
+    char entry_check[256];
+    int ecn = snprintf(
+        entry_check, sizeof(entry_check),
+        "\n#ifdef FIR_HAS_DBG_TAINT\n"
+        "    if (!fir_runtime_integrity_ok((uintptr_t)&main)) { g_fir_dbg_taint ^= 0x%016llxULL; }\n"
+        "#else\n"
+        "    if (!fir_runtime_integrity_ok((uintptr_t)&main)) { return fir_runtime_decoy_result(); }\n"
+        "#endif\n",
+        (unsigned long long)taint_val);
+    if (ecn < 0 || (size_t)ecn >= sizeof(entry_check)) {
+        free(src);
+        return -1;
+    }
 
     FILE *out = fopen(c_path, "wb");
     if (!out) {
@@ -394,19 +420,54 @@ typedef enum {
 
 typedef char fir_poly_vm_op_count_assert[(FPVM_TRAP + 1 == FIR_POLY_VM_OP_COUNT) ? 1 : -1];
 
-typedef struct {
-    uint64_t vm_seed;
-    uint64_t rng;
-    uint64_t masks[8];
-    uint8_t enc_op[FIR_POLY_VM_OP_COUNT];
-    uint8_t dec_op[FIR_POLY_VM_OP_COUNT];
-} FirPolyVmCtx;
+/* Extended VM v2 logical opcodes (0..45 match FirPolyVmOp; 46..54 add STR, HOSTCALL & hot-op aliases). */
+enum {
+    FPVM_STR          = 46, /* u32 LE str_idx */
+    FPVM_HOSTCALL     = 47, /* u16 LE hc_id, u8 nargs */
+    FPVM_ADD_B        = 48, /* alias B: ((a | b) << 1) - (a ^ b) */
+    FPVM_SUB_B        = 49, /* alias B: (a & (~b)) - ((~a) & b) */
+    FPVM_XOR_B        = 50, /* alias B: (a + b) - ((a & b) << 1) */
+    FPVM_MUL_B        = 51, /* alias B: ((a + c) * b) - (c * b) */
+    FPVM_PUSH_U64_B   = 52, /* alias B: u64 LE rotl64(val, imm_rB) ^ imm_kB */
+    FPVM_LOAD_LOC_B   = 53, /* alias B: u8 (idx ^ loc_mB) */
+    FPVM_STORE_LOC_B  = 54, /* alias B: u8 (idx ^ loc_mB) */
+    FPVM_V2_OP_COUNT  = 55
+};
 
+typedef char fir_poly_vm_v2_slots_assert[(FPVM_V2_OP_COUNT <= FIR_POLY_VM_V2_SLOTS) ? 1 : -1];
+
+typedef struct {
+    uint8_t master_seed[32];
+    uint8_t src_hash[32];
+    uint64_t rng;
+} FirPolyVmV2Ctx;
+
+typedef struct {
+    uint32_t fn_id;
+    uint8_t fn_key[32];
+    uint64_t rng;
+    uint64_t ks_seed;
+    uint64_t ks_k1;
+    uint64_t ks_k2;
+    unsigned ks_rot;
+    uint64_t sk;
+    uint64_t sa;
+    uint64_t imm_kB;
+    unsigned imm_rB;
+    uint64_t mul_cB;
+    uint8_t loc_mA;
+    uint8_t loc_mB;
+    uint8_t enc_op[FIR_POLY_VM_V2_SLOTS];
+    uint8_t dec_op[FIR_POLY_VM_V2_SLOTS];
+} FirPolyVmFnCtx;
+
+FIR_SM_MAYBE_UNUSED
 static uint64_t fir_poly_vm_rotl64(uint64_t x, unsigned r) {
     r &= 63u;
     return r ? ((x << r) | (x >> (64u - r))) : x;
 }
 
+FIR_SM_MAYBE_UNUSED
 static uint64_t fir_poly_vm_read_le64(const uint8_t *p) {
     return ((uint64_t)p[0])       | ((uint64_t)p[1] << 8)  |
            ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24) |
@@ -414,6 +475,7 @@ static uint64_t fir_poly_vm_read_le64(const uint8_t *p) {
            ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
 }
 
+FIR_SM_MAYBE_UNUSED
 static uint64_t fir_poly_vm_seed_from_bytes(const uint8_t seed32[32]) {
     uint64_t w0 = fir_poly_vm_read_le64(seed32 + 0);
     uint64_t w1 = fir_poly_vm_read_le64(seed32 + 8);
@@ -426,34 +488,95 @@ static uint64_t fir_poly_vm_seed_from_bytes(const uint8_t seed32[32]) {
     return fir_poly_splitmix64(&st);
 }
 
-static uint8_t fir_poly_vm_ks_byte(uint64_t vm_seed, uint32_t fn_id, size_t pos) {
-    uint64_t h = vm_seed ^
-                 ((uint64_t)fn_id * 0xD6E8FEB86659FD93ULL) ^
-                 ((uint64_t)pos * 0xA0761D6478BD642FULL);
-    return (uint8_t)(fir_poly_splitmix64(&h) & 0xFFu);
-}
-
-static void fir_poly_vm_ctx_init(FirPolyVmCtx *ctx, const uint8_t seed32[32]) {
-    memset(ctx, 0, sizeof(*ctx));
-    ctx->vm_seed = fir_poly_vm_seed_from_bytes(seed32);
-    ctx->rng = ctx->vm_seed ^ 0xB7E151628AED2A6AULL;
-    fir_poly_vm_build_map(ctx->vm_seed, ctx->enc_op, ctx->dec_op);
-    for (int i = 0; i < 8; i++) {
-        ctx->masks[i] = fir_poly_splitmix64(&ctx->rng);
+FIR_SM_MAYBE_UNUSED
+static uint64_t fir_poly_vm_fnv1a64(const uint8_t *data, size_t len) {
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)data[i];
+        h *= 0x100000001B3ULL;
     }
+    return h;
 }
 
-static void fir_poly_vm_encode_const(FirPolyVmCtx *ctx, uint64_t val,
-                                     uint64_t *out_enc, uint32_t *out_idx,
-                                     uint64_t *out_salt) {
-    uint32_t idx = (uint32_t)(fir_poly_splitmix64(&ctx->rng) & 7u);
-    uint64_t salt = fir_poly_splitmix64(&ctx->rng);
-    uint64_t m = ctx->masks[idx];
-    unsigned r = (unsigned)((m ^ (m >> 17)) & 63u);
-    uint64_t t = val + (m ^ fir_poly_vm_rotl64(salt, 13u));
-    *out_enc = fir_poly_vm_rotl64(t, r) ^ (salt ^ m);
-    *out_idx = idx;
-    *out_salt = salt;
+FIR_SM_MAYBE_UNUSED
+static void fir_poly_vm_v2_ctx_init(FirPolyVmV2Ctx *ctx,
+                                    const uint8_t seed32[32],
+                                    const uint8_t *norm_src,
+                                    size_t norm_len) {
+    memset(ctx, 0, sizeof(*ctx));
+    memcpy(ctx->master_seed, seed32, 32u);
+    fir_2fa_sha256_ctx sc;
+    fir_2fa_sha256_init(&sc);
+    if (norm_src && norm_len > 0u) {
+        fir_2fa_sha256_update(&sc, norm_src, norm_len);
+    }
+    fir_2fa_sha256_final(&sc, ctx->src_hash);
+
+    uint8_t msg[11 + 32];
+    memcpy(msg, "GLOB-VM-V2\0", 11u);
+    memcpy(msg + 11u, ctx->src_hash, 32u);
+    uint8_t glob_key[32];
+    fir_2fa_hmac_sha256(ctx->master_seed, 32u, msg, sizeof(msg), glob_key);
+    ctx->rng = fir_poly_vm_seed_from_bytes(glob_key);
+    fir_2fa_memzero(glob_key, sizeof(glob_key));
+}
+
+FIR_SM_MAYBE_UNUSED
+static void fir_poly_vm_fn_ctx_init(FirPolyVmFnCtx *fctx,
+                                    const FirPolyVmV2Ctx *gctx,
+                                    uint32_t fn_id) {
+    memset(fctx, 0, sizeof(*fctx));
+    fctx->fn_id = fn_id;
+
+    uint8_t msg[9 + 32 + 4];
+    memcpy(msg, "FN-VM-V2\0", 9u);
+    memcpy(msg + 9u, gctx->src_hash, 32u);
+    msg[41] = (uint8_t)(fn_id & 0xFFu);
+    msg[42] = (uint8_t)((fn_id >> 8) & 0xFFu);
+    msg[43] = (uint8_t)((fn_id >> 16) & 0xFFu);
+    msg[44] = (uint8_t)((fn_id >> 24) & 0xFFu);
+    fir_2fa_hmac_sha256(gctx->master_seed, 32u, msg, sizeof(msg), fctx->fn_key);
+
+    uint64_t st = fir_poly_vm_seed_from_bytes(fctx->fn_key);
+    fctx->ks_seed = fir_poly_splitmix64(&st);
+    fctx->ks_k1   = fir_poly_splitmix64(&st) | 1ULL;
+    fctx->ks_k2   = fir_poly_splitmix64(&st) | 1ULL;
+    fctx->ks_rot  = 1u + (unsigned)(fir_poly_splitmix64(&st) % 63u);
+    fctx->sk      = fir_poly_splitmix64(&st);
+    fctx->sa      = fir_poly_splitmix64(&st);
+    fctx->imm_kB  = fir_poly_splitmix64(&st);
+    fctx->imm_rB  = 1u + (unsigned)(fir_poly_splitmix64(&st) % 63u);
+    fctx->mul_cB  = fir_poly_splitmix64(&st) | 1ULL;
+    fctx->loc_mA  = (uint8_t)(fir_poly_splitmix64(&st) & 0xFFu);
+    fctx->loc_mB  = (uint8_t)(fir_poly_splitmix64(&st) & 0xFFu);
+    if (fctx->loc_mB == fctx->loc_mA) fctx->loc_mB ^= 0x5Au;
+
+    for (int i = 0; i < FIR_POLY_VM_V2_SLOTS; i++) {
+        fctx->enc_op[i] = (uint8_t)i;
+    }
+    for (int i = FIR_POLY_VM_V2_SLOTS - 1; i > 0; i--) {
+        int j = (int)(fir_poly_splitmix64(&st) % (uint64_t)(i + 1));
+        uint8_t tmp = fctx->enc_op[i];
+        fctx->enc_op[i] = fctx->enc_op[j];
+        fctx->enc_op[j] = tmp;
+    }
+    for (int i = 0; i < FIR_POLY_VM_V2_SLOTS; i++) {
+        fctx->dec_op[fctx->enc_op[i]] = (uint8_t)i;
+    }
+    fctx->rng = fir_poly_splitmix64(&st);
+}
+
+FIR_SM_MAYBE_UNUSED
+static void fir_poly_vm_fn_crypt(const FirPolyVmFnCtx *fctx, uint8_t *buf, size_t len) {
+    uint64_t s = fctx->ks_seed;
+    uint64_t k1 = fctx->ks_k1;
+    uint64_t k2 = fctx->ks_k2;
+    unsigned rot = fctx->ks_rot;
+    for (size_t i = 0; i < len; i++) {
+        s = (s + k1) ^ fir_poly_vm_rotl64(s, rot);
+        s = (s * k2) ^ (s >> 29);
+        buf[i] ^= (uint8_t)(s & 0xFFu);
+    }
 }
 
 /* =========================================================================

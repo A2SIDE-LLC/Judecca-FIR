@@ -1441,7 +1441,7 @@ static int pkg_https_request_curl(
     argv[argc++] = "-X";
     argv[argc++] = (char *)method;
     argv[argc++] = "-A";
-    argv[argc++] = "styx/1.4.6";
+    argv[argc++] = "styx/1.4.7";
     argv[argc++] = "-D";
     argv[argc++] = hdr_tmp;
     argv[argc++] = "-o";
@@ -1649,7 +1649,7 @@ static int pkg_http_request(
     snprintf(line, sizeof(line),
              "%s %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
-             "User-Agent: styx/1.4.6\r\n"
+             "User-Agent: styx/1.4.7\r\n"
              "Connection: close\r\n",
              method, full_path, host, port);
     sb_append_cstr(&req, line);
@@ -4004,7 +4004,7 @@ static int pkg_do_build(
 
     int rc = 0;
     if (use_fir || target != NULL) {
-        char *b_argv[10];
+        char *b_argv[12];
         int bi = 0;
         b_argv[bi++] = (char *)prog_argv0;
         b_argv[bi++] = "build";
@@ -4012,6 +4012,8 @@ static int pkg_do_build(
         b_argv[bi++] = "-o";
         b_argv[bi++] = (char *)out_path;
         if (use_fir) b_argv[bi++] = "--fir";
+        if (with_stdlib) b_argv[bi++] = "--with-stdlib";
+        if (print_result) b_argv[bi++] = "--print-result";
         if (target != NULL) {
             b_argv[bi++] = "--target";
             b_argv[bi++] = (char *)target;

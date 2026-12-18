@@ -1457,6 +1457,7 @@ static int cmd_compile_self(
 #include "fir_native_gui.c"
 #include "fir_tui_wizard.c"
 #include "fir_shield_max.c"
+#include "fir_x25519.c"
 #include "fir_stdlib_bridge.c"
 #include "fir_wasm_emit.c"
 #include "selfhost_firl_web.c"
@@ -1528,6 +1529,8 @@ static void fir_driver_atexit_cleanup(void) {
     fir_2fa_memzero(g_fir_wasm_forge_seed, sizeof(g_fir_wasm_forge_seed));
     fir_2fa_memzero(g_fir_shield_seed, sizeof(g_fir_shield_seed));
     g_fir_shield_seed_set = 0;
+    g_fir_driver_isa_seed = 0;
+    g_fir_driver_has_isa_seed = 0;
 }
 
 static void fir_driver_signal_cleanup(int sig) {
@@ -1744,10 +1747,11 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s forge-unbind <in> <out> --seed <64-hex>\n"
         "  %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n"
         "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] -o <out>\n"
-        "  %s build <in> -o <out> --fir [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--fir-lease <host:port> --fir-key-hex <64-hex>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
+        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--external-key] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex>] [--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv>] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
         "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>]\n"
         "  %s stdlib-table <seed-hex>\n"
-        "  %s firl-serve --bind <addr:port> --key-hex <64-hex> [--max-requests N]\n"
+        "  %s firl-keygen\n"
+        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok> | --user-tokens-file <path>) [--enclave <file.firsrv>] [--enclave-dir <dir>] [--max-requests N]\n"
         "  %s check <file> [--json]\n"
         "  %s fmt <file> [-w|--write]\n"
         "  %s init <dir>\n"
@@ -1760,7 +1764,7 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s --version\n",
         prog, prog, prog, prog, prog, prog, prog, prog,
         prog, prog, prog, prog, prog, prog, prog, prog,
-        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
@@ -1964,7 +1968,9 @@ int main(int argc, char **argv) {
                     filtered_argv[fa++] = argv[i];
                     continue;
                 } else if ((strcmp(argv[i], "--target") == 0 || strcmp(argv[i], "--function") == 0 ||
-                            strcmp(argv[i], "--fir-lease") == 0) && i + 1 < argc) {
+                            strcmp(argv[i], "--fir-lease") == 0 || strcmp(argv[i], "--fir-enclave") == 0 ||
+                            strcmp(argv[i], "--server-pub-hex") == 0 || strcmp(argv[i], "--enclave-out") == 0) &&
+                           i + 1 < argc) {
                     filtered_argv[fa++] = argv[i++];
                     filtered_argv[fa++] = argv[i];
                     continue;
@@ -2157,13 +2163,19 @@ int main(int argc, char **argv) {
         for (int i = 2; i < argc; i++) {
             if (strcmp(argv[i], "--fir") == 0 || strcmp(argv[i], "--target") == 0 ||
                 strcmp(argv[i], "--fir-lease") == 0 || strcmp(argv[i], "--fir-key-hex") == 0 ||
-                strcmp(argv[i], "--key-hex") == 0) {
+                strcmp(argv[i], "--key-hex") == 0 || strcmp(argv[i], "--external-key") == 0 ||
+                strcmp(argv[i], "--fir-enclave") == 0 || strcmp(argv[i], "--server-pub-hex") == 0 ||
+                strcmp(argv[i], "--enclave-out") == 0) {
                 is_fir_mode = 1;
                 break;
             }
         }
         if (is_fir_mode) {
+            g_fir_driver_isa_seed = resolved_isa_seed;
+            g_fir_driver_has_isa_seed = has_resolved_isa_seed;
             int frc = cmd_build_fir(argc, argv);
+            g_fir_driver_isa_seed = 0;
+            g_fir_driver_has_isa_seed = 0;
             fir_2fa_memzero(g_fir_wasm_forge_seed, sizeof(g_fir_wasm_forge_seed));
             fir_2fa_memzero(g_fir_shield_seed, sizeof(g_fir_shield_seed));
             g_fir_shield_seed_set = 0;
@@ -2196,6 +2208,9 @@ int main(int argc, char **argv) {
     fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
     if (strcmp(argv[1], "firl-web-serve") == 0 && argc >= 2) {
         return cmd_firl_web_serve(argc, argv);
+    }
+    if (strcmp(argv[1], "firl-keygen") == 0 && argc >= 2) {
+        return cmd_firl_keygen(argc, argv);
     }
     if (strcmp(argv[1], "firl-serve") == 0 && argc >= 2) {
         return cmd_firl_serve(argc, argv);

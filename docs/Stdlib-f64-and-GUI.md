@@ -1,10 +1,10 @@
 # Stdlib: `f64`, Filesystem, TCP Sockets & GUI
 
-Judecca FIR includes a zero-dependency C99 standard library (`src/fir_stdlib.rs`) with **Personal Forge shuffled hostcall IDs** (`FIR_HOSTCALL`), enabling pure `.jds` programs to perform floating-point math, file I/O, TCP networking, and 60 FPS GUI rendering.
+Judecca FIR includes a zero-dependency C99 standard library runtime (`runtime/fir_stdlib_rt.c` / `runtime/fir_stdlib_bridge.c`) with **Personal Forge shuffled hostcall IDs** (`FPVM_HOSTCALL` / `FIR_HOSTCALL`), enabling pure `.jds` programs to perform floating-point math, file I/O, TCP networking, and 60 FPS GUI rendering.
 
 ## Pure `.jds` Built-in GUI & Timing Calls
 
-When compiling with `--fir --with-stdlib`, the following built-ins are lowered directly into `FIR2` `HostCall` instructions (zero C glue code needed):
+When compiling with `--with-stdlib --fir`, the following built-ins are lowered directly into Tier 1 Hardened Poly-VM `FPVM_HOSTCALL` instructions (zero C glue code needed; `examples/galaga.jds` compiles all **7/7 functions** inside the VM):
 
 | Built-in | Signature | Description |
 |---|---|---|
@@ -23,8 +23,8 @@ When compiling with `--fir --with-stdlib`, the following built-ins are lowered d
 `examples/galaga.jds` is a complete 60 FPS Galaga arcade game written 100% in `.jds`:
 
 ```bash
-# Build a ~43 KB standalone protected Linux binary
-judecca build examples/galaga.jds --fir --with-stdlib --function main -o galaga
+# Build a ~40 KB standalone Tier 1 protected Linux binary (7/7 functions in Poly-VM + MBA v2)
+./judeccaFIR build examples/galaga.jds --with-stdlib --fir --function main -o galaga
 
 # Play interactively (SDL2 window)
 ./galaga

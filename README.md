@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.6"><img alt="Release v1.4.6" src="https://img.shields.io/badge/release-v1.4.6-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.7"><img alt="Release v1.4.7" src="https://img.shields.io/badge/release-v1.4.7-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -27,24 +27,24 @@
 <p align="center"><strong>日本語</strong> · <a href="README.en.md">English</a> · <a href="README.ko.md">한국어</a></p>
 
 <p align="center">
-  <strong>256-bit <code>--seed</code> で出力を固有化する、Rust 0%・セルフホスティング対応の 5 ティア・プログラミング言語 — コピーされた <code>.j9</code> ソースは静かにデコイを実行し、<code>--shield=max</code> はポリモーフィック・スタック VM で静的解析コストを引き上げます。</strong>
+  <strong>256-bit <code>--seed</code> による固有化と 3 段階の正直なセキュリティ・アーキテクチャを備えた、Rust 0%・セルフホスティング対応の 5 ティア言語 — オフライン強化 Poly-VM + MBA v2、鍵埋め込みゼロの X25519 リース V3 / <code>JWE3</code> WASM、サーバー側 <code>--fir-enclave</code> RPC。</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.6">v1.4.6 スタンドアロン・バイナリ</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.7">v1.4.7 スタンドアロン・バイナリ</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
-  <a href="docs/FIR2-Shield-and-Server-Lease.md">FIR2 Shield</a> ·
+  <a href="docs/FIR2-Shield-and-Server-Lease.md">3 層セキュリティ &amp; リース V3</a> ·
   <a href="LICENSE">MIT ライセンス</a>
 </p>
 
 
 <div align="center">
 
-| **0.67 ms** | **18.2 KB** | **865 fn · Rust 0%** | **純粋 `.jds` · 40 KB** |
+| **5.7×（`v1.4.3` 比 約 4.2× 高速）** | **鍵 0 B / 233 B デコイ** | **865 fn · Rust 0%** | **純粋 `.jds` · 40 KB** |
 | :---: | :---: | :---: | :---: |
-| FIR2 実行中央値（`--fir`、VM なし） | FIR2 ホールブロブ ELF64（VM なし） | `libc.so.6` のみの独立セルフホスト | 手書き C 不要の 60 FPS Galaga |
+| Tier 1 64 スロット Poly-VM + MBA v2（20M mod-LCG で `24×`→`5.7×`） | Tier 2 鍵埋め込みゼロ（`FIR3`/X25519/`JWE3`）＆ Tier 3 機密コード `0 B` | `libc.so.6` のみの独立セルフホスト | 手書き C 不要の 60 FPS Galaga（7/7 関数が VM 動作） |
 
 </div>
 
@@ -63,11 +63,11 @@
 - [内蔵ネイティブ・コンパイラ Studio（`judeccaFIR gui`）](#内蔵ネイティブコンパイラ-studiojudeccafir-gui)
 - [初心者向け対話型 TUI ウィザード（`judeccaFIR` / `judeccaFIR wizard`）](#初心者向け対話型-tui-ウィザードjudeccafir--judeccafir-wizard)
 - [実用グラフィックス・スタック（Vulkan 3D / OpenGL 3D パリティ / WASM 2D）](#実用グラフィックススタックvulkan-3d--opengl-3d-パリティ--wasm-2d)
-- [セキュリティ強化（`v1.4.0`–`v1.4.6`）](#セキュリティ強化v140v146)
+- [セキュリティ強化（`v1.4.0`–`v1.4.7`）](#セキュリティ強化v140v147)
 - [1つの IR、5つの相互変換可能な構文ティア](#1つの-ir5つの相互変換可能な構文ティア)
 - [コンパイラの仕組み（Rust 0% パイプライン）](#コンパイラの仕組みrust-0-パイプライン)
 - [再現可能な検証手順（Rust 不要）](#再現可能な検証手順rust-不要)
-- [実測ベンチマーク](#実測ベンチマークgcd48-18--10050回中央値)
+- [実測ベンチマーク](#実測ベンチマーク)
 - [よくある質問（FAQ）](#よくある質問faq)
 - [ドキュメント & ライセンス](#ドキュメント)
 
@@ -77,17 +77,17 @@
 
 ## Judecca FIR とは
 
-**Judecca FIR** は、シード分離ビルドと 5 ティア構文を中心に設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.4.6`、**コンパイラコアは Rust 0%・LLVM 不使用**）です。*（注：ネイティブ Linux の `--fir` および `--with-stdlib` ビルドでは、コードを一時 C ファイル（`0600`）へローワリングし、システムの `cc`（GCC や Clang など）でコンパイル・リンクします。）*
+**Judecca FIR** は、シード分離ビルド・5 ティア構文・3 段階の正直なセキュリティ層を中心に設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.4.7`、**コンパイラコアは Rust 0%・LLVM 不使用**）です。*（注：ネイティブ Linux の `--fir` および `--with-stdlib` ビルドでは、コードを一時 C ファイル（`0600`）へローワリングし、システムの `cc`（GCC や Clang など）でコンパイル・リンクします。）*
 
-> **作者にとっては快適かつ高速 — シードを持たない環境では封印済み `.j9` が静かにデコイをコンパイルし、`--shield=max` が静的・自動解析のコストを引き上げます。**
+> **作者にとっては快適かつ高速 — 脅威モデルに合わせて 3 層を選択できます：Tier 1 オフライン Poly-VM + MBA v2、Tier 2 鍵埋め込みゼロの `FIR3`/X25519 リース V3/WASM `JWE3`、Tier 3 サーバー側 `--fir-enclave` RPC。**
 
 従来のツールチェーンでは、常に厳しいトレードオフを迫られます。
 
-| アプローチ | 開発体験 | 実行速度 | バイナリサイズ | コピペ・静的解析への耐性 |
-|---|---|---|---|---|
-| **通常のコンパイラ**（C / Rust / Go） | 快適 | 高速 | 小さい | ソースのコピーも直接の逆アセンブルも容易 |
-| **外部パッカー・難読化ツール** | 煩雑 | 低速 | 肥大化 | 固定スタブや同一パターンが全ユーザーのバイナリに共通する |
-| **Judecca FIR (`v1.4.6`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **`0.67 ms`**（`--fir`） | **`18.2 KB`**（`--fir`） | **シードごとの 256-bit 変化 + サイレントデコイ `.j9` + FIR2（`--fir`、VM なし）／任意で 46 ハンドラ VM（`--with-stdlib --shield=max`、密な演算ループで約 21× オーバーヘッド）** |
+| アプローチ | 開発体験 | 実行オーバーヘッド / サイズ | コピペ・静的解析・無断実行への対応 |
+|---|---|---|---|
+| **通常のコンパイラ**（C / Rust / Go） | 快適 | ネイティブ基準 | ソースのコピーも直接の逆アセンブルも容易 |
+| **外部パッカー・難読化ツール** | 煩雑 | 低速・肥大化 | 固定スタブや同一パターンが全ユーザーのバイナリに共通する |
+| **Judecca FIR (`v1.4.7`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **Tier 1 VM `5.7×`（`v1.4.3` 比 約 4.2× 高速）／`233 B` WASM デコイ** | **シード別 `.j9` デコイ + 正直な 3 層：Tier 1 オフライン 64 スロット Poly-VM + MBA v2（`--fir`）、Tier 2 鍵ゼロ `FIR3`/X25519 リース V3/WASM `JWE3`、Tier 3 サーバー側 `--fir-enclave`（クライアント内機密コード `0 B`）** |
 
 ---
 
@@ -115,11 +115,14 @@
    - 公開リリースバイナリ自体は、誰もが再現可能な SHA-256 を検証できるよう **全ユーザーで同一** です。固有性は各ユーザーが指定する **256-bit の `--seed`**（封印ファイル、暗号化バイトコード／MBA エンコーディング、オペコード順列を変化させる）、またはソースからローカルでコンパイラを再ビルドすることによって得られます。
    - `forge-seal`（`v1.4.3` では FNV-1a に代わり **鍵付き HMAC-SHA256** のナンスを使用）でソースコードを封印すると、本来のロジックは **Speck128-CTR + 64-bit MAC** で暗号化されて不可視の Unicode 異体字セレクタ（`U+FE00..U+FE0F`）内に格納され、表面には完全に有効で実行可能な**デコイプログラム**が平文で配置されます。
    - **正しいシードがある場合**、`build` と `run` は `.j9` を自動で開封し、MAC を検証して静かに本来のコード（`77`）を実行します。**シードがない、または誤っている場合**はクラッシュや警告を出さず、静かにデコイ（`13`）をビルド・実行します。
-2. **I — Isolated（`FIR2` Shield + `FIRL:` サーバーリース）**
-   - `--fir` を指定すると、ペイロードは暗号化された **ホールブロブ（全体単位）の `FIR2` コンテナ** に包まれ、実行時に復号されて実行後に消去されます（関数単位の個別復号には**まだ**対応していません）。
-   - `--with-stdlib --shield=max`（C パス**専用** — 単独の `--fir` では**動作しません**）を指定すると、対象関数はビルドごとにランダム化された **46 ハンドラのポリモーフィック・スタック VM**（`fir_poly_vm_build_map` によるオペコード順列化＋XOR ストリームマスク済みバイトコード）へローワリングされ、**MBA（Mixed Boolean-Arithmetic）** と `volatile` 分割定数エンコーディングによって、生の定数が `.text` / `.rodata` に平文イミディエイトとして現れないようにします。なお、`--shield=max` の VM モードは密な算術ループで **約 21× の実行時間オーバーヘッド** を生じます（`v1.4.3` の独立テストによる実測）。
-   - `--fir-lease` を指定すると、実行時に `firl-serve` からライブなリースを取得し、オフラインまたは期限切れの場合は終了コード `5` でフェイルクローズします。なお、現行プロトコルはループバック／TLS プロキシ構成を想定しておりカジュアルなオフライン再利用を抑止するものです。より強いオンライン専用保証（ユーザー紐づけ認証＋非静的鍵シェア）は今後の再設計で予定しています。
-   - **脅威モデル上の注意**: 自己完結型のオフラインバイナリはユーザー空間で実行されるため、動的解析やメモリダンプを行う熟練した攻撃者は実行時の挙動を観測できます。さらに、**オフラインの `--fir` および `--shield=max` バイナリは実行なしに静的にアンパック／デバーチャライズすることも可能**です（復号鍵・マスクがバイナリ内部に含まれており、コンパイラの順列アルゴリズムがオープンソースであるため）。`--shield=max` は数学的に破られない DRM を提供するものではなく、簡易的な静的・自動解析のコストを引き上げる仕組みであり、密な算術ループで **約 21× の実行時間オーバーヘッド** を伴います（`v1.4.3` の独立テストによる実測）。
+2. **I — Isolated（`v1.4.7` の 3 段階・正直なセキュリティ層）**
+   - **Tier 1 — オフライン強化（`--fir` / `--fir --shield=max` / `--with-stdlib --fir`）**：オフライン Linux ビルドでは従来の自己鍵付き `FIR2` 素 x86 ラッパーを廃止し、**強化ポリモーフィック VM + MBA v2** へ刷新しました。関数ごとの独立鍵 `HMAC-SHA256(seed, src_hash || fn_id)`（グローバルな `_fv_m` / `vm_seed` を廃止）、64 スロット computed-goto ランナー（**`v1.4.3` 比 約 4.2× 高速化**：20M mod-LCG ループで `24×` → `5.7×`）、二重 MBA エイリアス、アフィン・スタック符号化、`FPVM_STR` & `FPVM_HOSTCALL`（`galaga.jds` 全 7/7 関数対応）、およびサイレントなアンチデバッグ汚染（taint corruption）を備えます。*正直な脅威モデル：*外部シークレットなしでローカル実行される自己完結オフラインバイナリである以上、専用の動的・シンボリック解析ツールを用いる熟練解析者なら最終的に解析可能です。Tier 1 は「破られないオフライン DRM」ではなく、静的・自動リバースコストを引き上げるための層です。
+   - **Tier 2 — 外部鍵 & 認証付き X25519 リース V3（`--fir --external-key`、`--fir --fir-lease`、WASM `--fir-shield`）**：**クライアントバイナリおよびブラウザ配信ファイル内に復号鍵バイトを 1 バイトも含めません。**
+     - ネイティブ `--external-key` は **`FIR3` AEAD**（SHA-256 CTR + Encrypt-then-MAC `HMAC-SHA256`）を使用し、実行時に `FIR_EXEC_KEY` を要求します。
+     - ネイティブ `--fir-lease` + `firl-serve` V3 は、純 C11 のエフェメラル **X25519（RFC 7748）+ HKDF-SHA256（RFC 5869）+ AEAD** を TCP 上で実行（バイナリ内に静的 `AK`/`MK` なし、平文 `CHALLENGE`/`LEASE` なし、`FIR_LEASE` リプレイ不可）。失効可能なユーザー別 `FIR_USER_TOKEN`（`--user-tokens-file` による即時失効）を必須とし、バイナリ固有鍵 `K_bin = HMAC-SHA256(master_key, "JUDECCA-BIN-KEY-V3\0" || bin_id)` を導出します（バイナリ L1 が侵害されてもバイナリ L2 に関する情報は一切漏れません）。X25519 サーバー鍵ペア生成用の新サブコマンド `firl-keygen` も追加されました。
+     - WASM `--target wasm32 --fir-shield` は **233 B のデコイ専用 `app.wasm`** を配信し（ユーザー関数・コードは `app.wasm` 内に 0 バイト — `main` の再エクスポートや `global 0` の 1 バイトパッチは不可能）、本物の WASM モジュールは `payload.enc`（`JWE3` AEAD）として暗号化し、認証済み `/api/lease-proof` の背後の `firl-web-serve` V3 から `bin_id` 固有鍵で配信します（`--seed` 省略時は `/dev/urandom` のランダム `forge_id` を使用）。
+     - *正直な注意点：*有効なトークン／セッションを持つ**正規ユーザー**がローカルでバイナリ／WASM を実行する場合、実行中の自身の RAM から復号済みコードをダンプすることは依然可能です。機密ロジックをクライアント RAM に一切載せてはならない場合は Tier 3 を使用してください。
+   - **Tier 3 — サーバー側リモート・エンクレーブ（`--fir-enclave` ネイティブ X25519 RPC & `firl-web-serve` `POST /rpc`）**：純粋な機密関数を `0600` の `.firsrv` バイトコードバンドルへコンパイルし、`firl-serve` / `firl-web-serve` 上のゼロシステムコール・100 万命令フューエル制限サンドボックス内で実行します。クライアントバイナリには**機密関数のコードが 0 バイト**しか含まれず（X25519 認証済み、または Web 向けセッション HMAC 認証済みの RPC スタブのみ）、正規ユーザーがクライアント上で `gdb` を動かしても機密ロジックをダンプできず、`FIR_USER_TOKEN` の失効で即座に実行を停止できます。
 3. **R — Release（MIT オープンソース、Rust 0% セルフホスティング）**
    - **MIT ライセンス**のもとで完全オープンソースとして公開されています。**20個の純粋 `.jud` コンパイラモジュール（865関数）** の全行を誰でも検証でき、検証テストスイートを実行し、`rustc` や `cargo` を一切使わずにコンパイラ自身をビット単位で完全に再ビルドできます。
 
@@ -147,8 +150,8 @@ Judecca FIR は、3つの技術的な問いから生まれました。
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.6/judeccaFIR-v1.4.6-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.4.6-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.7/judeccaFIR-v1.4.7-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.7-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -223,7 +226,7 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
 
 ---
 
-## セキュリティ強化（`v1.4.0`–`v1.4.6`）
+## セキュリティ強化（`v1.4.0`–`v1.4.7`）
 
 - **ローカル GUI 専用の 2FA 承認**: 承認はネイティブ Studio のローカルボタン操作のみに限定され、HTTP `/approve` と `/deny` は無効化（`403`）されています。
 - **リクエスト & CSRF 保護**: ローカル Studio エンドポイントで厳格な `Host` / `Origin` 検証、`Sec-Fetch-Site` 拒否、CSRF 対策を適用します。
@@ -234,6 +237,10 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
 - **`v1.4.4` のリース・サーバー・ターゲット強化**: `firl-web-serve` の `/lease` 証明にサーバーシークレット付き **HMAC-SHA256**（`FIRL_PROOF_SECRET` / `--proof-secret` / 一時 CSPRNG）を必須化し未認証証明を拒否；`firl-serve` にアイドルタイムアウト付きのノンブロッキング並行 `poll()` ループを導入（アイドル接続 DoS を緩和）；非 Linux ネイティブ `--fir` クロスターゲット（`windows-x86_64`、`aarch64-linux`、`aarch64-macos`）は `--allow-experimental-stub` を明示しない限り既定で拒否；2FA OTP 鍵ファイル初期化（`forge-2fa-init`）で PIN の最小長 **8 文字**を強制；`styx` レジストリで同一バージョンの上書きをブロック（`HTTP 409 Conflict`）し slowloris アイドル停滞への耐性を強化；レート制限はループバック上でプロキシ信頼を明示的に有効化しない限り、偽装された `X-Forwarded-For` / `CF-Connecting-IP` を無視するようにしました。
 - **`v1.4.5` のローダー・旧リース・`styx`・2FA 強化**: `--web-out` の `loader.js` から旧 `proofMix` を削除し、`/api/lease-proof`（`window.__JUDECCA_LEASE_PROOF_URL__` で上書き可能、`credentials: 'include'`）から署名済み証明（またはプロキシ経由リース）を取得するよう更新しました（`FIRL_PROOF_SECRET` は必ず認証済みバックエンドにのみ保持し、ブラウザ JS には決して埋め込まないでください）；`firl-serve` から `--allow-legacy-lease` を削除し未認証の旧リースを不可としました（指定時は終了コード `2`）；`styx` レジストリに追記専用 `<name>.versions` 追跡を追加してバージョンのピンポン上書き（`0.1.0 → 0.1.1 → 0.1.0` は `HTTP 409 Conflict`）を防止し、最大同時ワーカー数を 64（IP あたり上限 4、`HTTP 429`）へ引き上げました；`forge-2fa-init` で反復・連番 PIN を拒否し、12 文字以上または 2 文字種以上（最小 8 文字）を必須化（8 文字未満の既存 OTP 鍵ファイル開封時は警告を出力）；ネイティブ `judeccaFIR gui` と `fir_gui_server` の 2FA 承認ブリッジを既定でクローズ化し、`POST /request` に `X-Request-Token`（`JUDECCA_2FA_REQ_TOKEN` または起動時生成の 32 桁 16 進ランダムトークン）、`GET /poll` にリクエスト単位の 128 ビット `poll_secret` を必須としました（`--allow-open-requests` で無効化可能）。
 - **`v1.4.6` の `styx`・リースプロキシ例・2FA PIN 強化**: `styx` の `pkg_versions_contains` を 4 MiB 上限なしの行単位ストリーミングへ変更し、読み取りエラー時はフェイルクローズ（`HTTP 500`）して巨大履歴による上書き回避を防止しました；`--fir-lease` 指定時（`--fir-shield` ビルドを含む）に生成される `lease_proxy_example.py` は既定で `127.0.0.1:19460` を使用し、`FIRL_PROOF_SECRET` と `SESSION_TOKEN` の両方が未設定の場合は起動を拒否、Bearer／Cookie 認証を定数時間で検証します（不一致時は `401`。公開ウェブルートからは配信しないでください）；`forge-2fa-init` で `password*`、`qwerty*`、`abcd1234`、`123456*` などの推測しやすい定番パターンを追加で拒否します。
+- **`v1.4.7` の 3 層セキュリティ・アーキテクチャ再設計（Tier 1 Poly-VM + MBA v2、Tier 2 鍵ゼロ `FIR3` / X25519 リース V3 / WASM `JWE3`、Tier 3 `--fir-enclave` RPC）**:
+  - **Tier 1（オフライン強化）**: オフライン Linux ビルドの旧自己鍵 `FIR2` 素 x86 ラッパーを **強化ポリモーフィック VM + MBA v2** へ刷新 — 関数別独立鍵 `HMAC-SHA256(seed, src_hash || fn_id)`（グローバル `_fv_m`/`vm_seed` 廃止）、64 スロット computed-goto ランナー（`v1.4.3` 比 約 4.2× 高速化：20M mod-LCG ループで `24×`→`5.7×`）、二重 MBA エイリアス、アフィン・スタック符号化、`FPVM_STR` & `FPVM_HOSTCALL`（`galaga.jds` 7/7 関数）、サイレントなアンチデバッグ汚染。
+  - **Tier 2（鍵埋め込みゼロ）**: ネイティブ `--fir --external-key`（`FIR3` AEAD：SHA-256 CTR + Encrypt-then-MAC `HMAC-SHA256`、実行時 `FIR_EXEC_KEY` 必須）；ネイティブ `--fir-lease` + `firl-serve` V3（純 C11 エフェメラル **X25519 (RFC 7748) + HKDF-SHA256 (RFC 5869) + AEAD**、失効可能な `FIR_USER_TOKEN` / `--user-tokens-file`、バイナリ固有鍵 `K_bin = HMAC-SHA256(master_key, "JUDECCA-BIN-KEY-V3\0" || bin_id)`、新サブコマンド `firl-keygen`、静的 `AK`/`MK` 廃止・平文 `CHALLENGE`/`LEASE` 廃止・`FIR_LEASE` リプレイ不可）；WASM `--target wasm32 --fir-shield` は **233 B デコイ専用 `app.wasm`**（ユーザー関数 0 B）＋ `payload.enc`（`JWE3` AEAD）を `firl-web-serve` V3（認証済み `/api/lease-proof` 背後）から配信（`--seed` 省略時は `/dev/urandom` のランダム `forge_id`）。
+  - **Tier 3（サーバー側リモート・エンクレーブ）**: `--fir-enclave` が純粋な機密関数を `0600` `.firsrv` バイトコードバンドルへコンパイルし、`firl-serve` / `firl-web-serve`（`POST /rpc`）のゼロシステムコール・100 万命令フューエル制限サンドボックス上で実行。クライアント内には機密コードが **0 バイト** しか存在せず、`FIR_USER_TOKEN` の失効で即座に停止します。
 
 ---
 
@@ -260,7 +267,7 @@ flowchart LR
   F -->|"不一致シード"| D["表面デコイを実行<br/>(エラー無し)"]
   S --> B1["Linux ELF64<br/>object.jud"]
   S --> B2["Windows PE32+ .exe<br/>fir_pe_self.jud (実験的)"]
-  S --> B3["FIR2 Shield + FIRL<br/>fir_shield_self.jud"]
+  S --> B3["3 層セキュリティ (v1.4.7)<br/>Poly-VM v2 · X25519 V3 · Enclave"]
   S --> B4["Stdlib 24 Hostcalls<br/>f64 · FS · TCP · GUI"]
 ```
 
@@ -268,15 +275,15 @@ flowchart LR
 
 ## 再現可能な検証手順（Rust 不要）
 
-### 1. `v1.4.6` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
+### 1. `v1.4.7` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.6/judeccaFIR-v1.4.6-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.6/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.7/judeccaFIR-v1.4.7-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.7/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.4.6-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.4.6
+tar -xzf judeccaFIR-v1.4.7-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.7
 ```
 
 ### 2. Personal Forge の分離を実証（同一ファイル・別ビルダー）
@@ -292,56 +299,75 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 ./judeccaFIR forge-unseal /tmp/secret.j9 "$SEED_B" /tmp/out_b.jud   # -> 13 (サイレントデコイ)
 ```
 
-### 3. 保護済み Linux ELF64・実験的 PE64 `.exe`・`FIRL:` リースを生成
+### 3. 3 つのセキュリティ層でビルドする（オフライン Poly-VM v2・鍵ゼロ `FIR3`/X25519 V3・リモート・エンクレーブ）
 ```bash
-# 暗号化ホールブロブ FIR2 Linux ELF64 (約 15 KB)
-./judeccaFIR build app.jds --fir -o app_fir
+# Tier 1 — オフライン強化（強化ポリモーフィック VM + MBA v2、64 スロット computed-goto）
+./judeccaFIR build app.jds --fir --seed "$SEED_A" -o app_tier1
+./judeccaFIR build app.jds --fir --shield=max --seed "$SEED_A" -o app_tier1_max
+./judeccaFIR build examples/galaga.jds --with-stdlib --fir -o galaga_tier1
 
-# 46 ハンドラ・ポリモーフィック・スタック VM + MBA + volatile 分割定数（C パス専用、密なループで約 21× オーバーヘッド）
-./judeccaFIR build app.jds --with-stdlib --shield=max --seed "$SEED_A" -o app_max
+# Tier 2A — 外部鍵 FIR3 AEAD（バイナリ内復号鍵 0 B、実行時に FIR_EXEC_KEY を供給）
+./judeccaFIR build app.jds --fir --external-key -o app_ext
+FIR_EXEC_KEY="$SEED_A" ./app_ext
+
+# Tier 2B — 認証付き X25519 リース V3（--user-tokens-file による即時失効対応の FIR_USER_TOKEN）
+./judeccaFIR firl-keygen   # X25519 サーバー鍵ペアを生成（詳細は ./judeccaFIR --help）
+./judeccaFIR build app.jds --fir --fir-lease 127.0.0.1:9443 -o app_leased
+FIR_USER_TOKEN="<user-token>" ./app_leased
+
+# Tier 2C — WASM Shield（233 B デコイ専用 app.wasm + JWE3 AEAD payload.enc を firl-web-serve V3 で配信）
+./judeccaFIR build examples/web_demo.jjs --target wasm32 --fir-shield --web-out dist_web
+
+# Tier 3 — サーバー側リモート・エンクレーブ（クライアント内機密関数 0 B、0600 .firsrv サンドボックス）
+./judeccaFIR build app.jds --fir-enclave -o app_enclave   # 詳細は ./judeccaFIR --help
 
 # Linux 上で Windows PE32+ (.exe) コンテナを出力（実験的／スタブ出力、--allow-experimental-stub が必要）
 ./judeccaFIR build app.jds --fir --target windows-x86_64 --allow-experimental-stub -o app.exe
-
-# サーバーリース（ループバック／TLS プロキシ構成）: サーバー稼働時のみ実行、オフライン時は終了コード 5
-./judeccaFIR firl-serve --bind 127.0.0.1:9443 --key-hex "$SEED_A" &
-./judeccaFIR build app.jds --fir --fir-lease 127.0.0.1:9443 --fir-key-hex "$SEED_A" -o app_leased
 ```
 
 ### 4. コンパイラ自身の再ビルド & Rust 0% テストの実行
 ```bash
 make selfhost   # compiler-self/*.jud から ./judeccaFIR を再ビルド (B1 == B2)
 sha256sum ./judeccaFIR
-# -> 1188366f0b4e0016f01fe47a05d7b48db0678a7f25e6a9a50a59c1925c367eab
+# -> 2c14165585ccbd1c5c7af766c1ee00f8833e5b9f91ddf31372171ffedc108a4c
 make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 ```
 
 ---
 
-## 実測ベンチマーク（`gcd(48, 18) + 100`、50回中央値）
+## 実測ベンチマーク
+
+### Tier 1 強化 Poly-VM + MBA v2（`20M` mod-LCG 密ループ、`v1.4.7` vs `v1.4.3`）
+
+| VM エンジン | ネイティブ比オーバーヘッド | `v1.4.3` 比高速化 | 備考 |
+|---|---:|---:|---|
+| **`v1.4.7` Tier 1 強化 Poly-VM + MBA v2**（`--fir` / `--shield=max`） | **`5.7×`** | **約 `4.2×` 高速** | 64 スロット computed-goto、関数別 `HMAC-SHA256` 鍵、二重 MBA エイリアス、アフィン・スタック、`FPVM_STR` / `FPVM_HOSTCALL`（`galaga.jds` 7/7 関数） |
+| `v1.4.3` 46 ハンドラ・ポリモーフィック・スタック VM（`--with-stdlib --shield=max`） | `24×` | `1.0×`（基準） | 旧単一ランナー switch ループ |
+
+### 履歴ベースライン：起動＆復号（`gcd(48, 18) + 100`、50回中央値）
 
 | 対象 | バイナリサイズ | 実行時間中央値 | 備考 |
 |---|---:|---:|---|
-| **`Judecca FIR2`（`--fir` + Personal Forge）** | **`18.2 KB`** | **`0.670 ms`** | FIR2（ホールブロブ x86-64 コンテナ、VM なし） |
+| **旧 `FIR2`（`v1.4.3`–`v1.4.6` `--fir`、VM なし）** | `18.2 KB` | `0.670 ms` | 旧ホールブロブ x86-64 コンテナ（`v1.4.7` のオフライン Linux `--fir` では Tier 1 Poly-VM + MBA v2 へ置換） |
 | **C（`cc -O2`）** | `15.6 KB` | `0.757 ms` | 無保護ベースライン |
 | **JUDECCA CLI（`run` + 二層 `.j9` 復号）** | — | `1.193 ms` | 復号オーバーヘッド `+0.018 ms`（18 µs） |
 | **Python 3** | — | `20.256 ms` | ベースライン |
 
-> **注記:** `--fir` のベンチマーク行は **VM なし** のホールブロブ x86-64 `FIR2` コンテナの計測値です。46 ハンドラのポリモーフィック・スタック VM は `--with-stdlib --shield=max` の C パス**専用**であり、`--fir` では**動作しません**。また、`--shield=max` VM モードは密な算術ループで **約 21× の実行時間オーバーヘッド** を伴います（`v1.4.3` の独立テストによる実測）。
+> **注記:** `v1.4.7` のオフライン Linux `--fir` ビルドでは従来の自己鍵付き `FIR2` 素 x86 ラッパーは使われず、Tier 1 の 64 スロット computed-goto 強化ポリモーフィック VM + MBA v2（20M mod-LCG ループで `v1.4.3` の `24×` から `5.7×` へ高速化）へコンパイルされます。クライアント内の鍵埋め込みゼロや機密コードゼロが必要な場合は Tier 2（`--external-key` / `--fir-lease` / WASM `--fir-shield`）または Tier 3（`--fir-enclave`）を選択してください。
 
 ---
 
 ## よくある質問（FAQ）
 
 ### Q. `judeccaFIR` は本当に Rust 0% ですか？
-**はい。** `v1.4.6` の `judeccaFIR` スタンドアロン・バイナリ（再現検証のため全ユーザーで同一）に対するフォレンジック検証結果は以下の通りです。
+**はい。** `v1.4.7` の `judeccaFIR` スタンドアロン・バイナリ（再現検証のため全ユーザーで同一）に対するフォレンジック検証結果は以下の通りです。
 
 | 検証項目 | 結果 |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` のみ |
 | `nm -C` による Rust シンボル検出（`std::`, `core::`, `alloc::`, `panicking`） | **0**（純粋な `judecca_fn_*` 関数 `865` 個） |
 | `strings` による Rust 痕跡検出（`rustc`, `library/std`, `cargo`, `.rs:`） | **0** |
-| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `1188366f0b4e0016f01fe47a05d7b48db0678a7f25e6a9a50a59c1925c367eab` |
+| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `2c14165585ccbd1c5c7af766c1ee00f8833e5b9f91ddf31372171ffedc108a4c` |
 | トラップテスト（`rustc` / `cargo` を `exit 99` スタブに置換） | **呼び出し 0 回 — 全ビルド成功** |
 
 外部ホストへの依存はシステムの C コンパイラ／リンカ（GCC や Clang などの `cc` + `libc`）です。ネイティブ Linux の `--fir` および `--with-stdlib` ビルドではコードを一時 C ファイル（`0600`）へローワリングして `cc` でコンパイル・リンクします（`--fir` では `-fno-ident -Wl,--build-id=none` を付与）。セルフホスト再ビルドでは薄い OS 境界ドライバ（`runtime/*.c`）をリンクします。歴史的な Rust ステージ 0 シードは出自証明のため [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) ブランチにアーカイブされています。
@@ -366,7 +392,7 @@ GitHub Linguist は公式辞書に登録された拡張子のみを集計しま�
 - **[Troubleshooting & FAQ](docs/Troubleshooting-and-FAQ.md)** — よくあるエラー（`E1001`, `E2001`, 終了コード `5`）の即効解決集
 - **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — `.jds`, `.jai`, `.jud`, `.j9`, Ghost ステルス、`word u64;`
 - **[Personal Forge (`FIRF1`)](docs/Personal-Forge.md)** — ビルダー固有 256-bit シード、二層 `.j9` 封印、`--forge-state`
-- **[FIR2 Shield & Server Lease (`FIRL:`)](docs/FIR2-Shield-and-Server-Lease.md)** — Speck128 VM、Linux/Windows `.exe`、2-of-2 サーバーリース
+- **[3 層セキュリティ・リース V3・リモート・エンクレーブ](docs/FIR2-Shield-and-Server-Lease.md)** — Tier 1 Poly-VM + MBA v2、Tier 2 `FIR3` / X25519 リース V3 / WASM `JWE3`、Tier 3 `--fir-enclave` RPC
 - **[Stdlib: `f64`, FS, Sockets & GUI](docs/Stdlib-f64-and-GUI.md)** — 純粋 `.jds` 60 FPS GUI（`examples/galaga.jds`）、`f64` AOT、FS & TCP
 - **[Tools, IDE & Self-Hosting](docs/Tools-and-IDE.md)** — VS Code 拡張機能、JSON 診断、Web Studio、ブートストラップ
 
