@@ -181,6 +181,15 @@ static int firl_web_parse_hex32_strict(const char *hex, uint8_t out[32]) {
     return 0;
 }
 
+/* Derive 32-byte .firsrv v3 enclave verification key from master_key:
+ * HMAC-SHA256(master_key, "JUDECCA-ENCLAVE-SIGN-V3\0" (24B)). */
+static void firl_web_derive_enclave_sign_key(const uint8_t master_key[32], uint8_t out[32]) {
+    static const uint8_t label[24] = {
+        'J','U','D','E','C','C','A','-','E','N','C','L','A','V','E','-','S','I','G','N','-','V','3',0
+    };
+    fir_2fa_hmac_sha256(master_key, 32u, label, sizeof(label), out);
+}
+
 static int firl_web_rand_bytes(uint8_t *dst, size_t len) {
     if (!dst || len == 0) return -1;
     int fd = open("/dev/urandom", O_RDONLY);
@@ -1010,13 +1019,16 @@ static void firl_web_send_json(int fd, int status, const char *reason,
  *   - Requires valid "bin_id" (64-hex -> 32B, 400 if missing/invalid)
  *   - Requires valid "proof" (64-hex -> 32B, 403 if missing/invalid)
  *   - Verifies constant-time HMAC-SHA256(proof_secret,
- *       "JUDECCA-WEB-LEASE-V3\0" (21B) || nonce_le8 || bin_id[32] || proof_origin)
+ *       domain_label[domain_len] || nonce_le8 || bin_id[32] || proof_origin)
+ *     where POST /lease uses "JUDECCA-WEB-LEASE-V3\0" (21B)
+ *       and POST /rpc   uses "JUDECCA-WEB-RPC-V3\0"   (19B).
  *   - Consumes single-use challenge nonce (403 on invalid/reused/expired)
  * Returns 0 on success (writing bin_id[32]), -1 after sending the HTTP error response.
  */
 static int firl_web_auth_v3(FirlWebState *st, int cfd, const char *cors_allow,
                             const char *origin_hdr, const char *req_body,
                             uint64_t client_key, time_t now,
+                            const char *domain_label, size_t domain_len,
                             uint8_t out_bin_id[32]) {
     uint64_t nonce = 0;
     if (!firl_web_parse_json_u64(req_body, "nonce", &nonce)) {
@@ -1056,20 +1068,21 @@ static int firl_web_auth_v3(FirlWebState *st, int cfd, const char *cors_allow,
         : st->allowed_origin;
     size_t origin_len = strlen(proof_origin);
     uint8_t msg[640];
-    if (origin_len > sizeof(msg) - 61u) {
+    if (!domain_label || domain_len == 0u || domain_len > 64u ||
+        origin_len > sizeof(msg) - (domain_len + 40u)) {
         fir_2fa_memzero(req_mac, sizeof(req_mac));
         firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL, "{\"error\":\"invalid_proof\"}");
         return -1;
     }
-    memcpy(msg, "JUDECCA-WEB-LEASE-V3\0", 21u);
+    memcpy(msg, domain_label, domain_len);
     for (int k = 0; k < 8; k++) {
-        msg[21 + k] = (uint8_t)((nonce >> (k * 8)) & 0xffu);
+        msg[domain_len + (size_t)k] = (uint8_t)((nonce >> (k * 8)) & 0xffu);
     }
-    memcpy(msg + 29u, out_bin_id, 32u);
-    memcpy(msg + 61u, proof_origin, origin_len);
+    memcpy(msg + domain_len + 8u, out_bin_id, 32u);
+    memcpy(msg + domain_len + 40u, proof_origin, origin_len);
 
     uint8_t expected_mac[32];
-    fir_2fa_hmac_sha256(st->proof_secret, 32u, msg, 61u + origin_len, expected_mac);
+    fir_2fa_hmac_sha256(st->proof_secret, 32u, msg, domain_len + 40u + origin_len, expected_mac);
     int proof_ok = fir_2fa_ct_eq(expected_mac, req_mac, 32u);
     fir_2fa_memzero(msg, sizeof(msg));
     fir_2fa_memzero(expected_mac, sizeof(expected_mac));
@@ -1326,7 +1339,8 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
 
     if (strcmp(method, "POST") == 0 && strcmp(path, "/lease") == 0) {
         uint8_t bin_id[32];
-        if (firl_web_auth_v3(st, cfd, cors_allow, origin_hdr, req_body, client_key, now, bin_id) != 0) {
+        if (firl_web_auth_v3(st, cfd, cors_allow, origin_hdr, req_body, client_key, now,
+                             "JUDECCA-WEB-LEASE-V3\0", 21u, bin_id) != 0) {
             return;
         }
 
@@ -1357,7 +1371,8 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
 
     if (strcmp(method, "POST") == 0 && strcmp(path, "/rpc") == 0) {
         uint8_t bin_id[32];
-        if (firl_web_auth_v3(st, cfd, cors_allow, origin_hdr, req_body, client_key, now, bin_id) != 0) {
+        if (firl_web_auth_v3(st, cfd, cors_allow, origin_hdr, req_body, client_key, now,
+                             "JUDECCA-WEB-RPC-V3\0", 19u, bin_id) != 0) {
             return;
         }
 
@@ -1449,6 +1464,11 @@ int cmd_firl_web_serve(int argc, char **argv) {
     memset(proof_buf, 0, sizeof(proof_buf));
     int have_cli_proof = 0;
     int cli_proof_overflow = 0;
+    char enclave_sign_key_buf[256];
+    memset(enclave_sign_key_buf, 0, sizeof(enclave_sign_key_buf));
+    int have_cli_enclave_key = 0;
+    int cli_enclave_key_overflow = 0;
+    int allow_unsigned_enclave = 0;
     const char *enclave_files[64];
     size_t num_enclave_files = 0;
     const char *enclave_dirs[16];
@@ -1476,6 +1496,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
             if (num_enclave_files >= 64u) {
                 fir_2fa_memzero(key_buf, sizeof(key_buf));
                 fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
                 fprintf(stderr, "firl-web-serve: too many --enclave arguments (max 64)\n");
                 return 2;
             }
@@ -1485,6 +1506,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
             if (num_enclave_dirs >= 16u) {
                 fir_2fa_memzero(key_buf, sizeof(key_buf));
                 fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
                 fprintf(stderr, "firl-web-serve: too many --enclave-dir arguments (max 16)\n");
                 return 2;
             }
@@ -1495,12 +1517,14 @@ int cmd_firl_web_serve(int argc, char **argv) {
             if (!firl_web_parse_u32(farg, &fid)) {
                 fir_2fa_memzero(key_buf, sizeof(key_buf));
                 fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
                 fprintf(stderr, "firl-web-serve: invalid --allow-fn '%s' (expected u32)\n", farg);
                 return 2;
             }
             if (num_allow_fns >= FIRL_WEB_MAX_ALLOW_FNS) {
                 fir_2fa_memzero(key_buf, sizeof(key_buf));
                 fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
                 fprintf(stderr, "firl-web-serve: too many --allow-fn arguments (max %d)\n",
                         FIRL_WEB_MAX_ALLOW_FNS);
                 return 2;
@@ -1536,17 +1560,36 @@ int cmd_firl_web_serve(int argc, char **argv) {
             }
             fir_2fa_memzero(parg, plen);
             have_cli_proof = 1;
+        } else if (strcmp(argv[i], "--enclave-sign-key-hex") == 0 && i + 1 < argc) {
+            char *karg = argv[++i];
+            size_t klen = strlen(karg);
+            if (klen < sizeof(enclave_sign_key_buf)) {
+                memcpy(enclave_sign_key_buf, karg, klen + 1u);
+                cli_enclave_key_overflow = 0;
+            } else {
+                enclave_sign_key_buf[0] = '\0';
+                cli_enclave_key_overflow = 1;
+            }
+            fir_2fa_memzero(karg, klen);
+            have_cli_enclave_key = 1;
+        } else if (strcmp(argv[i], "--allow-unsigned-enclave") == 0) {
+            allow_unsigned_enclave = 1;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+            fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             printf("Usage: firl-web-serve [--bind 127.0.0.1] [--port 9460] --origin <https://app.example.com> "
                    "[--allow-wildcard-origin] [--trust-proxy-header <hdr>] [--ttl 5] [--rate-limit 20] "
                    "[--key-hex <32-or-64-hex> | --key-file <path>] [--proof-secret <64-hex>] "
-                   "[--enclave <file.firsrv>] [--enclave-dir <dir>] [--allow-fn <u32>]\n");
+                   "[--enclave <file.firsrv>] [--enclave-dir <dir>] "
+                   "[--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] "
+                   "[--allow-fn <u32>]\n"
+                   "  --allow-fn <u32>: restrict RPC to listed fn_id(s) (narrowing intersection allowlist with public exports)\n");
             return 0;
         } else if (argv[i][0] == '-') {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+            fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             fprintf(stderr, "firl-web-serve: unknown or incomplete option '%s'\n", argv[i]);
             return 2;
         }
@@ -1555,12 +1598,14 @@ int cmd_firl_web_serve(int argc, char **argv) {
     if (port <= 0 || port > 65535) {
         fir_2fa_memzero(key_buf, sizeof(key_buf));
         fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+        fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
         fprintf(stderr, "firl-web-serve: invalid port %d\n", port);
         return 2;
     }
     if (rate_limit < 1) {
         fir_2fa_memzero(key_buf, sizeof(key_buf));
         fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+        fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
         fprintf(stderr, "firl-web-serve: --rate-limit must be >= 1\n");
         return 2;
     }
@@ -1570,6 +1615,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     if (!bind_str || inet_pton(AF_INET, bind_str, &bind_in) != 1) {
         fir_2fa_memzero(key_buf, sizeof(key_buf));
         fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+        fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
         fprintf(stderr, "firl-web-serve: invalid --bind IPv4 address '%s'\n", bind_str ? bind_str : "");
         return 2;
     }
@@ -1580,6 +1626,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
         } else {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+            fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             fprintf(stderr, "firl-web-serve: --origin <http(s)://host[:port]> is required "
                             "(or pass --origin '*' --allow-wildcard-origin)\n");
             return 2;
@@ -1589,12 +1636,14 @@ int cmd_firl_web_serve(int argc, char **argv) {
         if (!allow_wildcard_origin) {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+            fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             fprintf(stderr, "firl-web-serve: wildcard --origin '*' is forbidden without --allow-wildcard-origin\n");
             return 2;
         }
     } else if (!firl_web_origin_is_valid_syntax(origin)) {
         fir_2fa_memzero(key_buf, sizeof(key_buf));
         fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+        fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
         fprintf(stderr, "firl-web-serve: invalid --origin syntax '%s' (expected http(s)://host[:port])\n", origin);
         return 2;
     }
@@ -1602,6 +1651,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     if (trust_proxy_header && !firl_web_header_name_is_valid(trust_proxy_header)) {
         fir_2fa_memzero(key_buf, sizeof(key_buf));
         fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+        fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
         fprintf(stderr, "firl-web-serve: invalid --trust-proxy-header '%s'\n", trust_proxy_header);
         return 2;
     }
@@ -1609,6 +1659,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     if (cli_key_overflow) {
         fir_2fa_memzero(key_buf, sizeof(key_buf));
         fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+        fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
         fprintf(stderr, "firl-web-serve: --key-hex must be 32 or 64 hex characters\n");
         return 2;
     }
@@ -1616,12 +1667,14 @@ int cmd_firl_web_serve(int argc, char **argv) {
         if (firl_web_read_key_file(key_file, key_buf, sizeof(key_buf)) != 0) {
             fir_2fa_memzero(key_buf, sizeof(key_buf));
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+            fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             return 2;
         }
     } else if (!have_cli_key) {
         const char *env_k = getenv("FIRL_KEY_HEX");
         if (!env_k || env_k[0] == '\0') {
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+            fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             fprintf(stderr, "firl-web-serve: missing key; supply --key-hex <32-or-64-hex>, "
                             "--key-file <path>, or FIRL_KEY_HEX\n");
             return 2;
@@ -1629,6 +1682,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
         size_t elen = strlen(env_k);
         if (elen >= sizeof(key_buf)) {
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+            fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             fprintf(stderr, "firl-web-serve: FIRL_KEY_HEX must be 32 or 64 hex characters\n");
             return 2;
         }
@@ -1640,6 +1694,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     if (firl_web_parse_master_key_256(key_buf, master_key) != 0) {
         fir_2fa_memzero(key_buf, sizeof(key_buf));
         fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+        fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
         fir_2fa_memzero(master_key, sizeof(master_key));
         fprintf(stderr, "firl-web-serve: invalid key (expected 32 or 64 hex characters)\n");
         return 2;
@@ -1651,6 +1706,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     if (have_cli_proof) {
         if (cli_proof_overflow || firl_web_parse_hex32_strict(proof_buf, proof_secret) != 0) {
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+            fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             fir_2fa_memzero(proof_secret, sizeof(proof_secret));
             fir_2fa_memzero(master_key, sizeof(master_key));
             fprintf(stderr, "firl-web-serve: --proof-secret must be 64 hex characters\n");
@@ -1661,6 +1717,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
         if (env_p && env_p[0] != '\0') {
             if (firl_web_parse_hex32_strict(env_p, proof_secret) != 0) {
                 fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
                 fir_2fa_memzero(proof_secret, sizeof(proof_secret));
                 fir_2fa_memzero(master_key, sizeof(master_key));
                 fprintf(stderr, "firl-web-serve: FIRL_PROOF_SECRET must be 64 hex characters\n");
@@ -1669,6 +1726,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
         } else {
             if (firl_web_rand_bytes(proof_secret, sizeof(proof_secret)) != 0) {
                 fir_2fa_memzero(proof_buf, sizeof(proof_buf));
+                fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
                 fir_2fa_memzero(proof_secret, sizeof(proof_secret));
                 fir_2fa_memzero(master_key, sizeof(master_key));
                 fprintf(stderr, "firl-web-serve: fatal: failed to generate proof secret from /dev/urandom\n");
@@ -1679,8 +1737,42 @@ int cmd_firl_web_serve(int argc, char **argv) {
     }
     fir_2fa_memzero(proof_buf, sizeof(proof_buf));
 
+    uint8_t enclave_verify_key[32];
+    memset(enclave_verify_key, 0, sizeof(enclave_verify_key));
+    int has_enclave_key = 0;
+    if (have_cli_enclave_key) {
+        if (cli_enclave_key_overflow ||
+            firl_web_parse_hex32_strict(enclave_sign_key_buf, enclave_verify_key) != 0) {
+            fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
+            fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
+            fir_2fa_memzero(proof_secret, sizeof(proof_secret));
+            fir_2fa_memzero(master_key, sizeof(master_key));
+            fprintf(stderr, "firl-web-serve: --enclave-sign-key-hex must be 64 hex characters\n");
+            return 2;
+        }
+        has_enclave_key = 1;
+    } else {
+        const char *env_esk = getenv("FIRL_ENCLAVE_KEY_HEX");
+        if (env_esk && env_esk[0] != '\0') {
+            if (firl_web_parse_hex32_strict(env_esk, enclave_verify_key) != 0) {
+                fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
+                fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
+                fir_2fa_memzero(proof_secret, sizeof(proof_secret));
+                fir_2fa_memzero(master_key, sizeof(master_key));
+                fprintf(stderr, "firl-web-serve: FIRL_ENCLAVE_KEY_HEX must be 64 hex characters\n");
+                return 2;
+            }
+            has_enclave_key = 1;
+        } else {
+            firl_web_derive_enclave_sign_key(master_key, enclave_verify_key);
+            has_enclave_key = 1;
+        }
+    }
+    fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
+
     const char *proxy_secret_env = getenv("FIRL_PROXY_SECRET");
     if (proxy_secret_env && strlen(proxy_secret_env) >= 256u) {
+        fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
         fir_2fa_memzero(proof_secret, sizeof(proof_secret));
         fir_2fa_memzero(master_key, sizeof(master_key));
         fprintf(stderr, "firl-web-serve: FIRL_PROXY_SECRET exceeds maximum length (255 bytes)\n");
@@ -1689,6 +1781,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
 
     FirlWebState *st = (FirlWebState *)calloc(1, sizeof(FirlWebState));
     if (!st) {
+        fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
         fir_2fa_memzero(proof_secret, sizeof(proof_secret));
         fir_2fa_memzero(master_key, sizeof(master_key));
         fprintf(stderr, "firl-web-serve: out of memory\n");
@@ -1702,8 +1795,11 @@ int cmd_firl_web_serve(int argc, char **argv) {
 
     fir_enclave_store_init(&st->enclaves);
     for (size_t i = 0; i < num_enclave_files; i++) {
-        if (fir_enclave_load_file(&st->enclaves, enclave_files[i]) != 0) {
+        if (fir_enclave_load_file(&st->enclaves, enclave_files[i],
+                                  has_enclave_key ? enclave_verify_key : NULL,
+                                  allow_unsigned_enclave) != 0) {
             fprintf(stderr, "firl-web-serve: failed to load enclave '%s'\n", enclave_files[i]);
+            fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
             fir_enclave_store_free(&st->enclaves);
             fir_2fa_memzero(st, sizeof(*st));
             free(st);
@@ -1711,14 +1807,18 @@ int cmd_firl_web_serve(int argc, char **argv) {
         }
     }
     for (size_t i = 0; i < num_enclave_dirs; i++) {
-        if (fir_enclave_load_dir(&st->enclaves, enclave_dirs[i]) < 0) {
+        if (fir_enclave_load_dir(&st->enclaves, enclave_dirs[i],
+                                 has_enclave_key ? enclave_verify_key : NULL,
+                                 allow_unsigned_enclave) < 0) {
             fprintf(stderr, "firl-web-serve: failed to load enclave dir '%s'\n", enclave_dirs[i]);
+            fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
             fir_enclave_store_free(&st->enclaves);
             fir_2fa_memzero(st, sizeof(*st));
             free(st);
             return 2;
         }
     }
+    fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
 
     st->secret_salt = firl_web_rand64();
     snprintf(st->allowed_origin, sizeof(st->allowed_origin), "%s", origin);

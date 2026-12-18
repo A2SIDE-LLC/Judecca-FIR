@@ -1747,11 +1747,11 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s forge-unbind <in> <out> --seed <64-hex>\n"
         "  %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n"
         "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] -o <out>\n"
-        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--external-key] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex>] [--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
+        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--external-key] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex>] [--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>] [--enclave-sign-key-hex <64-hex>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
         "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>]\n"
         "  %s stdlib-table <seed-hex>\n"
         "  %s firl-keygen\n"
-        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32>] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--max-requests N]\n"
+        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32> (restrict RPC to listed fn_id(s), intersection with public exports)] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] [--max-requests N]\n"
         "  %s check <file> [--json]\n"
         "  %s fmt <file> [-w|--write]\n"
         "  %s init <dir>\n"
@@ -1859,11 +1859,13 @@ int main(int argc, char **argv) {
     char tfa_totp_buf[64];
     char cli_seed_buf[128];
     char cli_fir_key_buf[256];
+    char cli_enclave_sign_key_buf[256];
     int cli_secret_overflow = 0;
     memset(tfa_pin_buf, 0, sizeof(tfa_pin_buf));
     memset(tfa_totp_buf, 0, sizeof(tfa_totp_buf));
     memset(cli_seed_buf, 0, sizeof(cli_seed_buf));
     memset(cli_fir_key_buf, 0, sizeof(cli_fir_key_buf));
+    memset(cli_enclave_sign_key_buf, 0, sizeof(cli_enclave_sign_key_buf));
     char sym_dict_tmp[512];
     char fbind_tmp[512];
     char fbind_dir[512];
@@ -1932,6 +1934,7 @@ int main(int argc, char **argv) {
                     fir_2fa_memzero(tfa_totp_buf, sizeof(tfa_totp_buf));
                     fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                     fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                    fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
                     fprintf(stderr, "error: --seed requires a 64-hex argument\n");
                     return 2;
                 }
@@ -1956,6 +1959,18 @@ int main(int argc, char **argv) {
                 fir_2fa_memzero(karg, klen);
                 filtered_argv[fa++] = flag_arg;
                 filtered_argv[fa++] = cli_fir_key_buf;
+            } else if (strcmp(argv[i], "--enclave-sign-key-hex") == 0 && i + 1 < argc) {
+                char *flag_arg = argv[i++];
+                char *karg = argv[i];
+                size_t klen = strlen(karg);
+                if (klen < sizeof(cli_enclave_sign_key_buf)) {
+                    memcpy(cli_enclave_sign_key_buf, karg, klen + 1u);
+                } else {
+                    cli_secret_overflow = 1;
+                }
+                fir_2fa_memzero(karg, klen);
+                filtered_argv[fa++] = flag_arg;
+                filtered_argv[fa++] = cli_enclave_sign_key_buf;
             } else {
                 if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
                     embed_out_path = argv[i + 1];
@@ -1985,6 +2000,7 @@ int main(int argc, char **argv) {
             fir_2fa_memzero(tfa_totp_buf, sizeof(tfa_totp_buf));
             fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
             fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+            fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
             fprintf(stderr, "error: CLI secret argument exceeds maximum length\n");
             return 2;
         }
@@ -1993,6 +2009,7 @@ int main(int argc, char **argv) {
             fir_2fa_memzero(tfa_totp_buf, sizeof(tfa_totp_buf));
             fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
             fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+            fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
             fprintf(stderr, "error: --2fa-local and --2fa-discord cannot be used together\n");
             return 2;
         }
@@ -2012,6 +2029,7 @@ int main(int argc, char **argv) {
             fir_2fa_memzero(tfa_totp_buf, sizeof(tfa_totp_buf));
             fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
             fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+            fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
             fprintf(stderr, "error: input is @judecca-forge-bound; supply --seed, --2fa-local, or --2fa-discord\n");
             return 1;
         }
@@ -2023,6 +2041,7 @@ int main(int argc, char **argv) {
                 fir_2fa_memzero(tfa_totp_buf, sizeof(tfa_totp_buf));
                 fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                 fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
                 fprintf(stderr, "error: --seed / JUDECCA_FORGE_SEED must be 64 hex characters\n");
                 return 2;
             }
@@ -2036,6 +2055,7 @@ int main(int argc, char **argv) {
                 fir_2fa_memzero(tfa_totp_buf, sizeof(tfa_totp_buf));
                 fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                 fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
                 fprintf(stderr, "error: --2fa-local requires --pin <pin> (or JUDECCA_2FA_PIN) --totp <6-digit>\n");
                 return 1;
             }
@@ -2044,6 +2064,7 @@ int main(int argc, char **argv) {
                 fir_2fa_memzero(tfa_totp_buf, sizeof(tfa_totp_buf));
                 fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                 fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
                 fprintf(stderr, "error: --totp must be exactly 6 ASCII digits\n");
                 return 1;
             }
@@ -2056,6 +2077,7 @@ int main(int argc, char **argv) {
                 fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
                 fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                 fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
                 fprintf(stderr, "error: local 2FA verification failed (invalid PIN or TOTP)\n");
                 return 1;
             }
@@ -2069,6 +2091,7 @@ int main(int argc, char **argv) {
                 fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
                 fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                 fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
                 fprintf(stderr, "error: Discord 2FA approval denied or timed out\n");
                 return 1;
             }
@@ -2078,6 +2101,7 @@ int main(int argc, char **argv) {
             fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
             fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
             fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+            fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
             fprintf(stderr, "error: input is @judecca-forge-bound; supply --seed, --2fa-local, or --2fa-discord\n");
             return 1;
         }
@@ -2099,6 +2123,7 @@ int main(int argc, char **argv) {
                     fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
                     fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                     fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                    fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
                     fir_cleanup_tmp_file_and_dir(j9_tmp);
                     return 1;
                 }
@@ -2125,6 +2150,7 @@ int main(int argc, char **argv) {
                         fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
                         fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                         fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                        fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
                         fir_cleanup_tmp_file_and_dir(fbind_tmp);
                         fprintf(stderr, "error: forge-unbind failed\n");
                         return 1;
@@ -2145,6 +2171,7 @@ int main(int argc, char **argv) {
             if (fir_sym_dict_rewrite_file(filtered_argv[input_arg_idx], sym_dict_file,
                                           sym_dict_tmp, sizeof(sym_dict_tmp)) != 0) {
                 fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+                fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
                 fir_cleanup_tmp_file_and_dir(fbind_tmp);
                 fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
                 fprintf(stderr, "error: failed to apply --sym-dict %s\n", sym_dict_file);
@@ -2166,7 +2193,8 @@ int main(int argc, char **argv) {
                 strcmp(argv[i], "--fir-lease") == 0 || strcmp(argv[i], "--fir-key-hex") == 0 ||
                 strcmp(argv[i], "--key-hex") == 0 || strcmp(argv[i], "--external-key") == 0 ||
                 strcmp(argv[i], "--fir-enclave") == 0 || strcmp(argv[i], "--server-pub-hex") == 0 ||
-                strcmp(argv[i], "--enclave-out") == 0 || strcmp(argv[i], "--enclave-export") == 0) {
+                strcmp(argv[i], "--enclave-out") == 0 || strcmp(argv[i], "--enclave-export") == 0 ||
+                strcmp(argv[i], "--enclave-sign-key-hex") == 0) {
                 is_fir_mode = 1;
                 break;
             }
@@ -2181,6 +2209,7 @@ int main(int argc, char **argv) {
             fir_2fa_memzero(g_fir_shield_seed, sizeof(g_fir_shield_seed));
             g_fir_shield_seed_set = 0;
             fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+            fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
             if (frc == 0 && (embed_note_text || embed_note_file)) {
                 char web_wasm_path[512];
                 const char *target_bin = embed_out_path;
@@ -2207,6 +2236,7 @@ int main(int argc, char **argv) {
     }
     fir_2fa_memzero(g_fir_wasm_forge_seed, sizeof(g_fir_wasm_forge_seed));
     fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
+    fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
     if (strcmp(argv[1], "firl-web-serve") == 0 && argc >= 2) {
         return cmd_firl_web_serve(argc, argv);
     }

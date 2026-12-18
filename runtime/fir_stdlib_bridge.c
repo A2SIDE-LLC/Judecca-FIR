@@ -797,7 +797,8 @@ static int jud_try_compile_body_vm(
             continue;
         }
         if (t->kind == JTOK_NUM) {
-            uint64_t v = t->num & word_mask;
+            int is_loop_bound = (i + 1 < end && toks[i + 1].kind == JTOK_HBRACE);
+            uint64_t v = is_loop_bound ? t->num : (t->num & word_mask);
             if (v == 0ULL) {
                 VM_OP(FPVM_PUSH_0);
             } else if (v == 1ULL) {
@@ -1461,10 +1462,15 @@ static int jud_emit_body_c99(
             continue;
         }
         if (t->kind == JTOK_NUM) {
+            int is_loop_bound = (i + 1 < end && toks[i + 1].kind == JTOK_HBRACE);
+            uint64_t v = is_loop_bound ? t->num : (t->num & word_mask);
             if (shield) {
                 sb_append_cstr(out, "    FIR_PUSH(");
-                jud_sb_append_masked_u64(out, shield, t->num & word_mask);
+                jud_sb_append_masked_u64(out, shield, v);
                 sb_append_cstr(out, ");\n");
+            } else if (is_loop_bound) {
+                sb_appendf(out, "    FIR_PUSH(0x%llxULL);\n",
+                           (unsigned long long)v);
             } else {
                 sb_appendf(out, "    FIR_PUSH((0x%llxULL & 0x%llxULL));\n",
                            (unsigned long long)t->num, (unsigned long long)word_mask);
@@ -2814,7 +2820,8 @@ static int fir_compile_enclave_bundle(
     int server_port,
     const uint8_t server_pub[32],
     int print_result,
-    const char *export_csv
+    const char *export_csv,
+    const uint8_t *sign_key
 ) {
     if (!in_path || !in_path[0] || !out_firsrv || !out_firsrv[0] ||
         !out_client_c || !out_client_c[0] || !bin_id || !server_pub ||
@@ -3178,7 +3185,7 @@ static int fir_compile_enclave_bundle(
         }
     }
 
-    if (fir_enclave_write_file(out_firsrv, bin_id, enc_fns, enc_count, bc_blob, bc_total) != 0) {
+    if (fir_enclave_write_file(out_firsrv, bin_id, enc_fns, enc_count, bc_blob, bc_total, sign_key) != 0) {
         fprintf(stderr, "fir-enclave: failed writing enclave bundle %s\n", out_firsrv);
         goto cleanup;
     }
@@ -3190,8 +3197,9 @@ static int fir_compile_enclave_bundle(
         bin_id_hex[i * 2 + 1] = hex_digits[bin_id[i] & 0xFu];
     }
     bin_id_hex[64] = '\0';
-    fprintf(stderr, "enclave bundle: %s (%u functions, %u public, bin_id=%s)\n",
-            out_firsrv, (unsigned)enc_count, (unsigned)pub_count, bin_id_hex);
+    fprintf(stderr, "enclave bundle: %s (%u functions, %u public, %s, bin_id=%s)\n",
+            out_firsrv, (unsigned)enc_count, (unsigned)pub_count,
+            sign_key ? "signed=v3" : "unsigned=v2", bin_id_hex);
 
     /* Build standalone C11 client tail (after fir_emit_x25519_aead_c) */
     sb_append_cstr(&client_tail, "\n");

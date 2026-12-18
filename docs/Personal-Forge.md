@@ -2,7 +2,7 @@
 
 **Personal Forge** binds your sealed `.j9` source files and `--with-stdlib` hostcall layouts to a **256-bit cryptographic seed** (`64` hex characters) — with **0% Rust** required.
 
-## How `FIRF1` Works in `judeccaFIR 1.4.8`
+## How `FIRF1` Works in `judeccaFIR 1.4.9`
 
 Using **Speck128/128-CTR** + **keyed HMAC-SHA256** nonces (since `v1.4.3`, replacing FNV-1a) + **SplitMix64** (implemented in pure JUDECCA inside `compiler-self/fir_forge_self.jud`):
 1. **Dual-Layer `.j9` Sealing (`forge-seal` / `forge-unseal`)**: Encrypts your real source inside invisible Unicode Variation Selectors (`U+FE00..U+FE0F`) authenticated by a 64-bit MAC, while leaving a valid runnable decoy on the surface. `build` and `run` automatically unseal `.j9` inputs (silently compiling the decoy when the seed is missing or wrong).

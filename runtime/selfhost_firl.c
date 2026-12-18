@@ -171,17 +171,27 @@ static void firl_derive_bin_key(const uint8_t master_key[32], const uint8_t bin_
     fir_2fa_memzero(msg, sizeof(msg));
 }
 
-/* Derive per-binary 32-byte key for --external-key (domain-separated from --fir-lease):
- * HMAC-SHA256(exec_key, "JUDECCA-EXT-KEY-V3\0" (19B) || bin_id[32]). */
-static void firl_derive_ext_key(const uint8_t exec_key[32], const uint8_t bin_id[32], uint8_t k_bin_out[32]) {
+/* Derive per-binary 32-byte execution key K_ext for --external-key at build time
+ * (domain-separated from --fir-lease so customers never receive the input master key):
+ * K_ext = HMAC-SHA256(input_key, "JUDECCA-EXT-KEY-V3\0" (19B) || bin_id[32]). */
+static void firl_derive_ext_key(const uint8_t input_key[32], const uint8_t bin_id[32], uint8_t k_ext_out[32]) {
     static const uint8_t label[19] = {
         'J','U','D','E','C','C','A','-','E','X','T','-','K','E','Y','-','V','3',0
     };
     uint8_t msg[51];
     memcpy(msg, label, 19u);
     memcpy(msg + 19u, bin_id, 32u);
-    fir_2fa_hmac_sha256(exec_key, 32u, msg, 51u, k_bin_out);
+    fir_2fa_hmac_sha256(input_key, 32u, msg, 51u, k_ext_out);
     fir_2fa_memzero(msg, sizeof(msg));
+}
+
+/* Derive 32-byte .firsrv v3 enclave signing/verification key from a 32-byte master key:
+ * HMAC-SHA256(key32, "JUDECCA-ENCLAVE-SIGN-V3\0" (24B)). */
+static void firl_derive_enclave_sign_key(const uint8_t key32[32], uint8_t out[32]) {
+    static const uint8_t label[24] = {
+        'J','U','D','E','C','C','A','-','E','N','C','L','A','V','E','-','S','I','G','N','-','V','3',0
+    };
+    fir_2fa_hmac_sha256(key32, 32u, label, sizeof(label), out);
 }
 
 /* Generate unique 32-byte bin_id = SHA-256(in_bytes || 16B urandom). */
@@ -430,6 +440,12 @@ typedef struct {
     const char *tokens_file;
     int allow_unbound;
     int has_wildcard;
+    int file_wildcard_warned;
+    int have_file_stat;
+    time_t file_mtime_sec;
+    long file_mtime_nsec;
+    off_t file_size;
+    ino_t file_ino;
 } FirlAuthConfig;
 
 typedef struct {
@@ -697,7 +713,8 @@ static int firl_auth_scan_file(
     size_t *out_count,
     int *out_has_wildcard,
     int *out_has_unbound,
-    int *out_has_malformed
+    int *out_has_malformed,
+    struct stat *out_stat
 ) {
     if (out_count) *out_count = 0u;
     if (out_has_wildcard) *out_has_wildcard = 0;
@@ -714,6 +731,7 @@ static int firl_auth_scan_file(
         close(fd);
         return -1;
     }
+    if (out_stat) *out_stat = st;
 
     size_t flen = (size_t)st.st_size;
     uint8_t *buf = (uint8_t *)malloc(flen + 1u);
@@ -787,7 +805,7 @@ static int firl_auth_scan_file(
 }
 
 static int firl_auth_verify(
-    const FirlAuthConfig *cfg,
+    FirlAuthConfig *cfg,
     const uint8_t *req_tok,
     size_t req_len,
     const uint8_t req_bin_id[32]
@@ -800,8 +818,35 @@ static int firl_auth_verify(
         }
     }
     if (cfg->tokens_file && cfg->tokens_file[0]) {
+        int file_has_wildcard = 0;
+        struct stat st;
+        memset(&st, 0, sizeof(st));
         int fmatch = firl_auth_scan_file(cfg->tokens_file, req_tok, req_len, req_bin_id,
-                                         cfg->allow_unbound, NULL, NULL, NULL, NULL);
+                                         cfg->allow_unbound, NULL, &file_has_wildcard, NULL, NULL, &st);
+        if (fmatch >= 0) {
+            int changed = (!cfg->have_file_stat ||
+                           cfg->file_mtime_sec != st.st_mtim.tv_sec ||
+                           cfg->file_mtime_nsec != st.st_mtim.tv_nsec ||
+                           cfg->file_size != st.st_size ||
+                           cfg->file_ino != st.st_ino);
+            if (changed) {
+                cfg->have_file_stat = 1;
+                cfg->file_mtime_sec = st.st_mtim.tv_sec;
+                cfg->file_mtime_nsec = st.st_mtim.tv_nsec;
+                cfg->file_size = st.st_size;
+                cfg->file_ino = st.st_ino;
+                cfg->file_wildcard_warned = 0;
+            }
+            if (file_has_wildcard) {
+                if (!cfg->file_wildcard_warned) {
+                    fprintf(stderr, "[firl-serve] warning: wildcard @* token loaded from tokens file\n");
+                    fflush(stderr);
+                    cfg->file_wildcard_warned = 1;
+                }
+            } else {
+                cfg->file_wildcard_warned = 0;
+            }
+        }
         if (fmatch == 1) {
             matched = 1;
         }
@@ -954,7 +999,7 @@ static int firl_v3_handle_frame(
     const uint8_t srv_priv[32],
     const uint8_t srv_pub[32],
     const uint8_t *master_key,
-    const FirlAuthConfig *auth_cfg,
+    FirlAuthConfig *auth_cfg,
     const FirEnclaveStore *enclave_store,
     const FirlFnAllowlist *allow_fns,
     uint8_t *resp_out,
@@ -1137,19 +1182,42 @@ done:
     return rc;
 }
 
+static void firl_serve_print_usage(FILE *out, const char *prog) {
+    fprintf(out,
+        "Usage: %s firl-serve --bind <addr:port> "
+        "[--key-hex <64-hex> | FIRL_KEY_HEX] "
+        "[--server-key-hex <64-hex> | FIRL_SERVER_KEY_HEX] "
+        "(--user-token <tok@bin_id> | --user-tokens-file <path> | FIRL_USER_TOKENS) "
+        "[--allow-unbound-tokens] [--allow-fn <u32>] "
+        "[--enclave <file.firsrv>] [--enclave-dir <dir>] "
+        "[--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] "
+        "[--max-requests N] [--rate-limit N]\n"
+        "  --allow-fn <u32>: restrict RPC to listed fn_id(s) (intersection with public exports)\n",
+        prog);
+}
+
 static int cmd_firl_serve(int argc, char **argv) {
     const char *bind_spec = NULL;
     char key_hex_buf[256];
     char srv_key_hex_buf[256];
+    char enclave_sign_key_hex_buf[256];
     memset(key_hex_buf, 0, sizeof(key_hex_buf));
     memset(srv_key_hex_buf, 0, sizeof(srv_key_hex_buf));
+    memset(enclave_sign_key_hex_buf, 0, sizeof(enclave_sign_key_hex_buf));
     int have_master_key_hex = 0;
     int master_key_overflow = 0;
     int have_srv_key_hex = 0;
     int srv_key_overflow = 0;
+    int have_enclave_sign_key_hex = 0;
+    int enclave_sign_key_overflow = 0;
+    int allow_unsigned_enclave = 0;
     long max_requests = 0;
     long rate_limit = 30;
     int have_enclave_opt = 0;
+    const char *enclave_files[64];
+    size_t num_enclave_files = 0u;
+    const char *enclave_dirs[16];
+    size_t num_enclave_dirs = 0u;
     int exit_rc = 1;
 
     FirlAuthConfig auth_cfg;
@@ -1162,10 +1230,13 @@ static int cmd_firl_serve(int argc, char **argv) {
     fir_enclave_store_init(&enclave_store);
 
     uint8_t master_key[32];
+    uint8_t enclave_verify_key[32];
     uint8_t srv_priv[32];
     uint8_t srv_pub[32];
     int has_master_key = 0;
+    int has_enclave_key = 0;
     memset(master_key, 0, sizeof(master_key));
+    memset(enclave_verify_key, 0, sizeof(enclave_verify_key));
     memset(srv_priv, 0, sizeof(srv_priv));
     memset(srv_pub, 0, sizeof(srv_pub));
 
@@ -1235,21 +1306,39 @@ static int cmd_firl_serve(int argc, char **argv) {
             }
             allow_fns.ids[allow_fns.count++] = fid;
         } else if (strcmp(argv[i], "--enclave") == 0 && i + 1 < argc) {
-            const char *epath = argv[++i];
-            if (fir_enclave_load_file(&enclave_store, epath) != 0) {
-                fprintf(stderr, "firl-serve: failed to load enclave file: %s\n", epath);
-                exit_rc = 1;
+            if (num_enclave_files >= 64u) {
+                fprintf(stderr, "firl-serve: too many --enclave entries (max 64)\n");
+                exit_rc = 2;
                 goto cleanup;
             }
+            enclave_files[num_enclave_files++] = argv[++i];
             have_enclave_opt = 1;
         } else if (strcmp(argv[i], "--enclave-dir") == 0 && i + 1 < argc) {
-            const char *edir = argv[++i];
-            if (fir_enclave_load_dir(&enclave_store, edir) < 0) {
-                fprintf(stderr, "firl-serve: failed to load enclave directory: %s\n", edir);
-                exit_rc = 1;
+            if (num_enclave_dirs >= 16u) {
+                fprintf(stderr, "firl-serve: too many --enclave-dir entries (max 16)\n");
+                exit_rc = 2;
                 goto cleanup;
             }
+            enclave_dirs[num_enclave_dirs++] = argv[++i];
             have_enclave_opt = 1;
+        } else if (strcmp(argv[i], "--enclave-sign-key-hex") == 0 && i + 1 < argc) {
+            char *karg = argv[++i];
+            size_t klen = strlen(karg);
+            if (klen < sizeof(enclave_sign_key_hex_buf)) {
+                memcpy(enclave_sign_key_hex_buf, karg, klen + 1u);
+                enclave_sign_key_overflow = 0;
+            } else {
+                enclave_sign_key_hex_buf[0] = '\0';
+                enclave_sign_key_overflow = 1;
+            }
+            fir_2fa_memzero(karg, klen);
+            have_enclave_sign_key_hex = 1;
+        } else if (strcmp(argv[i], "--allow-unsigned-enclave") == 0) {
+            allow_unsigned_enclave = 1;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            firl_serve_print_usage(stdout, argv[0]);
+            exit_rc = 0;
+            goto cleanup;
         } else if (strcmp(argv[i], "--max-requests") == 0 && i + 1 < argc) {
             max_requests = strtol(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--ttl") == 0 && i + 1 < argc) {
@@ -1278,6 +1367,11 @@ static int cmd_firl_serve(int argc, char **argv) {
     }
     if (srv_key_overflow) {
         fprintf(stderr, "firl-serve: --server-key-hex must be 64 hex characters\n");
+        exit_rc = 2;
+        goto cleanup;
+    }
+    if (enclave_sign_key_overflow) {
+        fprintf(stderr, "firl-serve: --enclave-sign-key-hex must be 64 hex characters\n");
         exit_rc = 2;
         goto cleanup;
     }
@@ -1328,15 +1422,7 @@ static int cmd_firl_serve(int argc, char **argv) {
     }
 
     if (!bind_spec || (!have_master_key_hex && !have_enclave_opt)) {
-        fprintf(stderr,
-            "Usage: %s firl-serve --bind <addr:port> "
-            "[--key-hex <64-hex> | FIRL_KEY_HEX] "
-            "[--server-key-hex <64-hex> | FIRL_SERVER_KEY_HEX] "
-            "(--user-token <tok@bin_id> | --user-tokens-file <path> | FIRL_USER_TOKENS) "
-            "[--allow-unbound-tokens] [--allow-fn <u32>] "
-            "[--enclave <file.firsrv>] [--enclave-dir <dir>] "
-            "[--max-requests N] [--rate-limit N]\n",
-            argv[0]);
+        firl_serve_print_usage(stderr, argv[0]);
         exit_rc = 2;
         goto cleanup;
     }
@@ -1359,9 +1445,11 @@ static int cmd_firl_serve(int argc, char **argv) {
     int file_has_unbound = 0;
     int file_has_malformed = 0;
     if (auth_cfg.tokens_file && auth_cfg.tokens_file[0]) {
+        struct stat tok_st;
+        memset(&tok_st, 0, sizeof(tok_st));
         if (firl_auth_scan_file(auth_cfg.tokens_file, NULL, 0u, NULL, auth_cfg.allow_unbound,
                                 &file_token_count, &file_has_wildcard,
-                                &file_has_unbound, &file_has_malformed) < 0) {
+                                &file_has_unbound, &file_has_malformed, &tok_st) < 0) {
             fprintf(stderr, "firl-serve: failed to read --user-tokens-file: %s\n", auth_cfg.tokens_file);
             exit_rc = 2;
             goto cleanup;
@@ -1377,8 +1465,14 @@ static int cmd_firl_serve(int argc, char **argv) {
             exit_rc = 2;
             goto cleanup;
         }
+        auth_cfg.have_file_stat = 1;
+        auth_cfg.file_mtime_sec = tok_st.st_mtim.tv_sec;
+        auth_cfg.file_mtime_nsec = tok_st.st_mtim.tv_nsec;
+        auth_cfg.file_size = tok_st.st_size;
+        auth_cfg.file_ino = tok_st.st_ino;
         if (file_has_wildcard) {
             auth_cfg.has_wildcard = 1;
+            auth_cfg.file_wildcard_warned = 1;
         }
     }
     if (auth_cfg.static_count == 0u && file_token_count == 0u) {
@@ -1386,6 +1480,11 @@ static int cmd_firl_serve(int argc, char **argv) {
             "error: at least one user token is required (--user-token, --user-tokens-file, or FIRL_USER_TOKENS)\n");
         exit_rc = 2;
         goto cleanup;
+    }
+    if (auth_cfg.allow_unbound) {
+        fprintf(stderr,
+            "[firl-serve] warning: --allow-unbound-tokens enabled; bare tokens can access any bin_id\n");
+        fflush(stderr);
     }
     if (auth_cfg.has_wildcard) {
         fprintf(stderr,
@@ -1401,6 +1500,53 @@ static int cmd_firl_serve(int argc, char **argv) {
         has_master_key = 1;
     }
     fir_2fa_memzero(key_hex_buf, sizeof(key_hex_buf));
+
+    if (have_enclave_sign_key_hex) {
+        if (firl_parse_hex32_quiet(enclave_sign_key_hex_buf,
+                                   strlen(enclave_sign_key_hex_buf),
+                                   enclave_verify_key) != 0) {
+            fprintf(stderr, "firl-serve: --enclave-sign-key-hex must be 64 hex characters\n");
+            exit_rc = 2;
+            goto cleanup;
+        }
+        has_enclave_key = 1;
+    } else {
+        const char *env_esk = getenv("FIRL_ENCLAVE_KEY_HEX");
+        if (env_esk && env_esk[0] != '\0') {
+            if (firl_parse_hex32_quiet(env_esk, strlen(env_esk), enclave_verify_key) != 0) {
+                fprintf(stderr, "firl-serve: FIRL_ENCLAVE_KEY_HEX must be 64 hex characters\n");
+                exit_rc = 2;
+                goto cleanup;
+            }
+            has_enclave_key = 1;
+        } else if (has_master_key) {
+            firl_derive_enclave_sign_key(master_key, enclave_verify_key);
+            has_enclave_key = 1;
+        } else {
+            has_enclave_key = 0;
+        }
+    }
+    fir_2fa_memzero(enclave_sign_key_hex_buf, sizeof(enclave_sign_key_hex_buf));
+
+    for (size_t i = 0; i < num_enclave_files; i++) {
+        if (fir_enclave_load_file(&enclave_store, enclave_files[i],
+                                  has_enclave_key ? enclave_verify_key : NULL,
+                                  allow_unsigned_enclave) != 0) {
+            fprintf(stderr, "firl-serve: failed to load enclave file: %s\n", enclave_files[i]);
+            exit_rc = 2;
+            goto cleanup;
+        }
+    }
+    for (size_t i = 0; i < num_enclave_dirs; i++) {
+        if (fir_enclave_load_dir(&enclave_store, enclave_dirs[i],
+                                 has_enclave_key ? enclave_verify_key : NULL,
+                                 allow_unsigned_enclave) < 0) {
+            fprintf(stderr, "firl-serve: failed to load enclave directory: %s\n", enclave_dirs[i]);
+            exit_rc = 2;
+            goto cleanup;
+        }
+    }
+    fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
 
     if (have_srv_key_hex) {
         if (parse_seed32_hex(srv_key_hex_buf, srv_priv) != 0) {
@@ -1725,10 +1871,12 @@ cleanup:
     fir_enclave_store_free(&enclave_store);
     fir_2fa_memzero(&auth_cfg, sizeof(auth_cfg));
     fir_2fa_memzero(master_key, sizeof(master_key));
+    fir_2fa_memzero(enclave_verify_key, sizeof(enclave_verify_key));
     fir_2fa_memzero(srv_priv, sizeof(srv_priv));
     fir_2fa_memzero(srv_pub, sizeof(srv_pub));
     fir_2fa_memzero(key_hex_buf, sizeof(key_hex_buf));
     fir_2fa_memzero(srv_key_hex_buf, sizeof(srv_key_hex_buf));
+    fir_2fa_memzero(enclave_sign_key_hex_buf, sizeof(enclave_sign_key_hex_buf));
     return exit_rc;
 }
 
@@ -1960,25 +2108,15 @@ static int firl_write_fir3_runner_c(
             "    if (c >= 'A' && c <= 'F') return c - 'A' + 10;\n"
             "    return -1;\n"
             "}\n"
-            "static int fir3_obtain_key(uint8_t k_bin_out[32]) {\n"
-            "    static const uint8_t lbl[19] = {\n"
-            "        'J','U','D','E','C','C','A','-','E','X','T','-','K','E','Y','-','V','3',0\n"
-            "    };\n"
+            "static int fir3_obtain_key(uint8_t k_ext_out[32]) {\n"
             "    const char *ek = getenv(\"FIR_EXEC_KEY\");\n"
             "    if (!ek || strlen(ek) != 64u) return 0;\n"
-            "    uint8_t key32[32];\n"
             "    for (int i = 0; i < 32; i++) {\n"
             "        int hi = fir3_hex_val(ek[i * 2]);\n"
             "        int lo = fir3_hex_val(ek[i * 2 + 1]);\n"
-            "        if (hi < 0 || lo < 0) { _fx_memzero(key32, sizeof(key32)); return 0; }\n"
-            "        key32[i] = (uint8_t)((hi << 4) | lo);\n"
+            "        if (hi < 0 || lo < 0) { _fx_memzero(k_ext_out, 32u); return 0; }\n"
+            "        k_ext_out[i] = (uint8_t)((hi << 4) | lo);\n"
             "    }\n"
-            "    uint8_t msg[51];\n"
-            "    memcpy(msg, lbl, 19u);\n"
-            "    memcpy(msg + 19u, FIR3_BIN_ID, 32u);\n"
-            "    _fx_hmac_sha256(key32, 32u, msg, 51u, k_bin_out);\n"
-            "    _fx_memzero(key32, sizeof(key32));\n"
-            "    _fx_memzero(msg, sizeof(msg));\n"
             "    return 1;\n"
             "}\n\n"
         );
@@ -2128,14 +2266,18 @@ static int cmd_build_fir(int argc, char **argv) {
     const char *entry_fn = NULL;
     char key_hex_buf[256];
     char server_pub_hex_buf[256];
+    char enclave_sign_key_hex_buf[256];
     char cli_seed_buf[128];
     memset(key_hex_buf, 0, sizeof(key_hex_buf));
     memset(server_pub_hex_buf, 0, sizeof(server_pub_hex_buf));
+    memset(enclave_sign_key_hex_buf, 0, sizeof(enclave_sign_key_hex_buf));
     memset(cli_seed_buf, 0, sizeof(cli_seed_buf));
     int have_key_hex = 0;
     int key_hex_overflow = 0;
     int have_server_pub_hex = 0;
     int server_pub_overflow = 0;
+    int have_enclave_sign_key_hex = 0;
+    int enclave_sign_key_overflow = 0;
     int have_cli_seed = 0;
     const char *web_out_dir = NULL;
     int fir_mode = 0;
@@ -2147,6 +2289,7 @@ static int cmd_build_fir(int argc, char **argv) {
 
     uint8_t key32[32];
     uint8_t k_bin[32];
+    uint8_t enclave_sign_key[32];
     uint8_t server_pub[32];
     uint8_t bin_id[32];
     uint8_t nonce12[12];
@@ -2157,6 +2300,7 @@ static int cmd_build_fir(int argc, char **argv) {
     uint8_t shares[72];
     memset(key32, 0, sizeof(key32));
     memset(k_bin, 0, sizeof(k_bin));
+    memset(enclave_sign_key, 0, sizeof(enclave_sign_key));
     memset(server_pub, 0, sizeof(server_pub));
     memset(bin_id, 0, sizeof(bin_id));
     memset(nonce12, 0, sizeof(nonce12));
@@ -2198,6 +2342,18 @@ static int cmd_build_fir(int argc, char **argv) {
             enclave_out = argv[++i];
         } else if (strcmp(argv[i], "--enclave-export") == 0 && i + 1 < argc) {
             enclave_export = argv[++i];
+        } else if (strcmp(argv[i], "--enclave-sign-key-hex") == 0 && i + 1 < argc) {
+            char *karg = argv[++i];
+            size_t klen = strlen(karg);
+            if (klen < sizeof(enclave_sign_key_hex_buf)) {
+                memcpy(enclave_sign_key_hex_buf, karg, klen + 1u);
+                enclave_sign_key_overflow = 0;
+            } else {
+                enclave_sign_key_hex_buf[0] = '\0';
+                enclave_sign_key_overflow = 1;
+            }
+            fir_2fa_memzero(karg, klen);
+            have_enclave_sign_key_hex = 1;
         } else if (strcmp(argv[i], "--server-pub-hex") == 0 && i + 1 < argc) {
             const char *parg = argv[++i];
             size_t plen = strlen(parg);
@@ -2256,6 +2412,11 @@ static int cmd_build_fir(int argc, char **argv) {
         exit_rc = 2;
         goto cleanup;
     }
+    if (enclave_sign_key_overflow) {
+        fprintf(stderr, "error: --enclave-sign-key-hex must be 64 hex characters\n");
+        exit_rc = 2;
+        goto cleanup;
+    }
 
     /* WASM32 target dispatch (unchanged) */
     {
@@ -2308,7 +2469,7 @@ static int cmd_build_fir(int argc, char **argv) {
         fprintf(stderr,
             "Usage: %s build <in> -o <out> [--fir] [--external-key] "
             "[--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex>] "
-            "[--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>]] "
+            "[--fir-enclave <host:port> --server-pub-hex <64-hex> --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>] [--enclave-sign-key-hex <64-hex>]] "
             "[--with-stdlib] [--print-result] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32]\n",
             argv[0]);
         exit_rc = 2;
@@ -2430,17 +2591,69 @@ static int cmd_build_fir(int argc, char **argv) {
             char tmp_client_c[512];
             snprintf(tmp_client_c, sizeof(tmp_client_c), "%s/client.c", tmp_dir);
 
-            if (fir_compile_enclave_bundle(
-                    in_path,
-                    enclave_out,
-                    tmp_client_c,
-                    bin_id,
-                    enc_host,
-                    (int)enc_port,
-                    server_pub,
-                    print_result,
-                    enclave_export
-                ) != 0) {
+            int generated_enclave_sign_key = 0;
+            if (have_enclave_sign_key_hex) {
+                if (firl_parse_hex32_quiet(enclave_sign_key_hex_buf,
+                                           strlen(enclave_sign_key_hex_buf),
+                                           enclave_sign_key) != 0) {
+                    fprintf(stderr, "error: --enclave-sign-key-hex must be 64 hex characters\n");
+                    rmdir(tmp_dir);
+                    exit_rc = 2;
+                    goto cleanup;
+                }
+            } else {
+                const char *env_esk = getenv("FIRL_ENCLAVE_KEY_HEX");
+                if (env_esk && env_esk[0] != '\0') {
+                    if (firl_parse_hex32_quiet(env_esk, strlen(env_esk), enclave_sign_key) != 0) {
+                        fprintf(stderr, "error: FIRL_ENCLAVE_KEY_HEX must be 64 hex characters\n");
+                        rmdir(tmp_dir);
+                        exit_rc = 2;
+                        goto cleanup;
+                    }
+                } else {
+                    const char *kh = have_key_hex ? key_hex_buf : getenv("FIR_KEY_HEX");
+                    if (!kh || kh[0] == '\0') {
+                        kh = getenv("FIRL_KEY_HEX");
+                    }
+                    if (kh && kh[0] != '\0') {
+                        if (parse_seed32_hex(kh, key32) != 0) {
+                            rmdir(tmp_dir);
+                            exit_rc = 2;
+                            goto cleanup;
+                        }
+                        firl_derive_enclave_sign_key(key32, enclave_sign_key);
+                        fir_2fa_memzero(key32, sizeof(key32));
+                    } else {
+                        firl_fill_random(enclave_sign_key, sizeof(enclave_sign_key));
+                        generated_enclave_sign_key = 1;
+                    }
+                }
+            }
+            fir_2fa_memzero(enclave_sign_key_hex_buf, sizeof(enclave_sign_key_hex_buf));
+
+            int brc = fir_compile_enclave_bundle(
+                in_path,
+                enclave_out,
+                tmp_client_c,
+                bin_id,
+                enc_host,
+                (int)enc_port,
+                server_pub,
+                print_result,
+                enclave_export,
+                enclave_sign_key
+            );
+            if (brc == 0 && generated_enclave_sign_key) {
+                char esk_hex[65];
+                if (fir_2fa_hex_encode(enclave_sign_key, sizeof(enclave_sign_key),
+                                       esk_hex, sizeof(esk_hex)) == 0) {
+                    fprintf(stderr, "FIRL_ENCLAVE_KEY_HEX=%s\n", esk_hex);
+                    fflush(stderr);
+                }
+                fir_2fa_memzero(esk_hex, sizeof(esk_hex));
+            }
+            fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+            if (brc != 0) {
                 firl_wipe_and_unlink(tmp_client_c);
                 rmdir(tmp_dir);
                 exit_rc = 1;
@@ -2481,6 +2694,7 @@ static int cmd_build_fir(int argc, char **argv) {
         memset(lease_host, 0, sizeof(lease_host));
         uint16_t lease_port = 0;
         int lease_mode = (lease_spec != NULL) ? 1 : 0;
+        int has_input_key = 0;
 
         if (lease_mode) {
             if (firl_parse_host_port(lease_spec, lease_host, sizeof(lease_host), &lease_port) != 0 || lease_port == 0) {
@@ -2513,23 +2727,14 @@ static int cmd_build_fir(int argc, char **argv) {
                 goto cleanup;
             }
         } else {
-            /* --external-key: 0 key bytes embedded in binary. */
+            /* --external-key: 0 key bytes embedded in binary; always emit derived per-binary K_ext. */
             const char *kh = have_key_hex ? key_hex_buf : getenv("FIR_KEY_HEX");
             if (kh && kh[0] != '\0') {
                 if (parse_seed32_hex(kh, key32) != 0) {
                     exit_rc = 2;
                     goto cleanup;
                 }
-            } else {
-                firl_fill_random(key32, sizeof(key32));
-                char gen_hex[65];
-                if (fir_2fa_hex_encode(key32, sizeof(key32), gen_hex, sizeof(gen_hex)) != 0) {
-                    exit_rc = 1;
-                    goto cleanup;
-                }
-                fprintf(stderr, "FIR_EXEC_KEY=%s\n", gen_hex);
-                fflush(stderr);
-                fir_2fa_memzero(gen_hex, sizeof(gen_hex));
+                has_input_key = 1;
             }
         }
 
@@ -2540,10 +2745,15 @@ static int cmd_build_fir(int argc, char **argv) {
 
         if (lease_mode) {
             firl_derive_bin_key(key32, bin_id, k_bin);
+            fir_2fa_memzero(key32, sizeof(key32));
         } else {
-            firl_derive_ext_key(key32, bin_id, k_bin);
+            if (has_input_key) {
+                firl_derive_ext_key(key32, bin_id, k_bin);
+                fir_2fa_memzero(key32, sizeof(key32));
+            } else {
+                firl_fill_random(k_bin, sizeof(k_bin));
+            }
         }
-        fir_2fa_memzero(key32, sizeof(key32));
         firl_fill_random(nonce12, sizeof(nonce12));
 
         enc_code = (uint8_t *)malloc(plain_len);
@@ -2555,6 +2765,17 @@ static int cmd_build_fir(int argc, char **argv) {
             fprintf(stderr, "FIR3 AEAD seal failed\n");
             exit_rc = 1;
             goto cleanup;
+        }
+        if (!lease_mode) {
+            char ext_hex[65];
+            if (fir_2fa_hex_encode(k_bin, sizeof(k_bin), ext_hex, sizeof(ext_hex)) != 0) {
+                fir_2fa_memzero(ext_hex, sizeof(ext_hex));
+                exit_rc = 1;
+                goto cleanup;
+            }
+            fprintf(stderr, "FIR_EXEC_KEY=%s\n", ext_hex);
+            fflush(stderr);
+            fir_2fa_memzero(ext_hex, sizeof(ext_hex));
         }
         fir_2fa_memzero(k_bin, sizeof(k_bin));
         fir_2fa_memzero(plain_code, plain_len);
@@ -2845,6 +3066,7 @@ cleanup:
     free(fir2_blob);
     fir_2fa_memzero(key32, sizeof(key32));
     fir_2fa_memzero(k_bin, sizeof(k_bin));
+    fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
     fir_2fa_memzero(server_pub, sizeof(server_pub));
     fir_2fa_memzero(bin_id, sizeof(bin_id));
     fir_2fa_memzero(nonce12, sizeof(nonce12));
@@ -2854,6 +3076,7 @@ cleanup:
     fir_2fa_memzero(shares, sizeof(shares));
     fir_2fa_memzero(key_hex_buf, sizeof(key_hex_buf));
     fir_2fa_memzero(server_pub_hex_buf, sizeof(server_pub_hex_buf));
+    fir_2fa_memzero(enclave_sign_key_hex_buf, sizeof(enclave_sign_key_hex_buf));
     fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
     fir_2fa_memzero(&guard_seed, sizeof(guard_seed));
     return exit_rc;

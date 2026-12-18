@@ -874,9 +874,10 @@ static int fir_emit_x25519_aead_c(FILE *fp) {
 
 #define FIR_ENCLAVE_MAGIC            "FSRV"
 #define FIR_ENCLAVE_VERSION_V1       1u
-#define FIR_ENCLAVE_VERSION          2u
+#define FIR_ENCLAVE_VERSION_V2       2u
+#define FIR_ENCLAVE_VERSION          3u
+#define FIR_ENCLAVE_MAC_LEN          32u
 #define FIR_ENCLAVE_HEADER_SIZE      44u
-#define FIR_ENCLAVE_FN_ENTRY_SIZE_V1 16u
 #define FIR_ENCLAVE_FN_ENTRY_SIZE    20u
 #define FIR_ENCLAVE_FLAG_PUBLIC      1u
 #define FIR_ENCLAVE_ERR_FORBIDDEN    (-3)
@@ -976,58 +977,117 @@ static int fir_enclave_validate_fns(const FirEnclaveFn *fns, uint32_t fn_count, 
     return 0;
 }
 
+static const char FIR_ENCLAVE_V3_DOMAIN[] = "JUDECCA-FIRSRV-V3"; /* 18 bytes incl. NUL */
+_Static_assert(sizeof(FIR_ENCLAVE_V3_DOMAIN) == 18u, "FIRSRV v3 domain must be 18 bytes");
+
+static int fir_enclave_v3_compute_mac(
+    const uint8_t key[32],
+    const uint8_t *payload,
+    size_t payload_len,
+    uint8_t out_mac[FIR_ENCLAVE_MAC_LEN]
+) {
+    if (!key || !out_mac || (payload_len > 0u && !payload)) return -1;
+    if (payload_len > FIR_ENCLAVE_MAX_FILE_SIZE) return -1;
+
+    size_t total = sizeof(FIR_ENCLAVE_V3_DOMAIN) + payload_len;
+    uint8_t *buf = (uint8_t *)malloc(total);
+    if (!buf) return -1;
+
+    memcpy(buf, FIR_ENCLAVE_V3_DOMAIN, sizeof(FIR_ENCLAVE_V3_DOMAIN));
+    if (payload_len > 0u) {
+        memcpy(buf + sizeof(FIR_ENCLAVE_V3_DOMAIN), payload, payload_len);
+    }
+    fir_2fa_hmac_sha256(key, 32u, buf, total, out_mac);
+    fir_2fa_memzero(buf, total);
+    free(buf);
+    return 0;
+}
+
 FIR_X25519_MAYBE_UNUSED
-static int fir_enclave_write_file(const char *path, const uint8_t bin_id[32],
-                                  const FirEnclaveFn *fns, uint32_t fn_count,
-                                  const uint8_t *bc, size_t bc_total) {
+static int fir_enclave_write_file(
+    const char *path,
+    const uint8_t bin_id[32],
+    const FirEnclaveFn *fns,
+    uint32_t fn_count,
+    const uint8_t *bc,
+    size_t bc_total,
+    const uint8_t *sign_key /* 32 bytes -> signed v3; NULL -> unsigned v2 */
+) {
     if (!path || !path[0] || !bin_id) return -1;
     if (bc_total > 0u && !bc) return -1;
     if (fir_enclave_validate_fns(fns, fn_count, bc_total) != 0) return -1;
 
     size_t table_len = (size_t)fn_count * FIR_ENCLAVE_FN_ENTRY_SIZE;
+    size_t mac_len = (sign_key != NULL) ? FIR_ENCLAVE_MAC_LEN : 0u;
     if (bc_total > FIR_ENCLAVE_MAX_FILE_SIZE) return -1;
-    if (FIR_ENCLAVE_HEADER_SIZE + table_len > FIR_ENCLAVE_MAX_FILE_SIZE - bc_total) return -1;
+    if (FIR_ENCLAVE_HEADER_SIZE + table_len + mac_len > FIR_ENCLAVE_MAX_FILE_SIZE - bc_total) {
+        return -1;
+    }
 
-    uint8_t hdr[FIR_ENCLAVE_HEADER_SIZE];
-    memcpy(hdr, FIR_ENCLAVE_MAGIC, 4u);
-    fir_x25519_store_le32(hdr + 4u, FIR_ENCLAVE_VERSION);
-    memcpy(hdr + 8u, bin_id, 32u);
-    fir_x25519_store_le32(hdr + 40u, fn_count);
+    size_t payload_len = FIR_ENCLAVE_HEADER_SIZE + table_len + bc_total;
+    uint8_t *payload = (uint8_t *)malloc(payload_len);
+    if (!payload) return -1;
 
-    uint8_t *tbl = NULL;
-    if (table_len > 0u) {
-        tbl = (uint8_t *)malloc(table_len);
-        if (!tbl) return -1;
-        for (uint32_t i = 0; i < fn_count; i++) {
-            uint8_t *p = tbl + (size_t)i * FIR_ENCLAVE_FN_ENTRY_SIZE;
-            fir_x25519_store_le32(p + 0u,  fns[i].fn_id);
-            fir_x25519_store_le16(p + 4u,  fns[i].nargs);
-            fir_x25519_store_le16(p + 6u,  fns[i].nlocals);
-            fir_x25519_store_le32(p + 8u,  fns[i].bc_off);
-            fir_x25519_store_le32(p + 12u, fns[i].bc_len);
-            fir_x25519_store_le32(p + 16u, fns[i].flags);
+    uint32_t ver = (sign_key != NULL) ? FIR_ENCLAVE_VERSION : FIR_ENCLAVE_VERSION_V2;
+    memcpy(payload, FIR_ENCLAVE_MAGIC, 4u);
+    fir_x25519_store_le32(payload + 4u, ver);
+    memcpy(payload + 8u, bin_id, 32u);
+    fir_x25519_store_le32(payload + 40u, fn_count);
+
+    for (uint32_t i = 0; i < fn_count; i++) {
+        uint8_t *p = payload + FIR_ENCLAVE_HEADER_SIZE + (size_t)i * FIR_ENCLAVE_FN_ENTRY_SIZE;
+        fir_x25519_store_le32(p + 0u,  fns[i].fn_id);
+        fir_x25519_store_le16(p + 4u,  fns[i].nargs);
+        fir_x25519_store_le16(p + 6u,  fns[i].nlocals);
+        fir_x25519_store_le32(p + 8u,  fns[i].bc_off);
+        fir_x25519_store_le32(p + 12u, fns[i].bc_len);
+        fir_x25519_store_le32(p + 16u, fns[i].flags);
+    }
+    if (bc_total > 0u) {
+        memcpy(payload + FIR_ENCLAVE_HEADER_SIZE + table_len, bc, bc_total);
+    }
+
+    uint8_t mac[FIR_ENCLAVE_MAC_LEN];
+    memset(mac, 0, sizeof(mac));
+    if (sign_key != NULL) {
+        if (fir_enclave_v3_compute_mac(sign_key, payload, payload_len, mac) != 0) {
+            fir_2fa_memzero(payload, payload_len);
+            free(payload);
+            fir_2fa_memzero(mac, sizeof(mac));
+            return -1;
         }
     }
 
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
-        free(tbl);
+        fir_2fa_memzero(payload, payload_len);
+        free(payload);
+        fir_2fa_memzero(mac, sizeof(mac));
         return -1;
     }
 
     int rc = 0;
     if (fchmod(fd, 0600) != 0) rc = -1;
-    if (rc == 0 && fir_enclave_write_all(fd, hdr, sizeof(hdr)) != 0) rc = -1;
-    if (rc == 0 && table_len > 0u && fir_enclave_write_all(fd, tbl, table_len) != 0) rc = -1;
-    if (rc == 0 && bc_total > 0u && fir_enclave_write_all(fd, bc, bc_total) != 0) rc = -1;
+    if (rc == 0 && fir_enclave_write_all(fd, payload, payload_len) != 0) rc = -1;
+    if (rc == 0 && sign_key != NULL &&
+        fir_enclave_write_all(fd, mac, FIR_ENCLAVE_MAC_LEN) != 0) {
+        rc = -1;
+    }
     if (close(fd) != 0) rc = -1;
 
-    free(tbl);
+    fir_2fa_memzero(payload, payload_len);
+    free(payload);
+    fir_2fa_memzero(mac, sizeof(mac));
     return rc;
 }
 
 FIR_X25519_MAYBE_UNUSED
-static int fir_enclave_load_file(FirEnclaveStore *st, const char *path) {
+static int fir_enclave_load_file(
+    FirEnclaveStore *st,
+    const char *path,
+    const uint8_t *verify_key, /* 32 bytes or NULL */
+    int allow_unsigned_v2      /* 0 = fail-closed; 1 = allow unsigned v2 with warning */
+) {
     if (!st || !path || !path[0]) return -1;
 
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -1051,6 +1111,7 @@ static int fir_enclave_load_file(FirEnclaveStore *st, const char *path) {
         return -1;
     }
     if (fir_enclave_read_all(fd, raw, file_len) != 0) {
+        fir_2fa_memzero(raw, file_len);
         free(raw);
         close(fd);
         return -1;
@@ -1058,54 +1119,104 @@ static int fir_enclave_load_file(FirEnclaveStore *st, const char *path) {
     close(fd);
 
     if (memcmp(raw, FIR_ENCLAVE_MAGIC, 4u) != 0) {
-        free(raw);
-        return -1;
-    }
-    uint32_t ver = fir_x25519_load_le32(raw + 4u);
-    size_t entry_size = 0u;
-    if (ver == FIR_ENCLAVE_VERSION_V1) {
-        entry_size = FIR_ENCLAVE_FN_ENTRY_SIZE_V1;
-    } else if (ver == FIR_ENCLAVE_VERSION) {
-        entry_size = FIR_ENCLAVE_FN_ENTRY_SIZE;
-    } else {
+        fir_2fa_memzero(raw, file_len);
         free(raw);
         return -1;
     }
 
-    uint32_t fn_count = fir_x25519_load_le32(raw + 40u);
-    if (fn_count > FIR_ENCLAVE_MAX_FNS) {
+    uint32_t ver = fir_x25519_load_le32(raw + 4u);
+    if (ver != FIR_ENCLAVE_VERSION_V2 && ver != FIR_ENCLAVE_VERSION) {
+        fprintf(stderr, "enclave error: legacy .firsrv v1 is rejected (rebuild with v1.4.9+)\n");
+        fir_2fa_memzero(raw, file_len);
         free(raw);
         return -1;
     }
-    size_t table_len = (size_t)fn_count * entry_size;
-    if (file_len < FIR_ENCLAVE_HEADER_SIZE + table_len) {
+
+    size_t payload_len = file_len;
+    if (ver == FIR_ENCLAVE_VERSION_V2) {
+        if (verify_key != NULL || !allow_unsigned_v2) {
+            fprintf(stderr,
+                    "enclave error: unsigned .firsrv v2 rejected (sign bundle as v3 or pass --allow-unsigned-enclave)\n");
+            fir_2fa_memzero(raw, file_len);
+            free(raw);
+            return -1;
+        }
+        fprintf(stderr, "[enclave] warning: loading unsigned .firsrv v2 (%s)\n", path);
+    } else { /* ver == FIR_ENCLAVE_VERSION (3u) */
+        if (verify_key == NULL) {
+            fprintf(stderr,
+                    "enclave error: signed .firsrv v3 requires a verification key (--enclave-sign-key-hex / FIRL_ENCLAVE_KEY_HEX / --key-hex)\n");
+            fir_2fa_memzero(raw, file_len);
+            free(raw);
+            return -1;
+        }
+        if (file_len < FIR_ENCLAVE_HEADER_SIZE + FIR_ENCLAVE_MAC_LEN) {
+            fprintf(stderr,
+                    "enclave error: .firsrv v3 HMAC-SHA256 verification failed (%s)\n", path);
+            fir_2fa_memzero(raw, file_len);
+            free(raw);
+            return -1;
+        }
+        payload_len = file_len - FIR_ENCLAVE_MAC_LEN;
+        uint8_t expected_mac[FIR_ENCLAVE_MAC_LEN];
+        if (fir_enclave_v3_compute_mac(verify_key, raw, payload_len, expected_mac) != 0) {
+            fir_2fa_memzero(expected_mac, sizeof(expected_mac));
+            fir_2fa_memzero(raw, file_len);
+            free(raw);
+            return -1;
+        }
+        int mac_ok = fir_2fa_ct_eq(expected_mac, raw + payload_len, FIR_ENCLAVE_MAC_LEN);
+        fir_2fa_memzero(expected_mac, sizeof(expected_mac));
+        if (!mac_ok) {
+            fprintf(stderr,
+                    "enclave error: .firsrv v3 HMAC-SHA256 verification failed (%s)\n", path);
+            fir_2fa_memzero(raw, file_len);
+            free(raw);
+            return -1;
+        }
+    }
+
+    uint32_t fn_count = fir_x25519_load_le32(raw + 40u);
+    if (fn_count > FIR_ENCLAVE_MAX_FNS) {
+        fir_2fa_memzero(raw, file_len);
+        free(raw);
+        return -1;
+    }
+    size_t table_len = (size_t)fn_count * FIR_ENCLAVE_FN_ENTRY_SIZE;
+    if (payload_len < FIR_ENCLAVE_HEADER_SIZE + table_len) {
+        fir_2fa_memzero(raw, file_len);
         free(raw);
         return -1;
     }
 
     size_t bc_start = FIR_ENCLAVE_HEADER_SIZE + table_len;
-    size_t bc_total = file_len - bc_start;
+    size_t bc_total = payload_len - bc_start;
+    if (FIR_ENCLAVE_HEADER_SIZE + table_len + bc_total != payload_len) {
+        fir_2fa_memzero(raw, file_len);
+        free(raw);
+        return -1;
+    }
 
     FirEnclaveFn *fns = NULL;
     if (fn_count > 0u) {
         fns = (FirEnclaveFn *)calloc(fn_count, sizeof(FirEnclaveFn));
         if (!fns) {
+            fir_2fa_memzero(raw, file_len);
             free(raw);
             return -1;
         }
         for (uint32_t i = 0; i < fn_count; i++) {
-            const uint8_t *p = raw + FIR_ENCLAVE_HEADER_SIZE + (size_t)i * entry_size;
+            const uint8_t *p = raw + FIR_ENCLAVE_HEADER_SIZE + (size_t)i * FIR_ENCLAVE_FN_ENTRY_SIZE;
             fns[i].fn_id   = fir_x25519_load_le32(p + 0u);
             fns[i].nargs   = fir_x25519_load_le16(p + 4u);
             fns[i].nlocals = fir_x25519_load_le16(p + 6u);
             fns[i].bc_off  = fir_x25519_load_le32(p + 8u);
             fns[i].bc_len  = fir_x25519_load_le32(p + 12u);
-            fns[i].flags   = (ver == FIR_ENCLAVE_VERSION_V1)
-                                 ? FIR_ENCLAVE_FLAG_PUBLIC
-                                 : fir_x25519_load_le32(p + 16u);
+            fns[i].flags   = fir_x25519_load_le32(p + 16u);
         }
         if (fir_enclave_validate_fns(fns, fn_count, bc_total) != 0) {
             free(fns);
+            fir_2fa_memzero(raw, file_len);
             free(raw);
             return -1;
         }
@@ -1116,6 +1227,7 @@ static int fir_enclave_load_file(FirEnclaveStore *st, const char *path) {
         bc = (uint8_t *)malloc(bc_total);
         if (!bc) {
             free(fns);
+            fir_2fa_memzero(raw, file_len);
             free(raw);
             return -1;
         }
@@ -1124,6 +1236,7 @@ static int fir_enclave_load_file(FirEnclaveStore *st, const char *path) {
 
     uint8_t bin_id[32];
     memcpy(bin_id, raw + 8u, 32u);
+    fir_2fa_memzero(raw, file_len);
     free(raw);
 
     /* Replace existing bundle if bin_id already loaded */
@@ -1162,7 +1275,12 @@ static int fir_enclave_load_file(FirEnclaveStore *st, const char *path) {
 }
 
 FIR_X25519_MAYBE_UNUSED
-static int fir_enclave_load_dir(FirEnclaveStore *st, const char *dir_path) {
+static int fir_enclave_load_dir(
+    FirEnclaveStore *st,
+    const char *dir_path,
+    const uint8_t *verify_key,
+    int allow_unsigned_v2
+) {
     if (!st || !dir_path || !dir_path[0]) return -1;
 
     DIR *d = opendir(dir_path);
@@ -1179,7 +1297,10 @@ static int fir_enclave_load_dir(FirEnclaveStore *st, const char *dir_path) {
         if (nlen <= 7u || strcmp(name + nlen - 7u, ".firsrv") != 0) continue;
 
         char full[4096];
-        if (dlen + (size_t)need_slash + nlen + 1u > sizeof(full)) continue;
+        if (dlen + (size_t)need_slash + nlen + 1u > sizeof(full)) {
+            closedir(d);
+            return -1;
+        }
         memcpy(full, dir_path, dlen);
         size_t pos = dlen;
         if (need_slash) full[pos++] = '/';
@@ -1187,9 +1308,11 @@ static int fir_enclave_load_dir(FirEnclaveStore *st, const char *dir_path) {
 
         struct stat sb;
         if (lstat(full, &sb) != 0 || !S_ISREG(sb.st_mode)) continue;
-        if (fir_enclave_load_file(st, full) == 0) {
-            loaded++;
+        if (fir_enclave_load_file(st, full, verify_key, allow_unsigned_v2) != 0) {
+            closedir(d);
+            return -1;
         }
+        loaded++;
     }
 
     closedir(d);
