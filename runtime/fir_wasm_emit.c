@@ -217,6 +217,20 @@ static int wasm_derive_forge_keys(uint64_t *out_key, uint64_t *out_forge_id) {
         fir_2fa_sha256_init(&ctx);
         fir_2fa_sha256_update(&ctx, DOM, sizeof(DOM) - 1u);
         fir_2fa_sha256_update(&ctx, (const uint8_t *)seed_str, strlen(seed_str));
+#if FIR_FORGE_PROFILE_ACTIVE
+        {
+            uint8_t fsalt[17];
+            uint64_t ws = (uint64_t)FIR_FORGE_WASM_SALT;
+            uint64_t s0 = (uint64_t)FIR_FORGE_SALT_0 ^ (uint64_t)FIR_FORGE_SALT_1;
+            for (int b = 0; b < 8; b++) {
+                fsalt[b] = (uint8_t)((ws >> (b * 8)) & 0xFFu);
+                fsalt[8 + b] = (uint8_t)((s0 >> (b * 8)) & 0xFFu);
+            }
+            fsalt[16] = (uint8_t)(FIR_FORGE_WASM_SPLIT_FAMILY & 0xFFu);
+            fir_2fa_sha256_update(&ctx, fsalt, sizeof(fsalt));
+            fir_2fa_memzero(fsalt, sizeof(fsalt));
+        }
+#endif
         fir_2fa_sha256_final(&ctx, digest);
         fir_2fa_memzero(&ctx, sizeof(ctx));
 
@@ -702,9 +716,46 @@ static void wcomp_emit_i64_const(WCompiler *c, WasmBuf *code, uint64_t val, int 
      */
     if (force_obfuscate || (c->fir_shield && val != 0ULL && val != 1ULL) || val >= 0x10000ULL) {
         uint64_t seq = (uint64_t)(++c->const_seq);
+#if FIR_FORGE_PROFILE_ACTIVE
+        uint64_t salt = (c->cur_func_salt ? c->cur_func_salt : c->forge_key) ^ (uint64_t)FIR_FORGE_WASM_SALT;
+        uint64_t k1 = wasm_splitmix64(salt ^ (seq * 0xbf58476d1ce4e5b9ULL));
+        uint64_t k2 = wasm_splitmix64(c->forge_key ^ (uint64_t)FIR_FORGE_WASM_SALT ^ k1 ^ (seq * 0x94d049bb133111ebULL));
+        if (c->fir_shield) {
+#if FIR_FORGE_WASM_SPLIT_FAMILY == 0
+            uint64_t m = k1;
+            (void)k2;
+            wasm_buf_push(code, 0x42); /* i64.const (val ^ m) */
+            wasm_buf_sleb64(code, (int64_t)(val ^ m));
+            wasm_buf_push(code, 0x42); /* i64.const m */
+            wasm_buf_sleb64(code, (int64_t)m);
+            wasm_buf_push(code, 0x85); /* i64.xor */
+#elif FIR_FORGE_WASM_SPLIT_FAMILY == 1
+            uint64_t m = k1;
+            (void)k2;
+            wasm_buf_push(code, 0x42); /* i64.const (val - m) */
+            wasm_buf_sleb64(code, (int64_t)(val - m));
+            wasm_buf_push(code, 0x42); /* i64.const m */
+            wasm_buf_sleb64(code, (int64_t)m);
+            wasm_buf_push(code, 0x7c); /* i64.add */
+#else
+            uint64_t m1 = k1;
+            uint64_t m2 = k2;
+            wasm_buf_push(code, 0x42); /* i64.const ((val ^ m1) - m2) */
+            wasm_buf_sleb64(code, (int64_t)((val ^ m1) - m2));
+            wasm_buf_push(code, 0x42); /* i64.const m2 */
+            wasm_buf_sleb64(code, (int64_t)m2);
+            wasm_buf_push(code, 0x7c); /* i64.add */
+            wasm_buf_push(code, 0x42); /* i64.const m1 */
+            wasm_buf_sleb64(code, (int64_t)m1);
+            wasm_buf_push(code, 0x85); /* i64.xor */
+#endif
+            return;
+        }
+#else
         uint64_t salt = c->cur_func_salt ? c->cur_func_salt : c->forge_key;
         uint64_t k1 = wasm_splitmix64(salt ^ (seq * 0xbf58476d1ce4e5b9ULL));
         uint64_t k2 = wasm_splitmix64(c->forge_key ^ k1 ^ (seq * 0x94d049bb133111ebULL));
+#endif
         if ((k1 & 1ULL) == 0ULL) {
             uint64_t enc = (val + k2) ^ k1;
             wasm_buf_push(code, 0x42); /* i64.const enc */

@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.4.11"
+#define JUDECCA_SELFHOST_VERSION "1.4.12"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -229,7 +229,17 @@ static void cli_emit_err_diag(
 }
 
 static int cmd_version(void) {
+#if FIR_FORGE_PROFILE_ACTIVE
+    printf("judeccaFIR %s (forge=%s, enc=F%d, ks=F%d, mba=F%d, guard=P%d)\n",
+           JUDECCA_SELFHOST_VERSION,
+           FIR_FORGE_FP_STR,
+           (int)(FIR_FORGE_ENC_FAMILY),
+           (int)(FIR_FORGE_KS_FAMILY),
+           (int)(FIR_FORGE_MBA_FAMILY),
+           (int)(FIR_FORGE_GUARD_ORDER));
+#else
     printf("judeccaFIR %s\n", JUDECCA_SELFHOST_VERSION);
+#endif
     return 0;
 }
 
@@ -457,11 +467,68 @@ static int cli_files_identical(const char *path_a, const char *path_b, size_t *o
     return eq;
 }
 
+static void cli_wipe_and_unlink(const char *path) {
+    if (!path || !path[0]) return;
+    int fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            uint8_t z[4096];
+            memset(z, 0, sizeof(z));
+            size_t rem = (size_t)st.st_size;
+            while (rem > 0u) {
+                size_t chunk = rem < sizeof(z) ? rem : sizeof(z);
+                ssize_t w = write(fd, z, chunk);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (w == 0) break;
+                rem -= (size_t)w;
+            }
+        }
+        close(fd);
+    }
+    unlink(path);
+}
+
+static int cli_write_file_0600_excl(const char *path, const uint8_t *data, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    if (fchmod(fd, 0600) != 0) {
+        close(fd);
+        unlink(path);
+        return -1;
+    }
+    size_t off = 0u;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            cli_wipe_and_unlink(path);
+            return -1;
+        }
+        if (w == 0) {
+            close(fd);
+            cli_wipe_and_unlink(path);
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    if (close(fd) != 0) {
+        cli_wipe_and_unlink(path);
+        return -1;
+    }
+    return 0;
+}
+
 static int cmd_selfc_build_standalone(int argc, char **argv) {
     if (argc < 1) {
         fprintf(stderr,
             "Usage: judecca-selfhost selfc build-standalone <output> "
-            "[--self-dir <dir>] [--driver-c <file>] [--work-dir <dir>]\n");
+            "[--self-dir <dir>] [--driver-c <file>] [--work-dir <dir>] "
+            "[--forge-seed <64-hex|auto>] [--key-out <path>] [--print-key-unsafe]\n");
         return 2;
     }
 
@@ -469,9 +536,21 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     const char *self_dir = "compiler-self";
     const char *driver_c = "runtime/selfhost_driver.c";
     const char *work_dir_arg = NULL;
+    const char *key_out_path = NULL;
+    int print_key_unsafe = 0;
+    char forge_seed_arg[128];
+    int have_forge_arg = 0;
+    int forge_arg_overflow = 0;
+    memset(forge_seed_arg, 0, sizeof(forge_seed_arg));
 
     for (int i = 1; i < argc; ) {
+        if (strcmp(argv[i], "--print-key-unsafe") == 0) {
+            print_key_unsafe = 1;
+            i += 1;
+            continue;
+        }
         if (i + 1 >= argc) {
+            fir_2fa_memzero(forge_seed_arg, sizeof(forge_seed_arg));
             fprintf(stderr, "missing value for option: %s\n", argv[i]);
             return 2;
         }
@@ -484,11 +563,83 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         } else if (strcmp(argv[i], "--work-dir") == 0) {
             work_dir_arg = argv[i + 1];
             i += 2;
+        } else if (strcmp(argv[i], "--key-out") == 0) {
+            key_out_path = argv[i + 1];
+            i += 2;
+        } else if (strcmp(argv[i], "--forge-seed") == 0) {
+            char *sarg = argv[i + 1];
+            size_t slen = strlen(sarg);
+            if (slen < sizeof(forge_seed_arg)) {
+                memcpy(forge_seed_arg, sarg, slen + 1u);
+                forge_arg_overflow = 0;
+            } else {
+                forge_seed_arg[0] = '\0';
+                forge_arg_overflow = 1;
+            }
+            fir_2fa_memzero(sarg, slen);
+            have_forge_arg = 1;
+            i += 2;
         } else {
+            fir_2fa_memzero(forge_seed_arg, sizeof(forge_seed_arg));
             fprintf(stderr, "unknown selfc build-standalone option: %s\n", argv[i]);
             return 2;
         }
     }
+
+    if (forge_arg_overflow) {
+        fir_2fa_memzero(forge_seed_arg, sizeof(forge_seed_arg));
+        fprintf(stderr, "error: --forge-seed exceeds maximum length\n");
+        return 2;
+    }
+
+    const char *forge_seed_src = have_forge_arg ? forge_seed_arg : NULL;
+    if (!forge_seed_src || !forge_seed_src[0]) {
+        const char *env_fs = getenv("JUDECCA_FORGE_COMPILER_SEED");
+        if (env_fs && env_fs[0]) {
+            forge_seed_src = env_fs;
+        }
+    }
+
+    int use_forge = 0;
+    int forge_auto = 0;
+    uint8_t forge_seed32[32];
+    char forge_seed_hex[65];
+    memset(forge_seed32, 0, sizeof(forge_seed32));
+    memset(forge_seed_hex, 0, sizeof(forge_seed_hex));
+
+    if (forge_seed_src && forge_seed_src[0]) {
+        use_forge = 1;
+        if (strcmp(forge_seed_src, "auto") == 0) {
+            forge_auto = 1;
+            if ((!key_out_path || !key_out_path[0]) && !print_key_unsafe) {
+                fir_2fa_memzero(forge_seed_arg, sizeof(forge_seed_arg));
+                fprintf(stderr,
+                    "error: --forge-seed auto requires --key-out <path> (mode 0600) "
+                    "or explicit --print-key-unsafe\n");
+                return 2;
+            }
+            if (fir_2fa_urandom(forge_seed32, sizeof(forge_seed32)) != 0) {
+                fir_2fa_memzero(forge_seed_arg, sizeof(forge_seed_arg));
+                fprintf(stderr, "error: failed to read random forge seed from /dev/urandom\n");
+                return 1;
+            }
+        } else {
+            if (!fir_2fa_is_valid_hex64(forge_seed_src) ||
+                parse_seed32_hex(forge_seed_src, forge_seed32) != 0) {
+                fir_2fa_memzero(forge_seed_arg, sizeof(forge_seed_arg));
+                fir_2fa_memzero(forge_seed32, sizeof(forge_seed32));
+                fprintf(stderr, "error: --forge-seed must be 64 hex characters or 'auto'\n");
+                return 2;
+            }
+        }
+        static const char HEX[] = "0123456789abcdef";
+        for (int i = 0; i < 32; i++) {
+            forge_seed_hex[i * 2]     = HEX[(forge_seed32[i] >> 4) & 0xFu];
+            forge_seed_hex[i * 2 + 1] = HEX[forge_seed32[i] & 0xFu];
+        }
+        forge_seed_hex[64] = '\0';
+    }
+    fir_2fa_memzero(forge_seed_arg, sizeof(forge_seed_arg));
 
     char temp_work[4096];
     int owned_temp = 0;
@@ -496,6 +647,8 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     if (!work) {
         snprintf(temp_work, sizeof(temp_work), "/tmp/judecca_selfhost_XXXXXX");
         if (!mkdtemp(temp_work)) {
+            fir_2fa_memzero(forge_seed32, sizeof(forge_seed32));
+            fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
             fprintf(stderr, "failed to create temporary work directory via mkdtemp\n");
             return 1;
         }
@@ -503,11 +656,14 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         work = temp_work;
         owned_temp = 1;
     } else if (cli_mkdir_p(work) != 0) {
+        fir_2fa_memzero(forge_seed32, sizeof(forge_seed32));
+        fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
         fprintf(stderr, "failed to create work directory %s\n", work);
         return 1;
     }
 
     char driver_o[4200];
+    char forge_hdr_path[4200];
     char b1_dir[4200];
     char b1_o[4300];
     char b1_exe[4200];
@@ -518,6 +674,7 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     char ext_o[4200];
 
     snprintf(driver_o, sizeof(driver_o), "%s/driver.o", work);
+    snprintf(forge_hdr_path, sizeof(forge_hdr_path), "%s/forge_profile.h", work);
     snprintf(b1_dir, sizeof(b1_dir), "%s/b1", work);
     snprintf(b1_o, sizeof(b1_o), "%s/b1/compiler.o", work);
     snprintf(b1_exe, sizeof(b1_exe), "%s/B1", work);
@@ -527,19 +684,125 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     snprintf(ext_dir, sizeof(ext_dir), "%s/ext", work);
     snprintf(ext_o, sizeof(ext_o), "%s/ext.o", work);
 
+    char forge_fp_hex[9];
+    memset(forge_fp_hex, 0, sizeof(forge_fp_hex));
+    int fp_enc_family = 0, fp_ks_family = 0, fp_mba_family = 0;
+    int fp_seal_family = 0, fp_guard_order = 0, fp_wasm_family = 0;
+
+    if (use_forge) {
+        uint8_t salt_bytes[32];
+        uint8_t d[32];
+        uint8_t fp_bytes[32];
+        static const uint8_t LBL_SALT[22]   = "JUDECCA-FORGE-SALT-V1";
+        static const uint8_t LBL_STRUCT[24] = "JUDECCA-FORGE-STRUCT-V1";
+        static const uint8_t LBL_FP[20]     = "JUDECCA-FORGE-FP-V1";
+        fir_2fa_hmac_sha256(forge_seed32, 32u, LBL_SALT, sizeof(LBL_SALT), salt_bytes);
+        fir_2fa_hmac_sha256(forge_seed32, 32u, LBL_STRUCT, sizeof(LBL_STRUCT), d);
+        fir_2fa_hmac_sha256(forge_seed32, 32u, LBL_FP, sizeof(LBL_FP), fp_bytes);
+        fir_2fa_memzero(forge_seed32, sizeof(forge_seed32));
+
+        uint64_t salt0 = fir_poly_vm_read_le64(salt_bytes + 0u);
+        uint64_t salt1 = fir_poly_vm_read_le64(salt_bytes + 8u);
+        uint64_t salt2 = fir_poly_vm_read_le64(salt_bytes + 16u);
+        uint64_t salt3 = fir_poly_vm_read_le64(salt_bytes + 24u);
+
+        fp_enc_family = (int)(d[0] & 3u);
+        unsigned enc_rot = 7u + ((unsigned)(d[1] % 25u) * 2u);
+        uint64_t enc_xmask = fir_poly_vm_read_le64(d + 2u) | 0x0100010001000101ULL;
+        fp_ks_family = (int)(d[10] & 3u);
+        uint64_t ks_c1 = (uint64_t)(d[11] | 1u);
+        if (ks_c1 == 0x9dULL) ks_c1 = 0x9fULL;
+        uint64_t ks_c2 = (uint64_t)(d[12] | 1u);
+        if (ks_c2 == 0x6bULL) ks_c2 = 0x6dULL;
+        unsigned ks_rot = 5u + (unsigned)(d[13] % 53u);
+        fp_mba_family = (int)(d[14] & 3u);
+        fp_seal_family = (int)(d[15] & 3u);
+        fp_guard_order = (int)(d[16] % 6u);
+        fp_wasm_family = (int)(d[17] % 3u);
+        uint64_t wasm_salt = fir_poly_vm_read_le64(d + 18u);
+
+        snprintf(forge_fp_hex, sizeof(forge_fp_hex), "%02x%02x%02x%02x",
+                 (unsigned)fp_bytes[0], (unsigned)fp_bytes[1],
+                 (unsigned)fp_bytes[2], (unsigned)fp_bytes[3]);
+
+        fir_2fa_memzero(salt_bytes, sizeof(salt_bytes));
+        fir_2fa_memzero(d, sizeof(d));
+        fir_2fa_memzero(fp_bytes, sizeof(fp_bytes));
+
+        char hdr_buf[2048];
+        int hn = snprintf(
+            hdr_buf, sizeof(hdr_buf),
+            "/* Auto-generated ephemeral structural forge profile (0600, wiped after driver.o) */\n"
+            "#define FIR_FORGE_PROFILE_ACTIVE    1\n"
+            "#define FIR_FORGE_FP_STR            \"%s\"\n"
+            "#define FIR_FORGE_SALT_0            0x%016llxULL\n"
+            "#define FIR_FORGE_SALT_1            0x%016llxULL\n"
+            "#define FIR_FORGE_SALT_2            0x%016llxULL\n"
+            "#define FIR_FORGE_SALT_3            0x%016llxULL\n"
+            "#define FIR_FORGE_ENC_FAMILY        %d\n"
+            "#define FIR_FORGE_ENC_ROT           %uu\n"
+            "#define FIR_FORGE_ENC_XMASK         0x%016llxULL\n"
+            "#define FIR_FORGE_KS_FAMILY         %d\n"
+            "#define FIR_FORGE_KS_C1             0x%02llxULL\n"
+            "#define FIR_FORGE_KS_C2             0x%02llxULL\n"
+            "#define FIR_FORGE_KS_ROT            %uu\n"
+            "#define FIR_FORGE_MBA_FAMILY        %d\n"
+            "#define FIR_FORGE_SEAL_FAMILY       %d\n"
+            "#define FIR_FORGE_GUARD_ORDER       %d\n"
+            "#define FIR_FORGE_WASM_SPLIT_FAMILY %d\n"
+            "#define FIR_FORGE_WASM_SALT         0x%016llxULL\n",
+            forge_fp_hex,
+            (unsigned long long)salt0,
+            (unsigned long long)salt1,
+            (unsigned long long)salt2,
+            (unsigned long long)salt3,
+            fp_enc_family,
+            enc_rot,
+            (unsigned long long)enc_xmask,
+            fp_ks_family,
+            (unsigned long long)ks_c1,
+            (unsigned long long)ks_c2,
+            ks_rot,
+            fp_mba_family,
+            fp_seal_family,
+            fp_guard_order,
+            fp_wasm_family,
+            (unsigned long long)wasm_salt);
+        if (hn <= 0 || (size_t)hn >= sizeof(hdr_buf) ||
+            cli_write_file_0600_excl(forge_hdr_path, (const uint8_t *)hdr_buf, (size_t)hn) != 0) {
+            fir_2fa_memzero(hdr_buf, sizeof(hdr_buf));
+            fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
+            cli_wipe_and_unlink(forge_hdr_path);
+            if (owned_temp) cli_rm_rf(work);
+            fprintf(stderr, "failed to write ephemeral forge profile header\n");
+            return 1;
+        }
+        fir_2fa_memzero(hdr_buf, sizeof(hdr_buf));
+    }
+
     /* 1. Compile host driver C into driver.o */
     {
-        char *cc_argv[9];
-        cc_argv[0] = "cc";
-        cc_argv[1] = "-O2";
-        cc_argv[2] = "-Wall";
-        cc_argv[3] = "-Wextra";
-        cc_argv[4] = "-c";
-        cc_argv[5] = (char *)driver_c;
-        cc_argv[6] = "-o";
-        cc_argv[7] = driver_o;
-        cc_argv[8] = NULL;
-        if (run_process(cc_argv) != 0) {
+        char *cc_argv[12];
+        int ci = 0;
+        cc_argv[ci++] = "cc";
+        cc_argv[ci++] = "-O2";
+        cc_argv[ci++] = "-Wall";
+        cc_argv[ci++] = "-Wextra";
+        if (use_forge) {
+            cc_argv[ci++] = "-include";
+            cc_argv[ci++] = forge_hdr_path;
+        }
+        cc_argv[ci++] = "-c";
+        cc_argv[ci++] = (char *)driver_c;
+        cc_argv[ci++] = "-o";
+        cc_argv[ci++] = driver_o;
+        cc_argv[ci] = NULL;
+        int cc_rc = run_process(cc_argv);
+        if (use_forge) {
+            cli_wipe_and_unlink(forge_hdr_path);
+        }
+        if (cc_rc != 0) {
+            fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
             if (owned_temp) cli_rm_rf(work);
             return 1;
         }
@@ -547,6 +810,7 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
 
     /* 2. Self-compile core 9 modules into B1.o and link B1 (0% Rust) */
     if (cmd_compile_self(self_dir, b1_dir, driver_o, b1_exe) != 0) {
+        fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
         if (owned_temp) cli_rm_rf(work);
         return 1;
     }
@@ -564,6 +828,7 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         b1_argv[7] = b2_exe;
         b1_argv[8] = NULL;
         if (run_process(b1_argv) != 0) {
+            fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
             if (owned_temp) cli_rm_rf(work);
             return 1;
         }
@@ -572,12 +837,14 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     /* 4. Verify fixed point: B1.o == B2.o and B1 == B2 */
     size_t obj_size = 0;
     if (!cli_files_identical(b1_o, b2_o, &obj_size)) {
+        fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
         fprintf(stderr, "selfc build-standalone fixed-point mismatch: B1.o != B2.o\n");
         if (owned_temp) cli_rm_rf(work);
         return 1;
     }
     size_t exe_size = 0;
     if (!cli_files_identical(b1_exe, b2_exe, &exe_size)) {
+        fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
         fprintf(stderr, "selfc build-standalone fixed-point mismatch: B1 != B2\n");
         if (owned_temp) cli_rm_rf(work);
         return 1;
@@ -610,6 +877,7 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         }
         mod_argv[4 + N_EXT_MODS] = NULL;
         if (run_process(mod_argv) != 0) {
+            fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
             if (owned_temp) cli_rm_rf(work);
             return 1;
         }
@@ -617,6 +885,7 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
 
     /* 6. Link final standalone judecca-selfhost binary */
     if (cli_ensure_parent_dir(out_bin) != 0) {
+        fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
         fprintf(stderr, "failed to create parent directory for %s\n", out_bin);
         if (owned_temp) cli_rm_rf(work);
         return 1;
@@ -632,10 +901,30 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         link_argv[6] = ext_o;
         link_argv[7] = NULL;
         if (run_process(link_argv) != 0) {
+            fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
             if (owned_temp) cli_rm_rf(work);
             return 1;
         }
     }
+
+    /* Defer secret key persistence until AFTER B1 == B2 and final link succeed */
+    if (use_forge && key_out_path && key_out_path[0]) {
+        if (cli_ensure_parent_dir(key_out_path) != 0 ||
+            firl_write_secret_file(key_out_path, "JUDECCA_FORGE_COMPILER_SEED", forge_seed_hex) != 0) {
+            fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
+            if (forge_auto) unlink(out_bin);
+            if (owned_temp) cli_rm_rf(work);
+            return 1;
+        }
+    }
+    if (use_forge && forge_auto && print_key_unsafe) {
+        fprintf(stderr,
+                "WARNING: --print-key-unsafe exposes your forge compiler seed on stderr!\n"
+                "JUDECCA_FORGE_COMPILER_SEED=%s\n",
+                forge_seed_hex);
+        fflush(stderr);
+    }
+    fir_2fa_memzero(forge_seed_hex, sizeof(forge_seed_hex));
 
     struct stat out_st;
     unsigned long long bin_bytes = 0;
@@ -644,6 +933,12 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     }
     printf("selfc build-standalone OK: %s (%lluB, B1.o==B2.o=%zuB, B1==B2=%zuB)\n",
            out_bin, bin_bytes, obj_size, exe_size);
+    if (use_forge) {
+        printf("forged unique compiler: fp=%s (enc=F%d, ks=F%d, mba=F%d, seal=F%d, guard=P%d, wasm=F%d)\n",
+               forge_fp_hex, fp_enc_family, fp_ks_family, fp_mba_family,
+               fp_seal_family, fp_guard_order, fp_wasm_family);
+        printf("note: keep this forged compiler binary private; it embeds your structural forge profile.\n");
+    }
 
     if (owned_temp) cli_rm_rf(work);
     return 0;

@@ -1,4 +1,4 @@
-# Getting Started (`v1.4.11` — No Rust Required)
+# Getting Started (`v1.4.12` — No Rust Required)
 
 ## Prerequisites
 
@@ -8,17 +8,17 @@
 - **Optional**:
   - `libSDL2-2.0.so.0` (Linux) for live 60 FPS GUI windows (`examples/galaga.jds`, falls back automatically to headless PPM mode if absent).
 
-## 1. Download the `v1.4.11` Standalone Compiler (`libc.so.6` only)
+## 1. Download the `v1.4.12` Standalone Compiler (`libc.so.6` only)
 
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.11/judeccaFIR-v1.4.11-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.11/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.12/judeccaFIR-v1.4.12-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.12/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.4.11-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.12-linux-x86_64.tar.gz
 ./judeccaFIR --version
-# -> judeccaFIR 1.4.11
+# -> judeccaFIR 1.4.12
 ```
 
 > **Note:** Need the historical Rust stage-0 bootstrap seed? It is archived intact on the [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) branch.
@@ -44,7 +44,7 @@ JDS
 # Output: 42
 ```
 
-### Compile Across the 3 Honest Security Tiers (`v1.4.11`)
+### Compile Across the 3 Honest Security Tiers (`v1.4.12`)
 ```bash
 # Tier 1 — Offline Hardened Linux ELF64 (64-slot computed-goto Poly-VM v4 + MBA v2)
 ./judeccaFIR build hello.jds --fir -o hello_fir
@@ -74,19 +74,25 @@ make galaga
 ./galaga
 ```
 
-### Rebuild the Compiler Itself (0% Rust) & Run All Tests
+### Rebuild the Compiler Itself (0% Rust), Forge a Private Compiler & Run All Tests
 ```bash
+# Official bit-identical rebuild (B1 == B2) & test suite
 make selfhost
 make test
+
+# Optional (v1.4.12): Forge your own structurally unique private compiler (do NOT publish ./my_judeccaFIR)
+./judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed auto --key-out my_forge.seed
+./my_judeccaFIR --version
+# -> judeccaFIR 1.4.12 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)
 ```
 
-## CLI Command Reference (`judeccaFIR 1.4.11`)
+## CLI Command Reference (`judeccaFIR 1.4.12`)
 
 | Command | Description |
 |---|---|
 | `judeccaFIR` / `judeccaFIR wizard` | Interactive TTY beginner wizard (`L` switches KO/EN/JA; non-TTY prints `Usage:`) |
 | `judeccaFIR gui [--size WxH] [--web [--port N]]` | Built-in Native Compiler Studio (`libc.so.6` only; `dlopen` X11 + Cairo/PangoCairo) |
-| `judeccaFIR --version` | Print standalone compiler version (`judeccaFIR 1.4.11`) |
+| `judeccaFIR --version` | Print compiler version (`judeccaFIR 1.4.12`, plus non-secret public Forge Fingerprint on `--forge-seed` builds) |
 | `judeccaFIR init <dir>` | Scaffold a new `.jds` starter project |
 | `judeccaFIR check <file> [--json]` | Validate syntax & emit structured JSON diagnostics for IDEs |
 | `judeccaFIR fmt <file> [-w\|--write]` | Canonical `.jds` formatter |
@@ -96,10 +102,10 @@ make test
 | `judeccaFIR build <file> --fir-enclave [--enclave-export <fn1,fn2>] [--enclave-sign-key-hex <hex>] [--key-out <path>] [--print-key-unsafe] -o <out>` | Tier 3 server-side remote enclave (0 secret bytes in client; `0600` `HMAC-SHA256`-signed `.firsrv` v3 bundle with `FIR_ENCLAVE_FLAG_PUBLIC` export allowlist; `--key-out` required by default for auto-generated keys) |
 | `judeccaFIR build <file.jds\|file.jjs> --target wasm32 [--fir-shield \| --fir-enclave] [-o <out.wasm> \| --web-out <dir>]` | Zero-LLVM WASM 1.0 (`--fir-shield`: 233 B decoy `app.wasm` + server-hosted `FWM5` X25519 `.firwasm` with live watermark; `--fir-enclave`: decoy `app.wasm` + `POST /rpc` `loader.js`, 0 secret bytes in browser) |
 | `judeccaFIR transpile <in> <jud\|j9\|ghost> <out>` | Losslessly convert between syntax tiers |
-| `judeccaFIR forge-seal <real> <decoy> <seed64hex> <out.j9>` | Seal real source invisibly inside a runnable decoy `.j9` (HMAC-SHA256 nonces) |
+| `judeccaFIR forge-seal <real> <decoy> <seed64hex> <out.j9> [--standard-domain]` | Seal real source invisibly inside a runnable decoy `.j9` (HMAC-SHA256 nonces; domain-bound to forged compiler unless `--standard-domain` is passed) |
 | `judeccaFIR forge-unseal <sealed.j9> <seed64hex> <out>` | Unseal `.j9` (real source on owner seed, decoy on any other seed) |
 | `judeccaFIR firl-keygen` | Generate an X25519 server keypair for `firl-serve` |
 | `judeccaFIR firl-trace-watermark --dump <file> ...` | Extract embedded customer watermark from a leaked native RAM dump or leaked `.wasm` to identify the leaking token/`user_id` |
 | `judeccaFIR firl-serve --bind <addr:port> ... [--user-tokens-file <path>] [--allow-unbound-tokens] [--allow-static-key-lease] [--enclave-sign-key-hex <hex>] [--allow-unsigned-enclave] [--allow-fn <id>]` | Start the Watermarked Streaming V5 (`FBN5` Poly-VM PIC `.firbin` `op=0x03`, per-customer live watermark, `K_bin` server-only; per-`bin_id` token ACLs `<user>:<token>@<bin_id>` / `@*`) & Tier 3 signed `.firsrv` v3 enclave TCP server (per-token RPC rate limits & enumeration alerts) |
 | `judeccaFIR firl-web-serve --bind <addr:port> ... --origin <origin> [--enclave-sign-key-hex <hex>] [--allow-unsigned-enclave]` | Start the Streaming V5 (`FWM5` `.firwasm` ephemeral X25519, no `session_key` in JSON, per-user live 10-byte SLEB128 watermark, `Cache-Control: no-store`, `"JUDECCA-WEB-LEASE-V3\0"`) & Tier 3 signed `.firsrv` v3 `POST /rpc` (`"JUDECCA-WEB-RPC-V3\0"`, per-`user_id` RPC rate limits) web server |
-| `judeccaFIR selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]` | Rebuild `judeccaFIR` itself from `compiler-self/*.jud` with 0% Rust |
+| `judeccaFIR selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>] [--forge-seed <64-hex\|auto>] [--key-out <path>] [--print-key-unsafe]` | Rebuild `judeccaFIR` itself from `compiler-self/*.jud` with 0% Rust (`B1 == B2`); with `--forge-seed`, bake a structurally unique private compiler profile (auto requires `0600` `--key-out` by default) |

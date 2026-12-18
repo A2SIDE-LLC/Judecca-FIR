@@ -1732,6 +1732,72 @@ static int fir_valid_totp_6digits(const char *s) {
     return 1;
 }
 
+static void fir_apply_compiler_domain_seed32(const uint8_t raw_seed32[32],
+                                             int standard_domain,
+                                             uint8_t out_seed32[32]) {
+#if FIR_FORGE_PROFILE_ACTIVE
+    if (!standard_domain) {
+        uint8_t baked_salt[32];
+        const uint64_t fs[4] = {
+            (uint64_t)FIR_FORGE_SALT_0,
+            (uint64_t)FIR_FORGE_SALT_1,
+            (uint64_t)FIR_FORGE_SALT_2,
+            (uint64_t)FIR_FORGE_SALT_3
+        };
+        for (int i = 0; i < 4; i++) {
+            for (int b = 0; b < 8; b++) {
+                baked_salt[i * 8 + b] = (uint8_t)((fs[i] >> (b * 8)) & 0xFFu);
+            }
+        }
+        static const uint8_t DOM[27] = "JUDECCA-COMPILER-DOMAIN-V1";
+        uint8_t msg[27 + 32];
+        memcpy(msg, DOM, 27u); /* includes trailing NUL byte */
+        memcpy(msg + 27u, raw_seed32, 32u);
+        fir_2fa_hmac_sha256(baked_salt, 32u, msg, sizeof(msg), out_seed32);
+        fir_2fa_memzero(baked_salt, sizeof(baked_salt));
+        fir_2fa_memzero(msg, sizeof(msg));
+        return;
+    }
+#else
+    (void)standard_domain;
+#endif
+    if (out_seed32 != raw_seed32) {
+        memcpy(out_seed32, raw_seed32, 32u);
+    }
+}
+
+static int fir_apply_compiler_domain_hex64(const char *raw_hex64,
+                                           int standard_domain,
+                                           char out_hex64[65]) {
+    if (!raw_hex64 || !out_hex64) return -1;
+#if FIR_FORGE_PROFILE_ACTIVE
+    if (!standard_domain) {
+        uint8_t raw32[32];
+        uint8_t eff32[32];
+        if (parse_seed32_hex(raw_hex64, raw32) != 0) {
+            fir_2fa_memzero(raw32, sizeof(raw32));
+            return -1;
+        }
+        fir_apply_compiler_domain_seed32(raw32, 0, eff32);
+        fir_2fa_memzero(raw32, sizeof(raw32));
+        static const char HEX[] = "0123456789abcdef";
+        for (int i = 0; i < 32; i++) {
+            out_hex64[i * 2]     = HEX[(eff32[i] >> 4) & 0xFu];
+            out_hex64[i * 2 + 1] = HEX[eff32[i] & 0xFu];
+        }
+        out_hex64[64] = '\0';
+        fir_2fa_memzero(eff32, sizeof(eff32));
+        return 0;
+    }
+#else
+    (void)standard_domain;
+#endif
+    size_t len = strlen(raw_hex64);
+    if (len != 64u) return -1;
+    memcpy(out_hex64, raw_hex64, 65u);
+    return 0;
+}
+
 static void print_usage(FILE *out, const char *prog) {
     fprintf(out,
         "Usage:\n"
@@ -1741,10 +1807,10 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s compile-modules <out-dir> <out.o> <mod1.jud> [mod2.jud ...]\n"
         "  %s normalize <in> <out.jud>\n"
         "  %s transpile <in> <jud|j9|ghost> <out>\n"
-        "  %s forge-seal <real> <decoy> <seed64hex> <out.j9>\n"
-        "  %s forge-unseal <sealed.j9> <seed64hex> <out>\n"
-        "  %s forge-bind <in> <out> --seed <64-hex>\n"
-        "  %s forge-unbind <in> <out> --seed <64-hex>\n"
+        "  %s forge-seal <real> <decoy> <seed64hex> <out.j9> [--standard-domain]\n"
+        "  %s forge-unseal <sealed.j9> <seed64hex> <out> [--standard-domain]\n"
+        "  %s forge-bind <in> <out> --seed <64-hex> [--standard-domain]\n"
+        "  %s forge-unbind <in> <out> --seed <64-hex> [--standard-domain]\n"
         "  %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n"
         "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] -o <out>\n"
         "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--external-key [--key-out <path>]] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex> [--lease-bundle-out <path.firbin>]] [--fir-enclave [<host:port>] [--server-pub-hex <64-hex>] --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>] [--enclave-sign-key-hex <64-hex>] [--key-out <path>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--wasm-bundle-out <path.firwasm>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
@@ -1756,7 +1822,7 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s check <file> [--json]\n"
         "  %s fmt <file> [-w|--write]\n"
         "  %s init <dir>\n"
-        "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>]\n"
+        "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>] [--forge-seed <64-hex|auto>] [--key-out <path>] [--print-key-unsafe]\n"
         "  %s pkg <init|add|remove|install|list|search|publish|register|serve|build|run> ...\n"
         "  %s lsp\n"
         "  %s gui [--web] [--port <port>] [--lang ko|en|ja]\n"
@@ -1814,32 +1880,150 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "transpile") == 0 && argc == 5) {
         return cmd_transpile(argv[2], argv[3], argv[4]);
     }
-    if (strcmp(argv[1], "forge-seal") == 0 && argc == 6) {
+    if (strcmp(argv[1], "forge-seal") == 0 && argc >= 5) {
         char sbuf[128];
-        size_t slen = strlen(argv[4]);
-        if (slen >= sizeof(sbuf)) {
-            fir_2fa_memzero(argv[4], slen);
+        char eff_sbuf[65];
+        memset(sbuf, 0, sizeof(sbuf));
+        memset(eff_sbuf, 0, sizeof(eff_sbuf));
+        int have_seed_flag = 0;
+        int seed_overflow = 0;
+        int std_dom = 0;
+        char *pos_args[4];
+        int n_pos = 0;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--standard-domain") == 0) {
+                std_dom = 1;
+            } else if (strcmp(argv[i], "--seed") == 0) {
+                if (i + 1 >= argc) {
+                    fir_2fa_memzero(sbuf, sizeof(sbuf));
+                    fprintf(stderr, "error: --seed requires a 64-hex argument\n");
+                    return 2;
+                }
+                char *sarg = argv[++i];
+                size_t slen = strlen(sarg);
+                if (slen < sizeof(sbuf)) {
+                    memcpy(sbuf, sarg, slen + 1u);
+                    seed_overflow = 0;
+                } else {
+                    sbuf[0] = '\0';
+                    seed_overflow = 1;
+                }
+                fir_2fa_memzero(sarg, slen);
+                have_seed_flag = 1;
+            } else if (argv[i][0] == '-') {
+                fir_2fa_memzero(sbuf, sizeof(sbuf));
+                fprintf(stderr, "unknown forge-seal option: %s\n", argv[i]);
+                return 2;
+            } else if (n_pos < 4) {
+                pos_args[n_pos++] = argv[i];
+            } else {
+                fir_2fa_memzero(sbuf, sizeof(sbuf));
+                fprintf(stderr, "unexpected forge-seal argument: %s\n", argv[i]);
+                return 2;
+            }
+        }
+        const char *real_p = NULL, *decoy_p = NULL, *out_p = NULL;
+        if (have_seed_flag && n_pos == 3) {
+            real_p = pos_args[0];
+            decoy_p = pos_args[1];
+            out_p = pos_args[2];
+        } else if (!have_seed_flag && n_pos == 4) {
+            real_p = pos_args[0];
+            decoy_p = pos_args[1];
+            size_t slen = strlen(pos_args[2]);
+            if (slen < sizeof(sbuf)) {
+                memcpy(sbuf, pos_args[2], slen + 1u);
+            } else {
+                seed_overflow = 1;
+            }
+            fir_2fa_memzero(pos_args[2], slen);
+            out_p = pos_args[3];
+        } else {
+            fir_2fa_memzero(sbuf, sizeof(sbuf));
+            fprintf(stderr, "usage: %s forge-seal <real> <decoy> <seed64hex> <out.j9> [--standard-domain]\n", prog);
+            return 2;
+        }
+        if (seed_overflow || fir_apply_compiler_domain_hex64(sbuf, std_dom, eff_sbuf) != 0) {
+            fir_2fa_memzero(sbuf, sizeof(sbuf));
+            fir_2fa_memzero(eff_sbuf, sizeof(eff_sbuf));
             fprintf(stderr, "invalid 64-char hex seed\n");
             return 2;
         }
-        memcpy(sbuf, argv[4], slen + 1u);
-        fir_2fa_memzero(argv[4], slen);
-        int rc = cmd_forge_seal(argv[2], argv[3], sbuf, argv[5]);
         fir_2fa_memzero(sbuf, sizeof(sbuf));
+        int rc = cmd_forge_seal(real_p, decoy_p, eff_sbuf, out_p);
+        fir_2fa_memzero(eff_sbuf, sizeof(eff_sbuf));
         return rc;
     }
-    if (strcmp(argv[1], "forge-unseal") == 0 && argc == 5) {
+    if (strcmp(argv[1], "forge-unseal") == 0 && argc >= 4) {
         char sbuf[128];
-        size_t slen = strlen(argv[3]);
-        if (slen >= sizeof(sbuf)) {
-            fir_2fa_memzero(argv[3], slen);
+        char eff_sbuf[65];
+        memset(sbuf, 0, sizeof(sbuf));
+        memset(eff_sbuf, 0, sizeof(eff_sbuf));
+        int have_seed_flag = 0;
+        int seed_overflow = 0;
+        int std_dom = 0;
+        char *pos_args[3];
+        int n_pos = 0;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--standard-domain") == 0) {
+                std_dom = 1;
+            } else if (strcmp(argv[i], "--seed") == 0) {
+                if (i + 1 >= argc) {
+                    fir_2fa_memzero(sbuf, sizeof(sbuf));
+                    fprintf(stderr, "error: --seed requires a 64-hex argument\n");
+                    return 2;
+                }
+                char *sarg = argv[++i];
+                size_t slen = strlen(sarg);
+                if (slen < sizeof(sbuf)) {
+                    memcpy(sbuf, sarg, slen + 1u);
+                    seed_overflow = 0;
+                } else {
+                    sbuf[0] = '\0';
+                    seed_overflow = 1;
+                }
+                fir_2fa_memzero(sarg, slen);
+                have_seed_flag = 1;
+            } else if (argv[i][0] == '-') {
+                fir_2fa_memzero(sbuf, sizeof(sbuf));
+                fprintf(stderr, "unknown forge-unseal option: %s\n", argv[i]);
+                return 2;
+            } else if (n_pos < 3) {
+                pos_args[n_pos++] = argv[i];
+            } else {
+                fir_2fa_memzero(sbuf, sizeof(sbuf));
+                fprintf(stderr, "unexpected forge-unseal argument: %s\n", argv[i]);
+                return 2;
+            }
+        }
+        const char *sealed_p = NULL, *out_p = NULL;
+        if (have_seed_flag && n_pos == 2) {
+            sealed_p = pos_args[0];
+            out_p = pos_args[1];
+        } else if (!have_seed_flag && n_pos == 3) {
+            sealed_p = pos_args[0];
+            size_t slen = strlen(pos_args[1]);
+            if (slen < sizeof(sbuf)) {
+                memcpy(sbuf, pos_args[1], slen + 1u);
+            } else {
+                seed_overflow = 1;
+            }
+            fir_2fa_memzero(pos_args[1], slen);
+            out_p = pos_args[2];
+        } else {
+            fir_2fa_memzero(sbuf, sizeof(sbuf));
+            fprintf(stderr, "usage: %s forge-unseal <sealed.j9> <seed64hex> <out> [--standard-domain]\n", prog);
+            return 2;
+        }
+        if (seed_overflow || fir_apply_compiler_domain_hex64(sbuf, std_dom, eff_sbuf) != 0) {
+            fir_2fa_memzero(sbuf, sizeof(sbuf));
+            fir_2fa_memzero(eff_sbuf, sizeof(eff_sbuf));
             fprintf(stderr, "invalid 64-char hex seed\n");
             return 2;
         }
-        memcpy(sbuf, argv[3], slen + 1u);
-        fir_2fa_memzero(argv[3], slen);
-        int rc = cmd_forge_unseal(argv[2], sbuf, argv[4]);
         fir_2fa_memzero(sbuf, sizeof(sbuf));
+        int rc = cmd_forge_unseal(sealed_p, eff_sbuf, out_p);
+        fir_2fa_memzero(eff_sbuf, sizeof(eff_sbuf));
         return rc;
     }
     const char *embed_note_text = NULL;
@@ -1853,6 +2037,7 @@ int main(int argc, char **argv) {
     const char *tfa_discord = NULL;
     const char *seed_str_opt = NULL;
     int seed_from_env = 0;
+    int standard_domain = 0;
     int tfa_timeout = 60;
     uint64_t resolved_isa_seed = 0;
     int has_resolved_isa_seed = 0;
@@ -1897,6 +2082,8 @@ int main(int argc, char **argv) {
                 embed_note_file = argv[++i];
             } else if (strcmp(argv[i], "--sym-dict") == 0 && i + 1 < argc) {
                 sym_dict_file = argv[++i];
+            } else if (strcmp(argv[i], "--standard-domain") == 0) {
+                standard_domain = 1;
             } else if (strcmp(argv[i], "--enc-strings") == 0) {
                 g_fir_enc_strings_on = 1;
             } else if (strcmp(argv[i], "--shield=max") == 0 || strcmp(argv[i], "--shield=stealth") == 0) {
@@ -2113,13 +2300,23 @@ int main(int argc, char **argv) {
             fprintf(stderr, "error: input is @judecca-forge-bound; supply --seed, --2fa-local, or --2fa-discord\n");
             return 1;
         }
+        char eff_seed_hex[65];
+        memset(eff_seed_hex, 0, sizeof(eff_seed_hex));
+        int have_eff_hex64 = 0;
         {
+            uint8_t raw_seed32[32];
             uint8_t active_seed32[32];
+            memset(raw_seed32, 0, sizeof(raw_seed32));
             memset(active_seed32, 0, sizeof(active_seed32));
             if (seed_str_opt && seed_str_opt[0] && fir_2fa_is_valid_hex64(seed_str_opt)) {
-                if (parse_seed32_hex(seed_str_opt, active_seed32) == 0) {
+                if (parse_seed32_hex(seed_str_opt, raw_seed32) == 0) {
+                    fir_apply_compiler_domain_seed32(raw_seed32, standard_domain, active_seed32);
+                    fir_2fa_memzero(raw_seed32, sizeof(raw_seed32));
                     memcpy(g_fir_shield_seed, active_seed32, 32u);
                     g_fir_shield_seed_set = 1;
+                    if (fir_apply_compiler_domain_hex64(seed_str_opt, standard_domain, eff_seed_hex) == 0) {
+                        have_eff_hex64 = 1;
+                    }
                 }
             }
             if (input_arg_idx >= 2) {
@@ -2128,6 +2325,7 @@ int main(int argc, char **argv) {
                                                   j9_dir, sizeof(j9_dir));
                 fir_2fa_memzero(active_seed32, sizeof(active_seed32));
                 if (j9_rc < 0) {
+                    fir_2fa_memzero(eff_seed_hex, sizeof(eff_seed_hex));
                     fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
                     fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                     fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
@@ -2143,18 +2341,20 @@ int main(int argc, char **argv) {
             }
         }
         if (seed_str_opt && seed_str_opt[0]) {
-            snprintf(g_fir_wasm_forge_seed, sizeof(g_fir_wasm_forge_seed), "%s", seed_str_opt);
-            if (fir_2fa_is_valid_hex64(seed_str_opt)) {
-                resolved_isa_seed = fir_forge_derive_fp(seed_str_opt);
+            const char *eff_str = have_eff_hex64 ? eff_seed_hex : seed_str_opt;
+            snprintf(g_fir_wasm_forge_seed, sizeof(g_fir_wasm_forge_seed), "%s", eff_str);
+            if (have_eff_hex64) {
+                resolved_isa_seed = fir_forge_derive_fp(eff_seed_hex);
                 has_resolved_isa_seed = 1;
                 if (input_arg_idx >= 2) {
-                    int ub = fir_forge_unbind_to_temp_auto(filtered_argv[input_arg_idx], seed_str_opt,
+                    int ub = fir_forge_unbind_to_temp_auto(filtered_argv[input_arg_idx], eff_seed_hex,
                                                            fbind_tmp, sizeof(fbind_tmp),
                                                            fbind_dir, sizeof(fbind_dir));
                     fir_register_active_tmp(fbind_tmp, fbind_dir,
                                             g_active_fbind_tmp, sizeof(g_active_fbind_tmp),
                                             g_active_fbind_dir, sizeof(g_active_fbind_dir));
                     if (ub < 0 || (is_fbound && ub != 1)) {
+                        fir_2fa_memzero(eff_seed_hex, sizeof(eff_seed_hex));
                         fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
                         fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
                         fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
@@ -2172,6 +2372,7 @@ int main(int argc, char **argv) {
                 has_resolved_isa_seed = 1;
             }
         }
+        fir_2fa_memzero(eff_seed_hex, sizeof(eff_seed_hex));
         fir_2fa_memzero(tfa_seed_hex, sizeof(tfa_seed_hex));
         fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
 
@@ -2282,12 +2483,15 @@ int main(int argc, char **argv) {
         memset(fb_seed_buf, 0, sizeof(fb_seed_buf));
         int have_fb_seed = 0;
         int fb_seed_overflow = 0;
+        int fb_standard_domain = 0;
         if (!in_p || !in_p[0] || in_p[0] == '-' || !out_p || !out_p[0] || out_p[0] == '-') {
             fprintf(stderr, "error: invalid file path (must not start with '-')\n");
             return 2;
         }
         for (int i = 4; i < argc; i++) {
-            if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            if (strcmp(argv[i], "--standard-domain") == 0) {
+                fb_standard_domain = 1;
+            } else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
                 char *sarg = argv[++i];
                 size_t slen = strlen(sarg);
                 if (slen < sizeof(fb_seed_buf)) {
@@ -2317,7 +2521,7 @@ int main(int argc, char **argv) {
         }
         if (!seed_hex) {
             fir_2fa_memzero(fb_seed_buf, sizeof(fb_seed_buf));
-            fprintf(stderr, "usage: %s %s <in> <out> --seed <64-hex>\n", prog, argv[1]);
+            fprintf(stderr, "usage: %s %s <in> <out> --seed <64-hex> [--standard-domain]\n", prog, argv[1]);
             return 2;
         }
         if (!fir_2fa_is_valid_hex64(seed_hex)) {
@@ -2325,12 +2529,21 @@ int main(int argc, char **argv) {
             fprintf(stderr, "error: --seed must be 64 hex characters\n");
             return 2;
         }
-        /* Compute non-secret public ID: SHA256("JUDECCA-FORGE-PUBID" || seed_hex)[0..8] */
+        char eff_fb_seed[65];
+        memset(eff_fb_seed, 0, sizeof(eff_fb_seed));
+        if (fir_apply_compiler_domain_hex64(seed_hex, fb_standard_domain, eff_fb_seed) != 0) {
+            fir_2fa_memzero(fb_seed_buf, sizeof(fb_seed_buf));
+            fir_2fa_memzero(eff_fb_seed, sizeof(eff_fb_seed));
+            fprintf(stderr, "error: --seed must be 64 hex characters\n");
+            return 2;
+        }
+        fir_2fa_memzero(fb_seed_buf, sizeof(fb_seed_buf));
+        /* Compute non-secret public ID: SHA256("JUDECCA-FORGE-PUBID" || eff_fb_seed)[0..8] */
         fir_2fa_sha256_ctx pctx;
         uint8_t pdig[32];
         fir_2fa_sha256_init(&pctx);
         fir_2fa_sha256_update(&pctx, (const uint8_t *)"JUDECCA-FORGE-PUBID", 19u);
-        fir_2fa_sha256_update(&pctx, (const uint8_t *)seed_hex, strlen(seed_hex));
+        fir_2fa_sha256_update(&pctx, (const uint8_t *)eff_fb_seed, strlen(eff_fb_seed));
         fir_2fa_sha256_final(&pctx, pdig);
         fir_2fa_memzero(&pctx, sizeof(pctx));
         uint64_t pub_id = 0;
@@ -2340,9 +2553,9 @@ int main(int argc, char **argv) {
         fir_2fa_memzero(pdig, sizeof(pdig));
 
         int rc = do_unbind
-            ? fir_forge_unbind_file_auto(in_p, out_p, seed_hex)
-            : fir_forge_bind_file_v2(in_p, out_p, seed_hex, NULL);
-        fir_2fa_memzero(fb_seed_buf, sizeof(fb_seed_buf));
+            ? fir_forge_unbind_file_auto(in_p, out_p, eff_fb_seed)
+            : fir_forge_bind_file_v2(in_p, out_p, eff_fb_seed, NULL);
+        fir_2fa_memzero(eff_fb_seed, sizeof(eff_fb_seed));
         if (rc != 0) {
             fprintf(stderr, "%s failed\n", argv[1]);
             return 1;

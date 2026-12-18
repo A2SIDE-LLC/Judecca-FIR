@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.11"><img alt="Release v1.4.11" src="https://img.shields.io/badge/release-v1.4.11-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.12"><img alt="Release v1.4.12" src="https://img.shields.io/badge/release-v1.4.12-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -27,11 +27,11 @@
 <p align="center"><a href="README.md">日本語</a> · <a href="README.en.md">English</a> · <strong>한국어</strong></p>
 
 <p align="center">
-  <strong>256-bit <code>--seed</code> 맞춤화와 3단계 정직한 보안 아키텍처를 갖춘 Rust 0% 셀프 호스팅 5티어 프로그래밍 언어 — 오프라인 강화 Poly-VM v4 + MBA v2, 워터마크 임시 스트리밍 V5(<code>FBN5</code> Poly-VM PIC / <code>FWM5</code> X25519 WASM — <code>K_bin</code>과 <code>session_key</code> 평문 미전송), 네이티브·WASM 서버 측 <code>--fir-enclave</code> RPC.</strong>
+  <strong>256-bit <code>--seed</code> 및 <code>--forge-seed</code> 구조 고유 컴파일러 단조와 3단계 정직한 보안 아키텍처를 갖춘 Rust 0% 셀프 호스팅 5티어 프로그래밍 언어 — 오프라인 강화 Poly-VM v4 + MBA v2, 워터마크 임시 스트리밍 V5(<code>FBN5</code> Poly-VM PIC / <code>FWM5</code> X25519 WASM — <code>K_bin</code>과 <code>session_key</code> 평문 미전송), 네이티브·WASM 서버 측 <code>--fir-enclave</code> RPC.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.11">v1.4.11 독립 바이너리</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.12">v1.4.12 독립 바이너리</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Home-ko">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -63,7 +63,7 @@
 - [내장 네이티브 컴파일러 스튜디오 (`judeccaFIR gui`)](#내장-네이티브-컴파일러-스튜디오-judeccafir-gui)
 - [입문자용 대화형 TUI 마법사 (`judeccaFIR` / `judeccaFIR wizard`)](#입문자용-대화형-tui-마법사-judeccafir--judeccafir-wizard)
 - [실전 그래픽스 스택 (Vulkan 3D / OpenGL 3D 동등 API / WASM 2D)](#실전-그래픽스-스택-vulkan-3d--opengl-3d-동등-api--wasm-2d)
-- [보안 강화 (`v1.4.0`–`v1.4.11`)](#보안-강화-v140v1411)
+- [보안 강화 (`v1.4.0`–`v1.4.12`)](#보안-강화-v140v1412)
 - [하나의 IR, 다섯 가지 상호 호환 문법 티어](#하나의-ir-다섯-가지-상호-호환-문법-티어)
 - [컴파일러 동작 원리 (Rust 0% 파이프라인)](#컴파일러-동작-원리-rust-0-파이프라인)
 - [직접 검증해 보기 (Rust 불필요)](#직접-검증해-보기-rust-불필요)
@@ -77,7 +77,7 @@
 
 ## Judecca FIR란 무엇인가
 
-**Judecca FIR**는 시드 기반 분리 빌드, 5티어 문법, 그리고 3단계 정직한 보안 아키텍처를 중심으로 설계한 독립형 셀프 호스팅 시스템 프로그래밍 언어(`v1.4.11`, **컴파일러 코어 Rust 0% · LLVM 미사용**)입니다. *(참고: 네이티브 Linux `--fir` 및 `--with-stdlib` 빌드는 코드를 임시 C 파일(`0600`)로 내려보낸 뒤 시스템 `cc`(GCC, Clang 등)로 컴파일·링크합니다.)*
+**Judecca FIR**는 시드 기반 분리 빌드, 사용자별 구조 고유 컴파일러 단조(`--forge-seed`), 5티어 문법, 그리고 3단계 정직한 보안 아키텍처를 중심으로 설계한 독립형 셀프 호스팅 시스템 프로그래밍 언어(`v1.4.12`, **컴파일러 코어 Rust 0% · LLVM 미사용**)입니다. *(참고: 네이티브 Linux `--fir` 및 `--with-stdlib` 빌드는 코드를 임시 C 파일(`0600`)로 내려보낸 뒤 시스템 `cc`(GCC, Clang 등)로 컴파일·링크합니다.)*
 
 > **작성자에게는 쾌적하고 빠른 속도 — 위협 모델에 맞춰 3개 보안 티어를 선택합니다: Tier 1 오프라인 Poly-VM v4 + MBA v2, Tier 2 워터마크 임시 스트리밍 V5(`FBN5` Poly-VM PIC / `FWM5` X25519 WASM, `firl-trace-watermark`) & `FIR3`, Tier 3 네이티브·WASM 서버 측 `--fir-enclave` RPC.**
 
@@ -87,7 +87,7 @@
 |---|---|---|---|
 | **일반 컴파일러** (C / Rust / Go) | 쾌적함 | 네이티브 기준선 | 누구나 소스를 복사하거나 직접 디스어셈블 가능 |
 | **외부 패커 / 난독화 도구** | 불편함 | 느림 · 비대함 | 고정 스텁이나 동일 패턴이 모든 사용자 바이너리에 적용됨 |
-| **Judecca FIR (`v1.4.11`)** | **Rust풍 `.jds` 또는 AI용 `.jai`** | **Tier 1 Poly-VM v4 고속 스트림 복호화(`~4–6×`) / `233 B` WASM 디코이** | **시드별 `.j9` 디코이 + 정직한 3티어: Tier 1 오프라인 64-슬롯 Poly-VM v4 + MBA v2(`--fir`), Tier 2 키 제로 `FIR3`/워터마크 스트리밍 V5(`FBN5`/`FWM5`, X25519 + 실시간 워터마크), Tier 3 네이티브·WASM `--fir-enclave`(클라이언트 내 비밀 로직 `0 B`)** |
+| **Judecca FIR (`v1.4.12`)** | **Rust풍 `.jds` 또는 AI용 `.jai`** | **Tier 1 Poly-VM v4 고속 스트림 복호화(`~4–6×`) / `233 B` WASM 디코이** | **`--forge-seed` 구조 고유 비공개 컴파일러 + 시드별 `.j9` 디코이 + 정직한 3티어: Tier 1 오프라인 64-슬롯 Poly-VM v4 + MBA v2(`--fir`), Tier 2 키 제로 `FIR3`/워터마크 스트리밍 V5(`FBN5`/`FWM5`, X25519 + 실시간 워터마크), Tier 3 네이티브·WASM `--fir-enclave`(클라이언트 내 비밀 로직 `0 B`)** |
 
 ---
 
@@ -111,10 +111,11 @@
 
 공식 명칭의 각 단어는 컴파일러의 구체적인 보호 계층에 그대로 대응합니다.
 
-1. **F — Forge (`FIRF1`, Personal Forge)**
-   - 공개된 릴리스 바이너리는 누구나 재현 가능한 SHA-256 해시를 검증할 수 있도록 **모든 사용자에게 동일**합니다. 고유성은 각 사용자의 **256-bit `--seed`**(봉인 파일, 암호화된 바이트코드/MBA 인코딩, 옵코드 순열을 변경) 또는 소스에서 컴파일러를 직접 다시 빌드하는 과정에서 나옵니다.
+1. **F — Forge (`FIRF1`, Personal Forge & `--forge-seed` 구조 고유 컴파일러)**
+   - **재현 가능한 공식 릴리스**: `--forge-seed` 없이 빌드한 공식 릴리스 바이너리는 누구나 공개 SHA-256 해시를 검증할 수 있도록 **모든 사용자에게 100% 비트 동일(`B1 == B2`)** 상태를 유지합니다.
+   - **구조 고유 비공개 컴파일러 (`v1.4.12` `--forge-seed`)**: `judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]`로 나만의 `my_judeccaFIR`를 단조하면 컴파일 시점 구조 프로파일이 바이너리에 직접 구워집니다(해당 시드에 대해서도 `B1 == B2` 고정점 재현성을 검증합니다). **4종 전단사(bijective) VM 스택 인코딩 패밀리**(`F0`–`F3`), **4종 바이트코드 스트림 복호화 수식**(`F0`–`F3`), **4종 MBA 대수 항등식 패밀리**(`F0`–`F3`), **4종 `g_fir_ok_seal` 유도 수식 + 6종 직접 시스템콜 안티디버그 검사 순열**(`P0`–`P5`), **3종 WASM 상수 분할 패밀리**(`F0`–`F2`), 그리고 **`.j9` / `forge-bind` 컴파일러 도메인 바인딩**(`my_judeccaFIR`로 봉인한 `.j9`는 `.j9`와 `--seed`가 모두 유출돼도 `my_judeccaFIR`에서만 해제되고 공식 `judeccaFIR`나 다른 단조 컴파일러에서는 조용히 디코이 실행; `--standard-domain`으로 해제 가능)을 포함합니다. `--version`은 비밀이 아닌 공개 Forge 지문(`judeccaFIR 1.4.12 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)`)을 표시합니다. 단조한 `my_judeccaFIR`에는 구조 상수가 내장되므로 **비공개 빌드 도구**로 관리하고 배포하지 마세요.
    - `forge-seal`(`v1.4.3`부터 FNV-1a 대신 **키 기반 HMAC-SHA256** 논스 사용)로 소스코드를 봉인하면 실제 로직은 **Speck128-CTR + 64-bit MAC**으로 암호화되어 비가시 Unicode 이체자 선택기(`U+FE00..U+FE0F`) 내부에 숨겨지고, 겉면에는 완전히 유효하고 실행 가능한 **디코이 프로그램**이 평문으로 놓입니다.
-   - **올바른 시드가 있으면** `build`와 `run`이 `.j9`를 자동으로 해제하고 MAC을 검증해 조용히 실제 코드(`77`)를 실행합니다. **시드가 없거나 틀리면** 크래시나 경고 없이 조용히 디코이(`13`)를 빌드·실행합니다.
+   - **올바른 시드(도메인 바인딩 시에는 일치하는 단조 컴파일러 포함)가 있으면** `build`와 `run`이 `.j9`를 자동으로 해제하고 MAC을 검증해 조용히 실제 코드(`77`)를 실행합니다. **시드나 컴파일러가 맞지 않으면** 크래시나 경고 없이 조용히 디코이(`13`)를 빌드·실행합니다.
 2. **I — Isolated (3단계 정직한 보안 티어)**
    - **Tier 1 — 오프라인 강화 (`--fir` / `--fir --shield=max` / `--with-stdlib --fir`)**: **강화 다형성 VM v4 + MBA v2**(`v1.4.11` 강화)를 사용합니다. 함수별 독립 키 `HMAC-SHA256(seed, src_hash || fn_id)`(전역 `_fv_m`/`vm_seed` 제거), **고속 암호화 `.rodata` 스트림 복호화**(64-슬롯 computed-goto 속도를 `15×`에서 `~4–6×`로 복원), **직접 인라인 x86-64 시스템콜**(`syscall`/`getenv`/`prctl`/`setrlimit`에 대한 `LD_PRELOAD` libc 후킹 무력화), **동형 아핀(homomorphic affine) 스택 인코딩** `E(v) = (v * A + B) mod 2^64`(`PUSH_U64`/`EQ`/`ADD`/`SUB` 중 상수가 평문으로 노출되지 않음), 오프셋 결합 비선형 즉시값 + `_ret_ok` 센티넬 가드, 비영(non-zero) 무결성 봉인 `g_fir_ok_seal` + 함수별 인라인 `TracerPid` 검사, 이중 MBA 별칭, `FPVM_STR` & `FPVM_HOSTCALL`(`galaga.jds` 7/7 함수 전체)을 적용합니다. *정직한 위협 모델:* 외부 비밀 없이 로컬에서 단독 실행되는 오프라인 바이너리이므로 맞춤형 커널·동적·심볼릭 도구를 쓰는 숙련 분석가라면 결국 역공학할 수 있습니다. Tier 1은 깨지지 않는 오프라인 DRM이 아니라 정적·자동 역공학 비용을 높이는 계층입니다.
    - **Tier 2 — 외부 키 및 워터마크 임시 스트리밍 V5 (`--fir --external-key`, `--fir --fir-lease`, WASM `--fir-shield`)**: **클라이언트 바이너리와 브라우저 파일 내부에 복호화 키 바이트가 단 1바이트도 없으며, 정적 `K_bin`이 서버 밖으로 나가지 않고 `v1.4.11` 스트리밍 V5에서는 고객별 실시간 포렌식 워터마크(`firl-trace-watermark`)를 삽입합니다.**
@@ -150,8 +151,8 @@ Judecca FIR는 세 가지 집요한 엔지니어링 질문에서 출발했습니
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.11/judeccaFIR-v1.4.11-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.4.11-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.12/judeccaFIR-v1.4.12-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.12-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -226,7 +227,7 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
 
 ---
 
-## 보안 강화 (`v1.4.0`–`v1.4.11`)
+## 보안 강화 (`v1.4.0`–`v1.4.12`)
 
 - **로컬 GUI 전용 2FA 승인**: 승인은 네이티브 스튜디오의 로컬 버튼 클릭으로만 가능하며, HTTP `/approve`와 `/deny` 엔드포인트는 비활성화(`403`)됩니다.
 - **요청 & CSRF 보호**: 로컬 스튜디오 엔드포인트에서 엄격한 `Host` / `Origin` 허용 목록, `Sec-Fetch-Site` 차단, CSRF 방어를 적용합니다.
@@ -270,6 +271,17 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
   - **Tier 3 엔클레이브 계정별 속도 제한**: `firl-serve`와 `firl-web-serve`가 IP 제한에 더해 토큰/`user_id`별 RPC 속도 제한과 고속 열거 이상 탐지 알림을 강제합니다.
   - **기본 안전 `--key-out <path>` (`0600`)**: `--external-key`와 자동 생성 `--fir-enclave` 키는 이제 **기본으로 `--key-out <path>`가 필수**이며, `--print-key-unsafe`를 명시하지 않으면 비밀 키를 `stderr`에 출력하지 않습니다.
   - **2FA PIN v3**: 키릴/그리스 유사 문자(homoglyph) ASCII 정규화, 확장 달력 날짜(영문 월 이름·한글/CJK 날짜·2자리 연도·`2kYY`), 한글 두벌식 자모 키보드 워크, 역순+리트스피크 탐지를 추가하고, 무작위 강력 8자 PIN 오탐 **`0 / 10,000`** 및 정상 한국어 패스프레이즈 오탐 **`0 / 30`**을 달성했습니다.
+- **`v1.4.12` 사용자별 구조 고유 컴파일러 (`--forge-seed`)**:
+  - **재현 가능한 공식 릴리스 및 시드별 고정점**: `--forge-seed` 없이 빌드한 공식 릴리스 바이너리는 공개 SHA-256 재현 검증을 위해 100% 비트 동일(`B1 == B2`) 상태를 유지합니다. `judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]`로 개인 컴파일러를 단조하면 컴파일 시점 구조 프로파일이 `my_judeccaFIR`에 직접 구워지며, **해당 시드에 대해서도 `B1 == B2` 고정점 재현성을 검증합니다**.
+  - **`my_judeccaFIR`에 내장되는 컴파일 시점 구조 패밀리**:
+    - **4종 전단사(bijective) VM 스택 인코딩 패밀리** (`F0` 순수 아핀, `F1` 비트 회전 아핀, `F2` XOR 샌드위치 아핀, `F3` 바이트 스왑 XOR 아핀)
+    - **4종 바이트코드 스트림 복호화 수식** (`F0`–`F3`, 컴파일러 고유 승수·회전)
+    - **4종 MBA 대수 항등식 패밀리** (`F0`–`F3`)
+    - **4종 `g_fir_ok_seal` 유도 수식** (`F0`–`F3`) + **6종 직접 시스템콜 안티디버그 검사 순열** (`P0`–`P5`)
+    - **3종 WASM 상수 분할 패밀리** (`F0` XOR, `F1` ADD/SUB, `F2` 혼합 XOR+ADD)
+  - **내장 컴파일러 도메인 바인딩 (`.j9` / `forge-bind`)**: `my_judeccaFIR`로 봉인한 `.j9`는 `my_judeccaFIR`에서만 해제됩니다. `.j9`와 `--seed`가 모두 유출되더라도 공식 `judeccaFIR`나 다른 단조 컴파일러는 조용히 디코이를 실행합니다(이식 가능한 `.j9`가 필요하면 `--standard-domain`으로 옵트아웃).
+  - **비비밀 공개 Forge 지문 및 기본 안전 `--key-out`**: `./my_judeccaFIR --version`은 공개 구조 지문 `judeccaFIR 1.4.12 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)`를 출력합니다. `--forge-seed auto`는 기본으로 `--key-out <path>`(`0600`)가 필수입니다(`--print-key-unsafe`로 옵트인).
+  - **정직한 보안 및 운영 가이드**: 단조한 컴파일러 바이너리(`my_judeccaFIR`)는 구조 단조 상수를 내장하므로 **비공개 빌드 도구**로 취급하고 외부에 배포하지 마세요. 구조 고유 컴파일러 단조는 공개 소스 기반 자동 분석 도구를 무력화하고 단일 바이너리 역공학 비용을 높이지만, 전담 블랙박스 동적 분석 앞에서 로컬 오프라인 바이너리를 수학적으로 해독 불가하게 만드는 것은 아닙니다 — 위협 모델에 맞춰 **Tier 2 V5**(Poly-VM + 고객별 실시간 워터마크)와 **Tier 3**(`--fir-enclave`)를 함께 활용하세요.
 
 ---
 
@@ -296,7 +308,7 @@ flowchart LR
   F -->|"타인 시드"| D["가짜 미끼 침묵 실행<br/>(에러 없음)"]
   S --> B1["Linux ELF64<br/>object.jud"]
   S --> B2["Windows PE32+ .exe<br/>fir_pe_self.jud (실험적)"]
-  S --> B3["3티어 보안 (v1.4.11)<br/>Poly-VM v4 · Stream V5 · Enclave"]
+  S --> B3["3티어 보안 (v1.4.12)<br/>Poly-VM v4 · Stream V5 · Enclave"]
   S --> B4["Stdlib 24 호스트콜<br/>f64 · FS · TCP · GUI"]
 ```
 
@@ -304,19 +316,24 @@ flowchart LR
 
 ## 직접 검증해 보기 (Rust 불필요)
 
-### 1. `v1.4.11` 독립형 컴파일러 다운로드 (`libc.so.6`만 의존)
+### 1. `v1.4.12` 독립형 컴파일러 다운로드 (`libc.so.6`만 의존)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.11/judeccaFIR-v1.4.11-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.11/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.12/judeccaFIR-v1.4.12-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.12/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.4.11-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.4.11
+tar -xzf judeccaFIR-v1.4.12-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.12
 ```
 
-### 2. Personal Forge 격리 검증 (같은 파일, 다른 빌더)
+### 2. 구조 고유 비공개 컴파일러 단조 (`--forge-seed`) 및 Personal Forge 격리 검증
 ```bash
+# 선택 (v1.4.12): 나만의 구조 고유 컴파일러 단조 (※ ./my_judeccaFIR는 외부 배포 금지)
+./judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed auto --key-out my_forge.seed
+./my_judeccaFIR --version
+# -> judeccaFIR 1.4.12 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)
+
 printf '%%u8;\n:main<> -> word { 77; };\n' > /tmp/real.jud
 printf '%%u8;\n:main<> -> word { 13; };\n' > /tmp/decoy.jud
 
@@ -362,7 +379,7 @@ FIR_USER_TOKEN="<user-token>" ./app_leased
 ```bash
 make selfhost   # compiler-self/*.jud에서 ./judeccaFIR 재빌드 (B1 == B2)
 sha256sum ./judeccaFIR
-# -> 1f3be7cce5494a7e5374cf9638f9c287208018a7fec5891a3c3470c968aeab63
+# -> c30028a786b355e549845e0aa77d75e8f5044498a561d621324ec8469b93e0b6
 make test       # rustc/cargo 호출 0회로 E2E 테스트 실행
 ```
 
@@ -393,14 +410,14 @@ make test       # rustc/cargo 호출 0회로 E2E 테스트 실행
 ## 자주 묻는 질문 (FAQ)
 
 ### Q. `judeccaFIR`는 정말로 Rust 0%인가요?
-**네.** `v1.4.11` `judeccaFIR` 독립 바이너리(재현 검증을 위해 모든 사용자에게 동일)에 대한 포렌식 검사 결과는 다음과 같습니다.
+**네.** 공식 `v1.4.12` `judeccaFIR` 독립 바이너리(`--forge-seed` 미지정 — 공개 재현 검증을 위해 모든 사용자에게 100% 비트 동일; `--forge-seed` 빌드도 해당 시드의 `B1 == B2` 검증)에 대한 포렌식 검사 결과는 다음과 같습니다.
 
 | 검증 항목 | 결과 |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6`만 의존 |
 | `nm -C` Rust 심볼 (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`865`개의 순수 `judecca_fn_*` 함수) |
 | `strings` Rust 아티팩트 (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
-| 자가 재빌드 고정점 (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `1f3be7cce5494a7e5374cf9638f9c287208018a7fec5891a3c3470c968aeab63` |
+| 자가 재빌드 고정점 (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `c30028a786b355e549845e0aa77d75e8f5044498a561d621324ec8469b93e0b6` |
 | 트랩 테스트 (`rustc` 및 `cargo`를 `exit 99` 스텁으로 대체) | **호출 0회 — 모든 빌드 통과** |
 
 외부 호스트 의존성은 시스템 C 컴파일러/링커(GCC, Clang 등 `cc` + `libc`)입니다. 네이티브 Linux `--fir` 및 `--with-stdlib` 빌드는 코드를 임시 C 파일(`0600`)로 내려보낸 뒤 `cc`로 컴파일·링크하며(`--fir`에서는 `-fno-ident -Wl,--build-id=none` 적용), 셀프 호스트 재빌드는 얇은 OS 경계 드라이버(`runtime/*.c`)를 링크합니다. 과거의 Rust 스테이지-0 시드는 출처 증명을 위해 [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) 브랜치에 아카이브되어 있습니다.
@@ -424,7 +441,7 @@ GitHub Linguist는 공식 사전에 등록된 확장자만 집계합니다(`.jud
 - **[JDS Language Reference](docs/JDS-Language-Reference.md)** — `.jds` 전체 문법, 타입, 반복문, 구조체, 연산자 및 예약어
 - **[Troubleshooting & FAQ](docs/Troubleshooting-and-FAQ.md)** — 자주 발생하는 오류(`E1001`, `E2001`, 종료 코드 `5`) 즉시 해결법
 - **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — `.jds`, `.jai`, `.jud`, `.j9`, Ghost 스텔스, `word u64;`
-- **[Personal Forge (`FIRF1`)](docs/Personal-Forge.md)** — 빌더별 256-bit 시드, 이중 계층 `.j9` 봉인, `--forge-state`
+- **[Personal Forge (`FIRF1`) & `--forge-seed`](docs/Personal-Forge.md)** — 구조 고유 비공개 컴파일러 단조(`--forge-seed`), 빌더별 256-bit 시드, 이중 계층 `.j9` 봉인 및 도메인 바인딩, `--forge-state`
 - **[3티어 보안, 스트리밍 V5 & 원격 엔클레이브](docs/FIR2-Shield-and-Server-Lease.md)** — Tier 1 Poly-VM v4 + MBA v2, Tier 2 `FIR3` / 워터마크 스트리밍 V5(`FBN5`/`FWM5`, `firl-trace-watermark`), Tier 3 네이티브·WASM `--fir-enclave` RPC
 - **[Stdlib: `f64`, FS, Sockets & GUI](docs/Stdlib-f64-and-GUI.md)** — 순수 `.jds` 60 FPS GUI (`examples/galaga.jds`), `f64` AOT, FS & TCP
 - **[Tools, IDE & Self-Hosting](docs/Tools-and-IDE.md)** — VS Code 확장, JSON 진단, Web Studio, 부트스트랩

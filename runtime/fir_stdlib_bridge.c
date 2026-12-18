@@ -627,6 +627,19 @@ static void jud_emit_shield_preamble(StrBuf *out, uint64_t guard_seed, uint64_t 
         "_FV_UNUSED static inline uint64_t _fv_rotr(uint64_t x, unsigned r) {\n"
         "    r &= 63u; return r ? ((x >> r) | (x << (64u - r))) : x;\n"
         "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_rotl(uint64_t x, unsigned r) {\n"
+        "    r &= 63u; return r ? ((x << r) | (x >> (64u - r))) : x;\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_bswap64(uint64_t x) {\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "    return __builtin_bswap64(x);\n"
+        "#else\n"
+        "    return ((x & 0x00000000000000FFULL) << 56) | ((x & 0x000000000000FF00ULL) << 40) |\n"
+        "           ((x & 0x0000000000FF0000ULL) << 24) | ((x & 0x00000000FF000000ULL) << 8)  |\n"
+        "           ((x & 0x000000FF00000000ULL) >> 8)  | ((x & 0x0000FF0000000000ULL) >> 24) |\n"
+        "           ((x & 0x00FF000000000000ULL) >> 40) | ((x & 0xFF00000000000000ULL) >> 56);\n"
+        "#endif\n"
+        "}\n"
         "_FV_UNUSED static inline uint64_t _fv_seal_d(void) {\n"
         "    return g_fir_ok_seal ^ (",
         (unsigned long long)seed_a);
@@ -639,6 +652,70 @@ static void jud_emit_shield_preamble(StrBuf *out, uint64_t guard_seed, uint64_t 
         "#else\n"
         "#define _FV_BARRIER(x) do { (x) ^= _fv_seal_d(); } while (0)\n"
         "#endif\n"
+#if FIR_FORGE_MBA_FAMILY == 1
+        "_FV_UNUSED static inline uint64_t _fv_add(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a | b; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) + (a & b);\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_sub(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a & (~b); _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - ((~a) & b);\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_xor(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a + b; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - ((a & b) << 1);\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_and(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a + b; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - (a | b);\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_or(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a + b; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - (a & b);\n"
+        "}\n\n"
+#elif FIR_FORGE_MBA_FAMILY == 2
+        "_FV_UNUSED static inline uint64_t _fv_add(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = (a | b) << 1; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - (a ^ b);\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_sub(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = (a & (~b)) << 1; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - (a ^ b);\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_xor(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = (a | b) << 1; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - (a + b);\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_and(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = (~a) | b; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - (~a);\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_or(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) + ((~a) & b);\n"
+        "}\n\n"
+#elif FIR_FORGE_MBA_FAMILY == 3
+        "_FV_UNUSED static inline uint64_t _fv_add(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a - (~b); _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - 1ULL;\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_sub(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a + (~b); _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) + 1ULL;\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_xor(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a & (~b); _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) + ((~a) & b);\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_and(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = a; _FV_BARRIER(t1);\n"
+        "    return (t1 + _fv_seal_d()) - (a & (~b));\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_or(uint64_t a, uint64_t b) {\n"
+        "    uint64_t t1 = (~a) & (~b); _FV_BARRIER(t1);\n"
+        "    return (0xFFFFFFFFFFFFFFFFULL - t1) + _fv_seal_d();\n"
+        "}\n\n"
+#else
         "_FV_UNUSED static inline uint64_t _fv_add(uint64_t a, uint64_t b) {\n"
         "    uint64_t t1 = a ^ b; _FV_BARRIER(t1);\n"
         "    return (t1 + _fv_seal_d()) + ((a & b) << 1);\n"
@@ -658,7 +735,9 @@ static void jud_emit_shield_preamble(StrBuf *out, uint64_t guard_seed, uint64_t 
         "_FV_UNUSED static inline uint64_t _fv_or(uint64_t a, uint64_t b) {\n"
         "    uint64_t t1 = a ^ b; _FV_BARRIER(t1);\n"
         "    return (t1 + _fv_seal_d()) + (a & b);\n"
-        "}\n\n");
+        "}\n\n"
+#endif
+    );
 }
 
 static void jud_emit_shield_call_user(StrBuf *out, const JFnInfo *fns, int n_fns) {
@@ -827,7 +906,7 @@ static int jud_try_compile_body_vm(
             } else if (fctx) {
                 /* Poly-VM v4: pre-encode immediate v into homomorphic affine domain E(v) = v*A + B
                  * BEFORE offset-bound encryption, so plaintext v never exists at runtime! */
-                uint64_t ev = v * fctx->aff_a + fctx->aff_b;
+                uint64_t ev = fir_poly_vm_enc_u64(fctx, v);
                 int useB = (int)(fir_poly_splitmix64(&fctx->rng) & 1ULL);
                 if (!useB) {
                     VM_OP(FPVM_PUSH_U64);
@@ -1204,7 +1283,13 @@ static void jud_emit_vm_v2_fn_runner(
     jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_a_inv, 0);
     sb_append_cstr(out, " ^ (_sd_mix << 1);\n    uint64_t _B = ");
     jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_b, 0);
-    sb_append_cstr(out, " ^ _sd_mix;\n    _ck.imA = ");
+    sb_append_cstr(out, " ^ _sd_mix;\n");
+#if FIR_FORGE_ENC_FAMILY == 2 || FIR_FORGE_ENC_FAMILY == 3
+    sb_append_cstr(out, "    const uint64_t _X = ");
+    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->enc_xmask, 0);
+    sb_append_cstr(out, " ^ _sd_mix;\n");
+#endif
+    sb_append_cstr(out, "    _ck.imA = ");
     jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_mulA, 0);
     sb_append_cstr(out, ";\n    _ck.iaA = ");
     jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_addA, 0);
@@ -1230,8 +1315,25 @@ static void jud_emit_vm_v2_fn_runner(
     /* Keystream pad ONLY (never decrypted bytecode! _fv_bc stays read-only encrypted in .rodata) */
     sb_append_cstr(out,
         "    uint8_t _kp[264];\n"
-        "    for (size_t _ki = 0u; _ki < 256u; _ki++) {\n"
-        "        _kp[_ki] = (uint8_t)(((_ks0 + (uint64_t)_ki * _ks1) >> 24) ^ ((uint64_t)_ki * 0x9du));\n"
+        "    for (size_t _ki = 0u; _ki < 256u; _ki++) {\n");
+#if FIR_FORGE_KS_FAMILY == 1
+    sb_appendf(out,
+        "        _kp[_ki] = (uint8_t)((_fv_rotr(_ks0 ^ ((uint64_t)_ki * _ks1), %uu) >> 16) + ((uint64_t)_ki * 0x%llxULL));\n",
+        (unsigned)(FIR_FORGE_KS_ROT), (unsigned long long)(FIR_FORGE_KS_C1));
+#elif FIR_FORGE_KS_FAMILY == 2
+    sb_appendf(out,
+        "        _kp[_ki] = (uint8_t)((_fv_rotl(_ks0 - ((uint64_t)_ki * _ks1), %uu) >> 24) ^ (((uint64_t)_ki * 0x%llxULL) + ((uint64_t)_ki >> 2)));\n",
+        (unsigned)(FIR_FORGE_KS_ROT), (unsigned long long)(FIR_FORGE_KS_C1));
+#elif FIR_FORGE_KS_FAMILY == 3
+    sb_appendf(out,
+        "        _kp[_ki] = (uint8_t)((((_ks0 ^ ((uint64_t)_ki * 0x%llxULL)) * _ks1 + ((uint64_t)_ki * 0x101ULL)) >> 32) ^ ((uint64_t)_ki * 0x%llxULL));\n",
+        (unsigned long long)(FIR_FORGE_KS_C1), (unsigned long long)(FIR_FORGE_KS_C2));
+#else
+    sb_appendf(out,
+        "        _kp[_ki] = (uint8_t)(((_ks0 + (uint64_t)_ki * _ks1) >> 24) ^ ((uint64_t)_ki * 0x%llxULL));\n",
+        (unsigned long long)(FIR_FORGE_KS_C1));
+#endif
+    sb_append_cstr(out,
         "    }\n"
         "    for (size_t _ki = 0u; _ki < 8u; _ki++) _kp[256u + _ki] = _kp[_ki];\n"
         "#if defined(__linux__)\n"
@@ -1240,22 +1342,55 @@ static void jud_emit_vm_v2_fn_runner(
         "    #define _FV_ABORT() _exit(1)\n"
         "#endif\n");
 
+#if FIR_FORGE_KS_FAMILY == 1
+    sb_appendf(out, "    #define _FV_PG(hi) ((uint8_t)(((hi) * 0x%llxULL) ^ ((hi) >> 3)))\n",
+               (unsigned long long)(FIR_FORGE_KS_C2));
+#elif FIR_FORGE_KS_FAMILY == 2
+    sb_appendf(out, "    #define _FV_PG(hi) ((uint8_t)(((hi) * 0x%llxULL) + (((hi) & 15ULL) * 3ULL)))\n",
+               (unsigned long long)(FIR_FORGE_KS_C2));
+#elif FIR_FORGE_KS_FAMILY == 3
+    sb_appendf(out, "    #define _FV_PG(hi) ((uint8_t)(((hi) * 0x%llxULL) ^ ((hi) * (hi))))\n",
+               (unsigned long long)(FIR_FORGE_KS_C1));
+#else
+    sb_appendf(out, "    #define _FV_PG(hi) ((uint8_t)((hi) * 0x%llxULL))\n",
+               (unsigned long long)(FIR_FORGE_KS_C2));
+#endif
+
     if (small_bc) {
         sb_appendf(out,
             "    #define _FV_B(pos) ((uint8_t)(_fv_bc_%u[(pos)] ^ _kp[(pos) & 255u]))\n",
             (unsigned)fctx->fn_id);
     } else {
         sb_appendf(out,
-            "    #define _FV_B(pos) ((uint8_t)(_fv_bc_%u[(pos)] ^ _kp[(pos) & 255u] ^ (uint8_t)(((pos) >> 8) * 0x6bu)))\n",
+            "    #define _FV_B(pos) ((uint8_t)(_fv_bc_%u[(pos)] ^ _kp[(pos) & 255u] ^ _FV_PG((uint64_t)((pos) >> 8))))\n",
             (unsigned)fctx->fn_id);
     }
 
     sb_append_cstr(out,
-        "    #define _FV_PM(off) (((((uint64_t)(off) * _ck.p1 + _ck.p2) ^ ((((uint64_t)(off) * _ck.p1 + _ck.p2)) >> 29))) * _ck.p3)\n"
-        "    #define _ENC(x) ((((uint64_t)(x)) * _A) + _B)\n"
-        "    #define _DEC(x) ((((uint64_t)(x)) - _B) * _Ai)\n"
-        "    const uint64_t _enc0 = _B;\n"
-        "    const uint64_t _enc1 = _A + _B;\n"
+        "    #define _FV_PM(off) (((((uint64_t)(off) * _ck.p1 + _ck.p2) ^ ((((uint64_t)(off) * _ck.p1 + _ck.p2)) >> 29))) * _ck.p3)\n");
+#if FIR_FORGE_ENC_FAMILY == 1
+    sb_appendf(out,
+        "    #define _WRAP(u) _fv_rotl((uint64_t)(u), %uu)\n"
+        "    #define _UNWRAP(e) _fv_rotr((uint64_t)(e), %uu)\n",
+        (unsigned)(FIR_FORGE_ENC_ROT), (unsigned)(FIR_FORGE_ENC_ROT));
+#elif FIR_FORGE_ENC_FAMILY == 2
+    sb_append_cstr(out,
+        "    #define _WRAP(u) (((uint64_t)(u)) ^ _X)\n"
+        "    #define _UNWRAP(e) (((uint64_t)(e)) ^ _X)\n");
+#elif FIR_FORGE_ENC_FAMILY == 3
+    sb_append_cstr(out,
+        "    #define _WRAP(u) (_fv_bswap64((uint64_t)(u)) ^ _X)\n"
+        "    #define _UNWRAP(e) _fv_bswap64(((uint64_t)(e)) ^ _X)\n");
+#else
+    sb_append_cstr(out,
+        "    #define _WRAP(u) ((uint64_t)(u))\n"
+        "    #define _UNWRAP(e) ((uint64_t)(e))\n");
+#endif
+    sb_append_cstr(out,
+        "    #define _ENC(x) _WRAP((((uint64_t)(x)) * _A) + _B)\n"
+        "    #define _DEC(x) ((_UNWRAP(x) - _B) * _Ai)\n"
+        "    const uint64_t _enc0 = _WRAP(_B);\n"
+        "    const uint64_t _enc1 = _WRAP(_A + _B);\n"
         "    uint64_t _st[FIR_STACK_CAP];\n"
         "    uint64_t *_sp = _st;\n"
         "    uint64_t *const _st_end = _st + FIR_STACK_CAP;\n"
@@ -1298,8 +1433,8 @@ static void jud_emit_vm_v2_fn_runner(
     } else {
         sb_appendf(out,
             "#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)\n"
-            "    #define _VM_RD32(d) do { if (_pc + 4u > _blen) goto _L_sentinel; if ((_pc & 255u) <= 252u) { uint32_t _rw, _km; memcpy(&_rw, _fv_bc_%u + _pc, 4u); memcpy(&_km, _kp + (_pc & 255u), 4u); uint32_t _pg = (uint32_t)(uint8_t)((_pc >> 8) * 0x6bu) * 0x01010101u; _pc += 4u; (d) = _rw ^ _km ^ _pg; } else { uint32_t _v32 = (uint32_t)_FV_B(_pc) | ((uint32_t)_FV_B(_pc + 1u) << 8) | ((uint32_t)_FV_B(_pc + 2u) << 16) | ((uint32_t)_FV_B(_pc + 3u) << 24); _pc += 4u; (d) = _v32; } } while (0)\n"
-            "    #define _VM_RD64(d) do { if (_pc + 8u > _blen) goto _L_sentinel; if ((_pc & 255u) <= 248u) { uint64_t _rw, _km; memcpy(&_rw, _fv_bc_%u + _pc, 8u); memcpy(&_km, _kp + (_pc & 255u), 8u); uint64_t _pg = (uint64_t)(uint8_t)((_pc >> 8) * 0x6bu) * 0x0101010101010101ULL; _pc += 8u; (d) = _rw ^ _km ^ _pg; } else { uint64_t _v64 = 0ULL; for (unsigned _j = 0u; _j < 8u; _j++) _v64 |= ((uint64_t)_FV_B(_pc + _j) << (_j * 8u)); _pc += 8u; (d) = _v64; } } while (0)\n"
+            "    #define _VM_RD32(d) do { if (_pc + 4u > _blen) goto _L_sentinel; if ((_pc & 255u) <= 252u) { uint32_t _rw, _km; memcpy(&_rw, _fv_bc_%u + _pc, 4u); memcpy(&_km, _kp + (_pc & 255u), 4u); uint32_t _pg = (uint32_t)_FV_PG((uint64_t)(_pc >> 8)) * 0x01010101u; _pc += 4u; (d) = _rw ^ _km ^ _pg; } else { uint32_t _v32 = (uint32_t)_FV_B(_pc) | ((uint32_t)_FV_B(_pc + 1u) << 8) | ((uint32_t)_FV_B(_pc + 2u) << 16) | ((uint32_t)_FV_B(_pc + 3u) << 24); _pc += 4u; (d) = _v32; } } while (0)\n"
+            "    #define _VM_RD64(d) do { if (_pc + 8u > _blen) goto _L_sentinel; if ((_pc & 255u) <= 248u) { uint64_t _rw, _km; memcpy(&_rw, _fv_bc_%u + _pc, 8u); memcpy(&_km, _kp + (_pc & 255u), 8u); uint64_t _pg = (uint64_t)_FV_PG((uint64_t)(_pc >> 8)) * 0x0101010101010101ULL; _pc += 8u; (d) = _rw ^ _km ^ _pg; } else { uint64_t _v64 = 0ULL; for (unsigned _j = 0u; _j < 8u; _j++) _v64 |= ((uint64_t)_FV_B(_pc + _j) << (_j * 8u)); _pc += 8u; (d) = _v64; } } while (0)\n"
             "#else\n"
             "    #define _VM_RD32(d) do { if (_pc + 4u > _blen) goto _L_sentinel; uint32_t _v32 = (uint32_t)_FV_B(_pc) | ((uint32_t)_FV_B(_pc + 1u) << 8) | ((uint32_t)_FV_B(_pc + 2u) << 16) | ((uint32_t)_FV_B(_pc + 3u) << 24); _pc += 4u; (d) = _v32; } while (0)\n"
             "    #define _VM_RD64(d) do { if (_pc + 8u > _blen) goto _L_sentinel; uint64_t _v64 = 0ULL; for (unsigned _j = 0u; _j < 8u; _j++) _v64 |= ((uint64_t)_FV_B(_pc + _j) << (_j * 8u)); _pc += 8u; (d) = _v64; } while (0)\n"
@@ -1397,45 +1532,65 @@ static void jud_emit_vm_v2_fn_runner(
                 break;
             case FPVM_ADD:
                 if (!use_mask) {
-                    /* Homomorphic ADD: E(a) + E(b) - B = E(a + b) (ZERO decode!) */
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _sp[-1] + _eb - _B; } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_ea + _eb - _B); } } _VM_NEXT();\n");
+                    /* Homomorphic ADD in encoded domain (ZERO A_inv multiply, ZERO plaintext!) */
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP(_UNWRAP(_sp[-1]) + _UNWRAP(_eb) - _B); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP(_UNWRAP(_ea) + _UNWRAP(_eb) - _B)); } } _VM_NEXT();\n");
                 } else {
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); _sp[-1] = _ENC((_a + _b) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); _VM_PUSH((_a + _b) & _wm); } } _VM_NEXT();\n");
                 }
                 break;
             case FPVM_ADD_B:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = (_sp[-1] - _B) + _eb; } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea - _B) + _eb); } } _VM_NEXT();\n");
+#if FIR_FORGE_MBA_FAMILY == 1 || FIR_FORGE_MBA_FAMILY == 3
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP(_UNWRAP(_eb) + (_UNWRAP(_sp[-1]) - _B)); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP(_UNWRAP(_eb) + (_UNWRAP(_ea) - _B))); } } _VM_NEXT();\n");
+#else
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP((_UNWRAP(_sp[-1]) - _B) + _UNWRAP(_eb)); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP((_UNWRAP(_ea) - _B) + _UNWRAP(_eb))); } } _VM_NEXT();\n");
+#endif
                 } else {
+#if FIR_FORGE_MBA_FAMILY == 1
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + ((_a & _b) << 1)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 + ((_a & _b) << 1)) & _wm); } } _VM_NEXT();\n");
+#elif FIR_FORGE_MBA_FAMILY == 2
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + (_a & _b)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 + (_a & _b)) & _wm); } } _VM_NEXT();\n");
+#elif FIR_FORGE_MBA_FAMILY == 3
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a - (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - 1ULL) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a - (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 - 1ULL) & _wm); } } _VM_NEXT();\n");
+#else
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a ^ _b)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a ^ _b)) & _wm); } } _VM_NEXT();\n");
+#endif
                 }
                 break;
             case FPVM_SUB:
                 if (!use_mask) {
-                    /* Homomorphic SUB: E(a) - E(b) + B = E(a - b) (ZERO decode!) */
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _sp[-1] - _eb + _B; } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_ea - _eb + _B); } } _VM_NEXT();\n");
+                    /* Homomorphic SUB in encoded domain (ZERO A_inv multiply, ZERO plaintext!) */
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP(_UNWRAP(_sp[-1]) - _UNWRAP(_eb) + _B); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP(_UNWRAP(_ea) - _UNWRAP(_eb) + _B)); } } _VM_NEXT();\n");
                 } else {
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); _sp[-1] = _ENC((_a - _b) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); _VM_PUSH((_a - _b) & _wm); } } _VM_NEXT();\n");
                 }
                 break;
             case FPVM_SUB_B:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = (_sp[-1] + _B) - _eb; } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea + _B) - _eb); } } _VM_NEXT();\n");
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP((_UNWRAP(_sp[-1]) + _B) - _UNWRAP(_eb)); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP((_UNWRAP(_ea) + _B) - _UNWRAP(_eb))); } } _VM_NEXT();\n");
                 } else {
+#if FIR_FORGE_MBA_FAMILY == 1
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (((~_a) & _b) << 1)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (((~_a) & _b) << 1)) & _wm); } } _VM_NEXT();\n");
+#elif FIR_FORGE_MBA_FAMILY == 2
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((_a & (~_b)) << 1); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a ^ _b)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((_a & (~_b)) << 1); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a ^ _b)) & _wm); } } _VM_NEXT();\n");
+#elif FIR_FORGE_MBA_FAMILY == 3
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + 1ULL) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 + 1ULL) & _wm); } } _VM_NEXT();\n");
+#else
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - ((~_a) & _b)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 - ((~_a) & _b)) & _wm); } } _VM_NEXT();\n");
+#endif
                 }
                 break;
             case FPVM_MUL:
                 if (!use_mask) {
-                    /* Half-homomorphic MUL: (E(a) - B) * b + B = E(a * b) — a never decoded! */
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp); _sp[-1] = (_sp[-1] - _B) * _b + _B; } else { uint64_t _b = _DEC_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea - _B) * _b + _B); } } _VM_NEXT();\n");
+                    /* Half-homomorphic MUL: _WRAP((_UNWRAP(E(a)) - B) * b + B) = E(a * b) — a never decoded! */
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp); _sp[-1] = _WRAP((_UNWRAP(_sp[-1]) - _B) * _b + _B); } else { uint64_t _b = _DEC_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP((_UNWRAP(_ea) - _B) * _b + _B)); } } _VM_NEXT();\n");
                 } else {
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); _sp[-1] = _ENC((_a * _b) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); _VM_PUSH((_a * _b) & _wm); } } _VM_NEXT();\n");
                 }
                 break;
             case FPVM_MUL_B:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _e0 = _sp[-1] - _B; _sp[-1] = (_e0 * (_b + _ck.mc) - _e0 * _ck.mc) + _B; } else { uint64_t _b = _DEC_POP(), _e0 = _RAW_POP() - _B; _VM_PUSH_RAW((_e0 * (_b + _ck.mc) - _e0 * _ck.mc) + _B); } } _VM_NEXT();\n");
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _e0 = _UNWRAP(_sp[-1]) - _B; _sp[-1] = _WRAP((_e0 * (_b + _ck.mc) - _e0 * _ck.mc) + _B); } else { uint64_t _b = _DEC_POP(), _e0 = _UNWRAP(_RAW_POP()) - _B; _VM_PUSH_RAW(_WRAP((_e0 * (_b + _ck.mc) - _e0 * _ck.mc) + _B)); } } _VM_NEXT();\n");
                 } else {
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((_a + _ck.mc) * _b); _sp[-1] = _ENC((_t1 - (_ck.mc * _b)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((_a + _ck.mc) * _b); _VM_PUSH((_t1 - (_ck.mc * _b)) & _wm); } } _VM_NEXT();\n");
                 }
@@ -1448,22 +1603,54 @@ static void jud_emit_vm_v2_fn_runner(
                 break;
             case FPVM_NEG:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW((_B + _B) - _ea); } _VM_NEXT();\n");
+                    sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP((_B + _B) - _UNWRAP(_ea))); } _VM_NEXT();\n");
                 } else {
                     sb_append_cstr(out, "{ uint64_t _a = _DEC_POP(); _VM_PUSH((0ULL - _a) & _wm); } _VM_NEXT();\n");
                 }
                 break;
             case FPVM_AND:
+#if FIR_FORGE_MBA_FAMILY == 1
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a | _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a | _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 2
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((~_a) | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (~_a))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((~_a) | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (~_a))%s); } } _VM_NEXT();\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 3
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = _a; _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a & (~_b)))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = _a; _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a & (~_b)))%s); } } _VM_NEXT();\n", msuf, msuf);
+#else
                 sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a ^ _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a ^ _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#endif
                 break;
             case FPVM_OR:
+#if FIR_FORGE_MBA_FAMILY == 1
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a & _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 2
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = _a; _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + ((~_a) & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = _a; _FV_BARRIER(_t1); _VM_PUSH((_t1 + ((~_a) & _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 3
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((~_a) & (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((0xFFFFFFFFFFFFFFFFULL - _t1)%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((~_a) & (~_b)); _FV_BARRIER(_t1); _VM_PUSH((0xFFFFFFFFFFFFFFFFULL - _t1)%s); } } _VM_NEXT();\n", msuf, msuf);
+#else
                 sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + (_a & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 + (_a & _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#endif
                 break;
             case FPVM_XOR:
+#if FIR_FORGE_MBA_FAMILY == 1
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - ((_a & _b) << 1))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - ((_a & _b) << 1))%s); } } _VM_NEXT();\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 2
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + ((~_a) & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 + ((~_a) & _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 3
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a + _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a + _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#else
                 sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a & _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#endif
                 break;
             case FPVM_XOR_B:
+#if FIR_FORGE_MBA_FAMILY == 1
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a + _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a + _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 2
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a & _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 3
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 | ((~_a) & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 | ((~_a) & _b))%s); } } _VM_NEXT();\n", msuf, msuf);
+#else
                 sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - ((_a & _b) << 1))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - ((_a & _b) << 1))%s); } } _VM_NEXT();\n", msuf, msuf);
+#endif
                 break;
             case FPVM_NOT:
                 sb_appendf(out, "{ uint64_t _a = _DEC_POP(); _VM_PUSH((~_a)%s); } _VM_NEXT();\n", msuf);
@@ -1475,13 +1662,13 @@ static void jud_emit_vm_v2_fn_runner(
                 sb_appendf(out, "{ uint64_t _b = _DEC_POP(), _a = _DEC_POP(); _VM_PUSH((_b < 64ULL ? (_a >> _b) : 0ULL)%s); } _VM_NEXT();\n", msuf);
                 break;
             case FPVM_LAND:
-                sb_append_cstr(out, "{ uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea != _B && _eb != _B) ? _enc1 : _enc0); } _VM_NEXT();\n");
+                sb_append_cstr(out, "{ uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea != _enc0 && _eb != _enc0) ? _enc1 : _enc0); } _VM_NEXT();\n");
                 break;
             case FPVM_LOR:
-                sb_append_cstr(out, "{ uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea != _B || _eb != _B) ? _enc1 : _enc0); } _VM_NEXT();\n");
+                sb_append_cstr(out, "{ uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea != _enc0 || _eb != _enc0) ? _enc1 : _enc0); } _VM_NEXT();\n");
                 break;
             case FPVM_LNOT:
-                sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW((_ea == _B) ? _enc1 : _enc0); } _VM_NEXT();\n");
+                sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW((_ea == _enc0) ? _enc1 : _enc0); } _VM_NEXT();\n");
                 break;
             case FPVM_EQ:
                 /* Homomorphic EQ: compares E(a) == E(b) directly in encoded domain! */
@@ -1507,12 +1694,12 @@ static void jud_emit_vm_v2_fn_runner(
                 sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); if ((size_t)_tg > _blen) _FV_ABORT(); _pc = (size_t)_tg; } _VM_NEXT();\n");
                 break;
             case FPVM_JZ:
-                /* Homomorphic JZ: branch on (cond == B) directly! */
-                sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _ec = _RAW_POP(); if (_ec == _B) { if ((size_t)_tg > _blen) _FV_ABORT(); _pc = (size_t)_tg; } } _VM_NEXT();\n");
+                /* Homomorphic JZ: branch on (cond == E(0)) directly! */
+                sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _ec = _RAW_POP(); if (_ec == _enc0) { if ((size_t)_tg > _blen) _FV_ABORT(); _pc = (size_t)_tg; } } _VM_NEXT();\n");
                 break;
             case FPVM_JNZ:
-                /* Homomorphic JNZ: branch on (cond != B) directly! */
-                sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _ec = _RAW_POP(); if (_ec != _B) { if ((size_t)_tg > _blen) _FV_ABORT(); _pc = (size_t)_tg; } } _VM_NEXT();\n");
+                /* Homomorphic JNZ: branch on (cond != E(0)) directly! */
+                sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _ec = _RAW_POP(); if (_ec != _enc0) { if ((size_t)_tg > _blen) _FV_ABORT(); _pc = (size_t)_tg; } } _VM_NEXT();\n");
                 break;
             case FPVM_LOOP_BEGIN:
                 sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _lim = _DEC_POP(); if (_lim == 0ULL) { if ((size_t)_tg > _blen) _FV_ABORT(); _pc = (size_t)_tg; } else { if (_lp >= _lp_end) _FV_ABORT(); *_lp++ = _lim; } } _VM_NEXT();\n");
@@ -1540,7 +1727,7 @@ static void jud_emit_vm_v2_fn_runner(
                 break;
             case FPVM_INC:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW(_ea + _A); } _VM_NEXT();\n");
+                    sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP(_UNWRAP(_ea) + _A)); } _VM_NEXT();\n");
                 } else {
                     sb_append_cstr(out, "{ uint64_t _a = _DEC_POP(); _VM_PUSH((_a + 1ULL) & _wm); } _VM_NEXT();\n");
                 }
@@ -1609,6 +1796,9 @@ static void jud_emit_vm_v2_fn_runner(
         "    #undef _DEC_POP\n"
         "    #undef _ENC\n"
         "    #undef _DEC\n"
+        "    #undef _WRAP\n"
+        "    #undef _UNWRAP\n"
+        "    #undef _FV_PG\n"
         "    #undef _FV_B\n"
         "    #undef _FV_PM\n"
         "    return _ret;\n"
@@ -3838,7 +4028,13 @@ static void jud_emit_pic_vm_fn_runner(
     jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_a_inv, 0);
     sb_append_cstr(out, " ^ (_sd_mix << 1);\n    uint64_t _B = ");
     jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_b, 0);
-    sb_append_cstr(out, " ^ _sd_mix;\n    const uint64_t _imA = ");
+    sb_append_cstr(out, " ^ _sd_mix;\n");
+#if FIR_FORGE_ENC_FAMILY == 2 || FIR_FORGE_ENC_FAMILY == 3
+    sb_append_cstr(out, "    const uint64_t _X = ");
+    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->enc_xmask, 0);
+    sb_append_cstr(out, " ^ _sd_mix;\n");
+#endif
+    sb_append_cstr(out, "    const uint64_t _imA = ");
     jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_mulA, 0);
     sb_append_cstr(out, ";\n    const uint64_t _iaA = ");
     jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_addA, 0);
@@ -3861,13 +4057,57 @@ static void jud_emit_pic_vm_fn_runner(
         sb_append_cstr(out, ";\n");
     }
 
+    sb_append_cstr(out,
+        "    #define _FV_LO(p) ((uint64_t)((p) & 255u))\n"
+        "    #define _FV_HI(p) ((uint64_t)((p) >> 8))\n");
+#if FIR_FORGE_KS_FAMILY == 1
     sb_appendf(out,
-        "    #define _FV_B(pos) ((uint8_t)(_bcp[(%zuu) + (pos)] ^ (uint8_t)(_wm_mask >> ((((%zuu) + (pos)) & 7u) * 8u)) ^ (uint8_t)((((_ks0 + (uint64_t)((pos) & 255u) * _ks1) >> 24) ^ ((uint64_t)((pos) & 255u) * 0x9du)) ^ ((uint64_t)((pos) >> 8) * 0x6bu))))\n"
-        "    #define _FV_PM(off) (((((uint64_t)(off) * _p1 + _p2) ^ ((((uint64_t)(off) * _p1 + _p2)) >> 29))) * _p3)\n"
-        "    #define _ENC(x) ((((uint64_t)(x)) * _A) + _B)\n"
-        "    #define _DEC(x) ((((uint64_t)(x)) - _B) * _Ai)\n"
-        "    const uint64_t _enc0 = _B;\n"
-        "    const uint64_t _enc1 = _A + _B;\n"
+        "    #define _FV_KP(lo) ((uint8_t)((_fv_rotr(_ks0 ^ ((lo) * _ks1), %uu) >> 16) + ((lo) * 0x%llxULL)))\n"
+        "    #define _FV_PG(hi) ((uint8_t)(((hi) * 0x%llxULL) ^ ((hi) >> 3)))\n",
+        (unsigned)(FIR_FORGE_KS_ROT), (unsigned long long)(FIR_FORGE_KS_C1), (unsigned long long)(FIR_FORGE_KS_C2));
+#elif FIR_FORGE_KS_FAMILY == 2
+    sb_appendf(out,
+        "    #define _FV_KP(lo) ((uint8_t)((_fv_rotl(_ks0 - ((lo) * _ks1), %uu) >> 24) ^ (((lo) * 0x%llxULL) + ((lo) >> 2))))\n"
+        "    #define _FV_PG(hi) ((uint8_t)(((hi) * 0x%llxULL) + (((hi) & 15ULL) * 3ULL)))\n",
+        (unsigned)(FIR_FORGE_KS_ROT), (unsigned long long)(FIR_FORGE_KS_C1), (unsigned long long)(FIR_FORGE_KS_C2));
+#elif FIR_FORGE_KS_FAMILY == 3
+    sb_appendf(out,
+        "    #define _FV_KP(lo) ((uint8_t)((((_ks0 ^ ((lo) * 0x%llxULL)) * _ks1 + ((lo) * 0x101ULL)) >> 32) ^ ((lo) * 0x%llxULL)))\n"
+        "    #define _FV_PG(hi) ((uint8_t)(((hi) * 0x%llxULL) ^ ((hi) * (hi))))\n",
+        (unsigned long long)(FIR_FORGE_KS_C1), (unsigned long long)(FIR_FORGE_KS_C2), (unsigned long long)(FIR_FORGE_KS_C1));
+#else
+    sb_appendf(out,
+        "    #define _FV_KP(lo) ((uint8_t)(((_ks0 + (lo) * _ks1) >> 24) ^ ((lo) * 0x%llxULL)))\n"
+        "    #define _FV_PG(hi) ((uint8_t)((hi) * 0x%llxULL))\n",
+        (unsigned long long)(FIR_FORGE_KS_C1), (unsigned long long)(FIR_FORGE_KS_C2));
+#endif
+    sb_appendf(out,
+        "    #define _FV_B(pos) ((uint8_t)(_bcp[(%zuu) + (pos)] ^ (uint8_t)(_wm_mask >> ((((%zuu) + (pos)) & 7u) * 8u)) ^ _FV_KP(_FV_LO(pos)) ^ _FV_PG(_FV_HI(pos))))\n"
+        "    #define _FV_PM(off) (((((uint64_t)(off) * _p1 + _p2) ^ ((((uint64_t)(off) * _p1 + _p2)) >> 29))) * _p3)\n",
+        fn_bc_off, fn_bc_off);
+#if FIR_FORGE_ENC_FAMILY == 1
+    sb_appendf(out,
+        "    #define _WRAP(u) _fv_rotl((uint64_t)(u), %uu)\n"
+        "    #define _UNWRAP(e) _fv_rotr((uint64_t)(e), %uu)\n",
+        (unsigned)(FIR_FORGE_ENC_ROT), (unsigned)(FIR_FORGE_ENC_ROT));
+#elif FIR_FORGE_ENC_FAMILY == 2
+    sb_append_cstr(out,
+        "    #define _WRAP(u) (((uint64_t)(u)) ^ _X)\n"
+        "    #define _UNWRAP(e) (((uint64_t)(e)) ^ _X)\n");
+#elif FIR_FORGE_ENC_FAMILY == 3
+    sb_append_cstr(out,
+        "    #define _WRAP(u) (_fv_bswap64((uint64_t)(u)) ^ _X)\n"
+        "    #define _UNWRAP(e) _fv_bswap64(((uint64_t)(e)) ^ _X)\n");
+#else
+    sb_append_cstr(out,
+        "    #define _WRAP(u) ((uint64_t)(u))\n"
+        "    #define _UNWRAP(e) ((uint64_t)(e))\n");
+#endif
+    sb_append_cstr(out,
+        "    #define _ENC(x) _WRAP((((uint64_t)(x)) * _A) + _B)\n"
+        "    #define _DEC(x) ((_UNWRAP(x) - _B) * _Ai)\n"
+        "    const uint64_t _enc0 = _WRAP(_B);\n"
+        "    const uint64_t _enc1 = _WRAP(_A + _B);\n"
         "    uint64_t _st[256];\n"
         "    uint64_t *_sp = _st;\n"
         "    uint64_t *const _st_end = _st + 256;\n"
@@ -3876,8 +4116,7 @@ static void jud_emit_pic_vm_fn_runner(
         "    uint64_t *const _lp_end = _lrem + 64;\n"
         "    size_t _pc = 0u;\n"
         "    int _ret_ok = 0;\n"
-        "    uint64_t _ret = 0ULL;\n",
-        fn_bc_off, fn_bc_off);
+        "    uint64_t _ret = 0ULL;\n");
 
     if (nlocals > 0) {
         sb_appendf(out,
@@ -3973,30 +4212,50 @@ static void jud_emit_pic_vm_fn_runner(
                 break;
             case FPVM_ADD:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _sp[-1] + _eb - _B; } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_ea + _eb - _B); } } break;\n");
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP(_UNWRAP(_sp[-1]) + _UNWRAP(_eb) - _B); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP(_UNWRAP(_ea) + _UNWRAP(_eb) - _B)); } } break;\n");
                 } else {
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); _sp[-1] = _ENC((_a + _b) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); _VM_PUSH((_a + _b) & _wm); } } break;\n");
                 }
                 break;
             case FPVM_ADD_B:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = (_sp[-1] - _B) + _eb; } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea - _B) + _eb); } } break;\n");
+#if FIR_FORGE_MBA_FAMILY == 1 || FIR_FORGE_MBA_FAMILY == 3
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP(_UNWRAP(_eb) + (_UNWRAP(_sp[-1]) - _B)); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP(_UNWRAP(_eb) + (_UNWRAP(_ea) - _B))); } } break;\n");
+#else
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP((_UNWRAP(_sp[-1]) - _B) + _UNWRAP(_eb)); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP((_UNWRAP(_ea) - _B) + _UNWRAP(_eb))); } } break;\n");
+#endif
                 } else {
+#if FIR_FORGE_MBA_FAMILY == 1
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + ((_a & _b) << 1)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 + ((_a & _b) << 1)) & _wm); } } break;\n");
+#elif FIR_FORGE_MBA_FAMILY == 2
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + (_a & _b)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 + (_a & _b)) & _wm); } } break;\n");
+#elif FIR_FORGE_MBA_FAMILY == 3
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a - (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - 1ULL) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a - (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 - 1ULL) & _wm); } } break;\n");
+#else
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a ^ _b)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a ^ _b)) & _wm); } } break;\n");
+#endif
                 }
                 break;
             case FPVM_SUB:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _sp[-1] - _eb + _B; } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_ea - _eb + _B); } } break;\n");
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP(_UNWRAP(_sp[-1]) - _UNWRAP(_eb) + _B); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP(_UNWRAP(_ea) - _UNWRAP(_eb) + _B)); } } break;\n");
                 } else {
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); _sp[-1] = _ENC((_a - _b) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); _VM_PUSH((_a - _b) & _wm); } } break;\n");
                 }
                 break;
             case FPVM_SUB_B:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = (_sp[-1] + _B) - _eb; } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea + _B) - _eb); } } break;\n");
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = _WRAP((_UNWRAP(_sp[-1]) + _B) - _UNWRAP(_eb)); } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP((_UNWRAP(_ea) + _B) - _UNWRAP(_eb))); } } break;\n");
                 } else {
+#if FIR_FORGE_MBA_FAMILY == 1
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (((~_a) & _b) << 1)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (((~_a) & _b) << 1)) & _wm); } } break;\n");
+#elif FIR_FORGE_MBA_FAMILY == 2
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((_a & (~_b)) << 1); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a ^ _b)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((_a & (~_b)) << 1); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a ^ _b)) & _wm); } } break;\n");
+#elif FIR_FORGE_MBA_FAMILY == 3
+                    sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + 1ULL) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 + 1ULL) & _wm); } } break;\n");
+#else
                     sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - ((~_a) & _b)) & _wm); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 - ((~_a) & _b)) & _wm); } } break;\n");
+#endif
                 }
                 break;
             case FPVM_MUL:
@@ -4013,22 +4272,54 @@ static void jud_emit_pic_vm_fn_runner(
                 break;
             case FPVM_NEG:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW((_B + _B) - _ea); } break;\n");
+                    sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP((_B + _B) - _UNWRAP(_ea))); } break;\n");
                 } else {
                     sb_append_cstr(out, "{ uint64_t _a = _DEC_POP(); _VM_PUSH((0ULL - _a) & _wm); } break;\n");
                 }
                 break;
             case FPVM_AND:
+#if FIR_FORGE_MBA_FAMILY == 1
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a | _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a | _b))%s); } } break;\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 2
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((~_a) | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (~_a))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((~_a) | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (~_a))%s); } } break;\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 3
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = _a; _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a & (~_b)))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = _a; _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a & (~_b)))%s); } } break;\n", msuf, msuf);
+#else
                 sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a ^ _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a ^ _b))%s); } } break;\n", msuf, msuf);
+#endif
                 break;
             case FPVM_OR:
+#if FIR_FORGE_MBA_FAMILY == 1
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a & _b))%s); } } break;\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 2
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = _a; _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + ((~_a) & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = _a; _FV_BARRIER(_t1); _VM_PUSH((_t1 + ((~_a) & _b))%s); } } break;\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 3
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((~_a) & (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((0xFFFFFFFFFFFFFFFFULL - _t1)%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((~_a) & (~_b)); _FV_BARRIER(_t1); _VM_PUSH((0xFFFFFFFFFFFFFFFFULL - _t1)%s); } } break;\n", msuf, msuf);
+#else
                 sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + (_a & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a ^ _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 + (_a & _b))%s); } } break;\n", msuf, msuf);
+#endif
                 break;
             case FPVM_XOR:
+#if FIR_FORGE_MBA_FAMILY == 1
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - ((_a & _b) << 1))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - ((_a & _b) << 1))%s); } } break;\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 2
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 + ((~_a) & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 + ((~_a) & _b))%s); } } break;\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 3
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a + _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a + _b))%s); } } break;\n", msuf, msuf);
+#else
                 sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a & _b))%s); } } break;\n", msuf, msuf);
+#endif
                 break;
             case FPVM_XOR_B:
+#if FIR_FORGE_MBA_FAMILY == 1
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a + _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = ((_a | _b) << 1); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a + _b))%s); } } break;\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 2
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - (_a & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a | _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - (_a & _b))%s); } } break;\n", msuf, msuf);
+#elif FIR_FORGE_MBA_FAMILY == 3
+                sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 | ((~_a) & _b))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a & (~_b)); _FV_BARRIER(_t1); _VM_PUSH((_t1 | ((~_a) & _b))%s); } } break;\n", msuf, msuf);
+#else
                 sb_appendf(out, "{ if (_sp >= _st + 2) { uint64_t _b = _DEC(*--_sp), _a = _DEC(_sp[-1]); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _sp[-1] = _ENC((_t1 - ((_a & _b) << 1))%s); } else { uint64_t _b = _DEC_POP(), _a = _DEC_POP(); uint64_t _t1 = (_a + _b); _FV_BARRIER(_t1); _VM_PUSH((_t1 - ((_a & _b) << 1))%s); } } break;\n", msuf, msuf);
+#endif
                 break;
             case FPVM_NOT:
                 sb_appendf(out, "{ uint64_t _a = _DEC_POP(); _VM_PUSH((~_a)%s); } break;\n", msuf);
@@ -4040,13 +4331,13 @@ static void jud_emit_pic_vm_fn_runner(
                 sb_appendf(out, "{ uint64_t _b = _DEC_POP(), _a = _DEC_POP(); _VM_PUSH((_b < 64ULL ? (_a >> _b) : 0ULL)%s); } break;\n", msuf);
                 break;
             case FPVM_LAND:
-                sb_append_cstr(out, "{ uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea != _B && _eb != _B) ? _enc1 : _enc0); } break;\n");
+                sb_append_cstr(out, "{ uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea != _enc0 && _eb != _enc0) ? _enc1 : _enc0); } break;\n");
                 break;
             case FPVM_LOR:
-                sb_append_cstr(out, "{ uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea != _B || _eb != _B) ? _enc1 : _enc0); } break;\n");
+                sb_append_cstr(out, "{ uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea != _enc0 || _eb != _enc0) ? _enc1 : _enc0); } break;\n");
                 break;
             case FPVM_LNOT:
-                sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW((_ea == _B) ? _enc1 : _enc0); } break;\n");
+                sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW((_ea == _enc0) ? _enc1 : _enc0); } break;\n");
                 break;
             case FPVM_EQ:
                 sb_append_cstr(out, "{ if (_sp >= _st + 2) { uint64_t _eb = *--_sp; _sp[-1] = (_sp[-1] == _eb) ? _enc1 : _enc0; } else { uint64_t _eb = _RAW_POP(), _ea = _RAW_POP(); _VM_PUSH_RAW((_ea == _eb) ? _enc1 : _enc0); } } break;\n");
@@ -4070,10 +4361,10 @@ static void jud_emit_pic_vm_fn_runner(
                 sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); if ((size_t)_tg > _blen) goto _L_sentinel; _pc = (size_t)_tg; } break;\n");
                 break;
             case FPVM_JZ:
-                sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _ec = _RAW_POP(); if (_ec == _B) { if ((size_t)_tg > _blen) goto _L_sentinel; _pc = (size_t)_tg; } } break;\n");
+                sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _ec = _RAW_POP(); if (_ec == _enc0) { if ((size_t)_tg > _blen) goto _L_sentinel; _pc = (size_t)_tg; } } break;\n");
                 break;
             case FPVM_JNZ:
-                sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _ec = _RAW_POP(); if (_ec != _B) { if ((size_t)_tg > _blen) goto _L_sentinel; _pc = (size_t)_tg; } } break;\n");
+                sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _ec = _RAW_POP(); if (_ec != _enc0) { if ((size_t)_tg > _blen) goto _L_sentinel; _pc = (size_t)_tg; } } break;\n");
                 break;
             case FPVM_LOOP_BEGIN:
                 sb_append_cstr(out, "{ uint32_t _tg; _VM_RD32(_tg); uint64_t _lim = _DEC_POP(); if (_lim == 0ULL) { if ((size_t)_tg > _blen) goto _L_sentinel; _pc = (size_t)_tg; } else { if (_lp >= _lp_end) goto _L_sentinel; *_lp++ = _lim; } } break;\n");
@@ -4098,7 +4389,7 @@ static void jud_emit_pic_vm_fn_runner(
                 break;
             case FPVM_INC:
                 if (!use_mask) {
-                    sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW(_ea + _A); } break;\n");
+                    sb_append_cstr(out, "{ uint64_t _ea = _RAW_POP(); _VM_PUSH_RAW(_WRAP(_UNWRAP(_ea) + _A)); } break;\n");
                 } else {
                     sb_append_cstr(out, "{ uint64_t _a = _DEC_POP(); _VM_PUSH((_a + 1ULL) & _wm); } break;\n");
                 }
@@ -4135,6 +4426,12 @@ static void jud_emit_pic_vm_fn_runner(
         "    #undef _DEC_POP\n"
         "    #undef _ENC\n"
         "    #undef _DEC\n"
+        "    #undef _WRAP\n"
+        "    #undef _UNWRAP\n"
+        "    #undef _FV_LO\n"
+        "    #undef _FV_HI\n"
+        "    #undef _FV_KP\n"
+        "    #undef _FV_PG\n"
         "    #undef _FV_B\n"
         "    #undef _FV_PM\n"
         "    return _ret;\n"
@@ -4373,6 +4670,19 @@ static int fir_compile_pic_polyvm_blob(
         "#endif\n"
         "static inline uint64_t _fv_rotr(uint64_t x, unsigned r) {\n"
         "    r &= 63u; return r ? ((x >> r) | (x << (64u - r))) : x;\n"
+        "}\n"
+        "static inline uint64_t _fv_rotl(uint64_t x, unsigned r) {\n"
+        "    r &= 63u; return r ? ((x << r) | (x >> (64u - r))) : x;\n"
+        "}\n"
+        "static inline uint64_t _fv_bswap64(uint64_t x) {\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "    return __builtin_bswap64(x);\n"
+        "#else\n"
+        "    return ((x & 0x00000000000000FFULL) << 56) | ((x & 0x000000000000FF00ULL) << 40) |\n"
+        "           ((x & 0x0000000000FF0000ULL) << 24) | ((x & 0x00000000FF000000ULL) << 8)  |\n"
+        "           ((x & 0x000000FF00000000ULL) >> 8)  | ((x & 0x0000FF0000000000ULL) >> 24) |\n"
+        "           ((x & 0x00FF000000000000ULL) >> 40) | ((x & 0xFF00000000000000ULL) >> 56);\n"
+        "#endif\n"
         "}\n\n");
 
     /* Aligned .rodata vault: hdr[10] (80 bytes) immediately followed by bc[TOTAL_BC] (0 padding) */

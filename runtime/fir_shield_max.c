@@ -33,6 +33,27 @@
 #define FIR_BINDGEN_NAME_LEN      96
 #define FIR_BINDGEN_TYPE_LEN      128
 
+#ifndef FIR_FORGE_PROFILE_ACTIVE
+#define FIR_FORGE_PROFILE_ACTIVE    0
+#define FIR_FORGE_FP_STR            "official"
+#define FIR_FORGE_SALT_0            0ULL
+#define FIR_FORGE_SALT_1            0ULL
+#define FIR_FORGE_SALT_2            0ULL
+#define FIR_FORGE_SALT_3            0ULL
+#define FIR_FORGE_ENC_FAMILY        0   /* 0=affine, 1=rotl-affine, 2=xor-sandwich, 3=bswap-xor-affine */
+#define FIR_FORGE_ENC_ROT           13u /* odd rotation 7..57 */
+#define FIR_FORGE_ENC_XMASK         0ULL
+#define FIR_FORGE_KS_FAMILY         0   /* 0..3 distinct bytecode stream formulas */
+#define FIR_FORGE_KS_C1             0x9dULL
+#define FIR_FORGE_KS_C2             0x6bULL
+#define FIR_FORGE_KS_ROT            19u
+#define FIR_FORGE_MBA_FAMILY        0   /* 0..3 distinct MBA identity sets */
+#define FIR_FORGE_SEAL_FAMILY       0   /* 0..3 distinct g_fir_ok_seal derivation formulas */
+#define FIR_FORGE_GUARD_ORDER       0   /* 0..5 all 6 permutations of {environ, status, ptrace} */
+#define FIR_FORGE_WASM_SPLIT_FAMILY 0   /* 0=xor, 1=add/sub, 2=xor+add */
+#define FIR_FORGE_WASM_SALT         0ULL
+#endif
+
 /* =========================================================================
  * 1. Runtime Anti-Tamper / Breakpoint (0xCC) & Debugger Silent-Decoy Guard
  * ========================================================================= */
@@ -126,36 +147,80 @@ static uint64_t fir_poly_splitmix64(uint64_t *state) {
     return z ^ (z >> 31);
 }
 
-static void fir_shield_derive_seal_keys(uint64_t seed,
-                                        uint64_t *out_seed_a,
-                                        uint64_t *out_seed_b,
-                                        uint64_t *out_seed_c,
-                                        uint64_t *out_k_ok) {
+static void fir_shield_derive_seal_keys_ex(uint64_t seed,
+                                           uint64_t *out_seed_a,
+                                           uint64_t *out_seed_b,
+                                           uint64_t *out_seed_c,
+                                           uint64_t *out_mid,
+                                           uint64_t *out_k_ok) {
+#if FIR_FORGE_PROFILE_ACTIVE
+    uint64_t st = seed ^ 0x91E10DA5C79E7B1DULL ^ (uint64_t)FIR_FORGE_SALT_0 ^ (uint64_t)FIR_FORGE_SALT_1;
+#else
     uint64_t st = seed ^ 0x91E10DA5C79E7B1DULL;
+#endif
     uint64_t sa = fir_poly_splitmix64(&st) | 1ULL;
     uint64_t sb = fir_poly_splitmix64(&st) | 1ULL;
     uint64_t sc = fir_poly_splitmix64(&st) | 1ULL;
     if (sb == sc) sc ^= 0xA5A5A5A5A5A5A5A6ULL;
+#if FIR_FORGE_SEAL_FAMILY == 1
+    uint64_t mid = sa + sc;
+    uint64_t k_ok = mid ^ sb;
+    if (k_ok == 0ULL || k_ok == sa) {
+        sb ^= 0x5A5A5A5A5A5A5A5AULL;
+        k_ok = mid ^ sb;
+    }
+    if (k_ok == 0ULL || k_ok == sa) {
+        sb ^= 0x3C3C3C3C3C3C3C3CULL;
+        k_ok = mid ^ sb;
+    }
+#elif FIR_FORGE_SEAL_FAMILY == 2
+    uint64_t mid = sa ^ sc;
+    uint64_t k_ok = mid - sb;
+    if (k_ok == 0ULL || k_ok == sa) {
+        sb ^= 0x5A5A5A5A5A5A5A5AULL;
+        k_ok = mid - sb;
+    }
+    if (k_ok == 0ULL || k_ok == sa) {
+        sb ^= 0x3C3C3C3C3C3C3C3CULL;
+        k_ok = mid - sb;
+    }
+#elif FIR_FORGE_SEAL_FAMILY == 3
+    if (sc == 1ULL || sc == 0xFFFFFFFFFFFFFFFFULL) sc ^= 0xA5A5A5A5A5A5A5A4ULL;
+    uint64_t mid = sa * sc;
+    uint64_t k_ok = mid + sb;
+    if (k_ok == 0ULL || k_ok == sa) {
+        sb ^= 0x5A5A5A5A5A5A5A5AULL;
+        k_ok = mid + sb;
+    }
+    if (k_ok == 0ULL || k_ok == sa) {
+        sb ^= 0x3C3C3C3C3C3C3C3CULL;
+        k_ok = mid + sb;
+    }
+#else
+    uint64_t mid = sa ^ sc;
     uint64_t k_ok = sa ^ sb ^ sc;
     if (k_ok == 0ULL) {
         sc ^= 0x5A5A5A5A5A5A5A5AULL;
+        mid = sa ^ sc;
         k_ok = sa ^ sb ^ sc;
     }
+#endif
     if (out_seed_a) *out_seed_a = sa;
     if (out_seed_b) *out_seed_b = sb;
     if (out_seed_c) *out_seed_c = sc;
+    if (out_mid)    *out_mid    = mid;
     if (out_k_ok)   *out_k_ok   = k_ok;
 }
 
 uint64_t fir_shield_expected_seal(uint64_t seed) {
     uint64_t k_ok = 0ULL;
-    fir_shield_derive_seal_keys(seed, NULL, NULL, NULL, &k_ok);
+    fir_shield_derive_seal_keys_ex(seed, NULL, NULL, NULL, NULL, &k_ok);
     return k_ok;
 }
 
 uint64_t fir_shield_init_seal(uint64_t seed) {
     uint64_t sa = 0ULL;
-    fir_shield_derive_seal_keys(seed, &sa, NULL, NULL, NULL);
+    fir_shield_derive_seal_keys_ex(seed, &sa, NULL, NULL, NULL, NULL);
     return sa;
 }
 
@@ -347,12 +412,49 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
     }
 
     uint64_t decoy_val = (seed ^ 0x4040ULL) & 0x7FFFULL;
-    uint64_t seed_a = 0ULL, seed_b = 0ULL, seed_c = 0ULL, k_ok = 0ULL;
-    fir_shield_derive_seal_keys(seed, &seed_a, &seed_b, &seed_c, &k_ok);
+    uint64_t seed_a = 0ULL, seed_b = 0ULL, seed_c = 0ULL, mid_seal = 0ULL, k_ok = 0ULL;
+    fir_shield_derive_seal_keys_ex(seed, &seed_a, &seed_b, &seed_c, &mid_seal, &k_ok);
     (void)k_ok;
 
+#if FIR_FORGE_SEAL_FAMILY == 1
+    const char *ctor_seal_op = "+=";
+    const char *main_seal_op = "^=";
+#elif FIR_FORGE_SEAL_FAMILY == 2
+    const char *ctor_seal_op = "^=";
+    const char *main_seal_op = "-=";
+#elif FIR_FORGE_SEAL_FAMILY == 3
+    const char *ctor_seal_op = "*=";
+    const char *main_seal_op = "+=";
+#else
+    const char *ctor_seal_op = "^=";
+    const char *main_seal_op = "^=";
+#endif
+
+    static const char *const guard_checks[3] = {
+        "fir_runtime_environ_clean(0)",
+        "fir_runtime_tracer_pid_zero()",
+        "fir_runtime_ptrace_self_ok()"
+    };
+    static const int guard_perms[6][3] = {
+        { 0, 1, 2 },
+        { 0, 2, 1 },
+        { 1, 0, 2 },
+        { 1, 2, 0 },
+        { 2, 0, 1 },
+        { 2, 1, 0 }
+    };
+    int gperm_idx = ((int)(FIR_FORGE_GUARD_ORDER)) % 6;
+    if (gperm_idx < 0) gperm_idx = 0;
+    const char *gchk0 = guard_checks[guard_perms[gperm_idx][0]];
+    const char *gchk1 = guard_checks[guard_perms[gperm_idx][1]];
+    const char *gchk2 = guard_checks[guard_perms[gperm_idx][2]];
+
     /* Per-build path XOR masks for /proc/self/status and /proc/self/environ */
+#if FIR_FORGE_PROFILE_ACTIVE
+    uint64_t pst = seed ^ 0x517CC1B727220A95ULL ^ (uint64_t)FIR_FORGE_SALT_2 ^ (uint64_t)FIR_FORGE_SALT_3;
+#else
     uint64_t pst = seed ^ 0x517CC1B727220A95ULL;
+#endif
     uint8_t st_mask = (uint8_t)((fir_poly_splitmix64(&pst) & 0xFFu) | 1u);
     uint8_t ev_mask = (uint8_t)((fir_poly_splitmix64(&pst) & 0xFFu) | 1u);
     static const char s_status_path[18]  = "/proc/self/status";
@@ -607,14 +709,15 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "__attribute__((constructor, noinline))\n"
         "#endif\n"
         "static void fir_runtime_shield_ctor(void) {\n"
-        "    int _ok = fir_runtime_environ_clean(0)\n"
-        "           && fir_runtime_ptrace_self_ok()\n"
+        "    int _ok = %s\n"
+        "           && %s\n"
+        "           && %s\n"
         "           && fir_runtime_code_ok((uintptr_t)&fir_runtime_tracer_pid_zero, 1)\n"
         "           && fir_runtime_code_ok((uintptr_t)&fir_runtime_environ_clean, 1)\n"
         "           && fir_runtime_code_ok((uintptr_t)&fir_runtime_ptrace_self_ok, 1)\n"
         "           && fir_runtime_code_ok((uintptr_t)&fir_runtime_shield_ctor, 0);\n"
         "    if (_ok) {\n"
-        "        g_fir_ok_seal ^= 0x%016llxULL;\n"
+        "        g_fir_ok_seal %s 0x%016llxULL;\n"
         "    }\n"
         "    (void)fir_raw_prctl((long)PR_SET_DUMPABLE, 0L, 0L, 0L, 0L);\n"
         "    struct { uint64_t rlim_cur; uint64_t rlim_max; } _rl = { 0ULL, 0ULL };\n"
@@ -625,15 +728,15 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "__attribute__((constructor, noinline))\n"
         "#endif\n"
         "static void fir_runtime_shield_ctor(void) {\n"
-        "    g_fir_ok_seal ^= 0x%016llxULL;\n"
+        "    g_fir_ok_seal %s 0x%016llxULL;\n"
         "}\n"
         "#endif\n"
         "#if defined(__GNUC__) || defined(__clang__)\n"
         "__attribute__((noinline))\n"
         "#endif\n"
         "static int fir_runtime_integrity_ok(uintptr_t entry_addr) {\n"
-        "    if (!fir_runtime_tracer_pid_zero()) return 0;\n"
-        "    if (!fir_runtime_environ_clean(1)) return 0;\n"
+        "    if (!%s) return 0;\n"
+        "    if (!%s) return 0;\n"
         "    if (!fir_runtime_code_ok(entry_addr, 0)) return 0;\n"
         "    if (!fir_runtime_code_ok((uintptr_t)&fir_runtime_shield_ctor, 0)) return 0;\n"
         "    if (!fir_runtime_code_ok((uintptr_t)&fir_runtime_tracer_pid_zero, 1)) return 0;\n"
@@ -647,8 +750,11 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         (unsigned long long)decoy_val,
         st_arr, (unsigned)st_mask,
         ev_arr, (unsigned)ev_mask,
-        (unsigned long long)seed_c,
-        (unsigned long long)seed_c);
+        gchk0, gchk1, gchk2,
+        ctor_seal_op, (unsigned long long)seed_c,
+        ctor_seal_op, (unsigned long long)seed_c,
+        (gperm_idx & 1) ? "fir_runtime_environ_clean(1)" : "fir_runtime_tracer_pid_zero()",
+        (gperm_idx & 1) ? "fir_runtime_tracer_pid_zero()" : "fir_runtime_environ_clean(1)");
 
     if (gn < 0 || (size_t)gn >= gb_cap) {
         free(guard_block);
@@ -664,16 +770,16 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "        static int _fir_main_sealed = 0;\n"
         "        if (!_fir_main_sealed) {\n"
         "            _fir_main_sealed = 1;\n"
-        "            if (fir_runtime_integrity_ok((uintptr_t)&main)) { g_fir_ok_seal ^= 0x%016llxULL; }\n"
+        "            if (fir_runtime_integrity_ok((uintptr_t)&main)) { g_fir_ok_seal %s 0x%016llxULL; }\n"
         "        }\n"
         "    }\n"
         "#else\n"
         "    if (!fir_runtime_integrity_ok((uintptr_t)&main) || g_fir_ok_seal != 0x%016llxULL) { return fir_runtime_decoy_result(); }\n"
-        "    g_fir_ok_seal ^= 0x%016llxULL;\n"
+        "    g_fir_ok_seal %s 0x%016llxULL;\n"
         "#endif\n",
-        (unsigned long long)seed_b,
-        (unsigned long long)(seed_a ^ seed_c),
-        (unsigned long long)seed_b);
+        main_seal_op, (unsigned long long)seed_b,
+        (unsigned long long)mid_seal,
+        main_seal_op, (unsigned long long)seed_b);
     if (ecn < 0 || (size_t)ecn >= sizeof(entry_check)) {
         free(guard_block);
         free(src);
@@ -714,7 +820,11 @@ void fir_poly_vm_build_map(uint64_t seed, uint8_t enc_op[46], uint8_t dec_op[46]
     for (i = 0; i < FIR_POLY_VM_OP_COUNT; i++) {
         enc_op[i] = (uint8_t)i;
     }
+#if FIR_FORGE_PROFILE_ACTIVE
+    uint64_t st = seed ^ 0xF1A5C0DE1337BEEFULL ^ (uint64_t)FIR_FORGE_SALT_0 ^ (uint64_t)FIR_FORGE_SALT_2;
+#else
     uint64_t st = seed ^ 0xF1A5C0DE1337BEEFULL;
+#endif
     for (i = FIR_POLY_VM_OP_COUNT - 1; i > 0; i--) {
         uint64_t r = fir_poly_splitmix64(&st);
         int j = (int)(r % (uint64_t)(i + 1));
@@ -826,6 +936,7 @@ typedef struct {
     uint64_t aff_a;     /* odd 64-bit multiplier A for homomorphic E(v) = v * A + B */
     uint64_t aff_a_inv; /* A^{-1} mod 2^64 */
     uint64_t aff_b;     /* secret additive offset B */
+    uint64_t enc_xmask; /* per-function XOR sandwich mask for ENC_FAMILY 2/3 */
     uint64_t imm_mulA;
     uint64_t imm_addA;
     uint64_t imm_mulB;
@@ -860,12 +971,64 @@ static uint64_t fir_poly_vm_inv64(uint64_t a) {
 }
 
 FIR_SM_MAYBE_UNUSED
+static uint64_t fir_poly_vm_rotr64(uint64_t x, unsigned r) {
+    r &= 63u;
+    return r ? ((x >> r) | (x << (64u - r))) : x;
+}
+
+FIR_SM_MAYBE_UNUSED
+static uint64_t fir_poly_vm_bswap64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap64(x);
+#else
+    return ((x & 0x00000000000000FFULL) << 56) |
+           ((x & 0x000000000000FF00ULL) << 40) |
+           ((x & 0x0000000000FF0000ULL) << 24) |
+           ((x & 0x00000000FF000000ULL) << 8)  |
+           ((x & 0x000000FF00000000ULL) >> 8)  |
+           ((x & 0x0000FF0000000000ULL) >> 24) |
+           ((x & 0x00FF000000000000ULL) >> 40) |
+           ((x & 0xFF00000000000000ULL) >> 56);
+#endif
+}
+
+FIR_SM_MAYBE_UNUSED
+static uint64_t fir_poly_vm_enc_u64(const FirPolyVmFnCtx *fctx, uint64_t v) {
+    uint64_t u = v * fctx->aff_a + fctx->aff_b;
+#if FIR_FORGE_ENC_FAMILY == 1
+    return fir_poly_vm_rotl64(u, (unsigned)(FIR_FORGE_ENC_ROT));
+#elif FIR_FORGE_ENC_FAMILY == 2
+    return u ^ fctx->enc_xmask;
+#elif FIR_FORGE_ENC_FAMILY == 3
+    return fir_poly_vm_bswap64(u) ^ fctx->enc_xmask;
+#else
+    return u;
+#endif
+}
+
+FIR_SM_MAYBE_UNUSED
 static inline uint8_t fir_poly_vm_v4_ks_byte(uint64_t ks0,
                                              uint64_t ks1,
                                              size_t pos) {
     uint64_t lo = (uint64_t)(pos & 255u);
     uint64_t hi = (uint64_t)(pos >> 8);
-    return (uint8_t)((((ks0 + lo * ks1) >> 24) ^ (lo * 0x9du)) ^ (hi * 0x6bu));
+#if FIR_FORGE_KS_FAMILY == 1
+    uint8_t kp = (uint8_t)((fir_poly_vm_rotr64(ks0 ^ (lo * ks1), (unsigned)(FIR_FORGE_KS_ROT)) >> 16) + (lo * (uint64_t)(FIR_FORGE_KS_C1)));
+    uint8_t pg = (uint8_t)((hi * (uint64_t)(FIR_FORGE_KS_C2)) ^ (hi >> 3));
+    return (uint8_t)(kp ^ pg);
+#elif FIR_FORGE_KS_FAMILY == 2
+    uint8_t kp = (uint8_t)((fir_poly_vm_rotl64(ks0 - (lo * ks1), (unsigned)(FIR_FORGE_KS_ROT)) >> 24) ^ ((lo * (uint64_t)(FIR_FORGE_KS_C1)) + (lo >> 2)));
+    uint8_t pg = (uint8_t)((hi * (uint64_t)(FIR_FORGE_KS_C2)) + ((hi & 15ULL) * 3ULL));
+    return (uint8_t)(kp ^ pg);
+#elif FIR_FORGE_KS_FAMILY == 3
+    uint8_t kp = (uint8_t)((((ks0 ^ (lo * (uint64_t)(FIR_FORGE_KS_C1))) * ks1 + (lo * 0x101ULL)) >> 32) ^ (lo * (uint64_t)(FIR_FORGE_KS_C2)));
+    uint8_t pg = (uint8_t)((hi * (uint64_t)(FIR_FORGE_KS_C1)) ^ (hi * hi));
+    return (uint8_t)(kp ^ pg);
+#else
+    uint8_t kp = (uint8_t)((((ks0 + lo * ks1) >> 24) ^ (lo * (uint64_t)(FIR_FORGE_KS_C1))));
+    uint8_t pg = (uint8_t)(hi * (uint64_t)(FIR_FORGE_KS_C2));
+    return (uint8_t)(kp ^ pg);
+#endif
 }
 
 FIR_SM_MAYBE_UNUSED
@@ -914,7 +1077,34 @@ static void fir_poly_vm_v2_ctx_init(FirPolyVmV2Ctx *ctx,
                                     const uint8_t *norm_src,
                                     size_t norm_len) {
     memset(ctx, 0, sizeof(*ctx));
+#if FIR_FORGE_PROFILE_ACTIVE
+    {
+        uint8_t forge_salt[32];
+        const uint64_t fs[4] = {
+            (uint64_t)FIR_FORGE_SALT_0,
+            (uint64_t)FIR_FORGE_SALT_1,
+            (uint64_t)FIR_FORGE_SALT_2,
+            (uint64_t)FIR_FORGE_SALT_3
+        };
+        for (int i = 0; i < 4; i++) {
+            for (int b = 0; b < 8; b++) {
+                forge_salt[i * 8 + b] = (uint8_t)((fs[i] >> (b * 8)) & 0xFFu);
+            }
+        }
+        uint8_t mmsg[20 + 32];
+        memcpy(mmsg, "FORGE-VM-MASTER-V1\0", 19u);
+        mmsg[19] = (uint8_t)(((FIR_FORGE_ENC_FAMILY & 3) << 6) |
+                             ((FIR_FORGE_KS_FAMILY & 3) << 4) |
+                             ((FIR_FORGE_MBA_FAMILY & 3) << 2) |
+                             (FIR_FORGE_SEAL_FAMILY & 3));
+        memcpy(mmsg + 20u, seed32, 32u);
+        fir_2fa_hmac_sha256(forge_salt, 32u, mmsg, sizeof(mmsg), ctx->master_seed);
+        fir_2fa_memzero(forge_salt, sizeof(forge_salt));
+        fir_2fa_memzero(mmsg, sizeof(mmsg));
+    }
+#else
     memcpy(ctx->master_seed, seed32, 32u);
+#endif
     fir_2fa_sha256_ctx sc;
     fir_2fa_sha256_init(&sc);
     if (norm_src && norm_len > 0u) {
@@ -986,6 +1176,12 @@ static void fir_poly_vm_fn_ctx_init(FirPolyVmFnCtx *fctx,
         fctx->dec_op[fctx->enc_op[i]] = (uint8_t)i;
     }
     fctx->rng = fir_poly_splitmix64(&st);
+#if FIR_FORGE_PROFILE_ACTIVE
+    fctx->enc_xmask = (uint64_t)FIR_FORGE_ENC_XMASK ^ fir_poly_splitmix64(&st);
+    if (fctx->enc_xmask == 0ULL) fctx->enc_xmask = 0xA55AA55A5AA55AA5ULL;
+#else
+    fctx->enc_xmask = 0ULL;
+#endif
 }
 
 FIR_SM_MAYBE_UNUSED
