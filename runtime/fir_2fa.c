@@ -1018,6 +1018,73 @@ static unsigned char fir_2fa_fold_latin1(uint32_t cp) {
     return 0;
 }
 
+static unsigned char fir_2fa_fold_confusable(uint32_t cp) {
+    switch (cp) {
+        /* Latin confusables */
+        case 0x0131u: return 'i'; /* ı */
+        case 0x0261u: return 'g'; /* ɡ */
+        /* Greek uppercase */
+        case 0x0391u: return 'A'; /* Α */
+        case 0x0392u: return 'B'; /* Β */
+        case 0x0395u: return 'E'; /* Ε */
+        case 0x0396u: return 'Z'; /* Ζ */
+        case 0x0397u: return 'H'; /* Η */
+        case 0x0399u: return 'I'; /* Ι */
+        case 0x039Au: return 'K'; /* Κ */
+        case 0x039Cu: return 'M'; /* Μ */
+        case 0x039Du: return 'N'; /* Ν */
+        case 0x039Fu: return 'O'; /* Ο */
+        case 0x03A1u: return 'P'; /* Ρ */
+        case 0x03A4u: return 'T'; /* Τ */
+        case 0x03A5u: return 'Y'; /* Υ */
+        case 0x03A7u: return 'X'; /* Χ */
+        /* Greek lowercase */
+        case 0x03B1u: return 'a'; /* α */
+        case 0x03B5u: return 'e'; /* ε */
+        case 0x03B9u: return 'i'; /* ι */
+        case 0x03BAu: return 'k'; /* κ */
+        case 0x03BDu: return 'v'; /* ν */
+        case 0x03BFu: return 'o'; /* ο */
+        case 0x03C1u: return 'p'; /* ρ */
+        case 0x03C4u: return 't'; /* τ */
+        case 0x03C5u: return 'u'; /* υ */
+        case 0x03C7u: return 'x'; /* χ */
+        /* Cyrillic uppercase */
+        case 0x0405u: return 'S'; /* Ѕ */
+        case 0x0406u: return 'I'; /* І */
+        case 0x0408u: return 'J'; /* Ј */
+        case 0x0410u: return 'A'; /* А */
+        case 0x0412u: return 'B'; /* В */
+        case 0x0415u: return 'E'; /* Е */
+        case 0x041Au: return 'K'; /* К */
+        case 0x041Cu: return 'M'; /* М */
+        case 0x041Du: return 'H'; /* Н */
+        case 0x041Eu: return 'O'; /* О */
+        case 0x0420u: return 'P'; /* Р */
+        case 0x0421u: return 'C'; /* С */
+        case 0x0422u: return 'T'; /* Т */
+        case 0x0423u: return 'Y'; /* У */
+        case 0x0425u: return 'X'; /* Х */
+        /* Cyrillic lowercase */
+        case 0x0430u: return 'a'; /* а */
+        case 0x0432u: return 'b'; /* в */
+        case 0x0435u: return 'e'; /* е */
+        case 0x043Au: return 'k'; /* к */
+        case 0x043Cu: return 'm'; /* м */
+        case 0x043Du: return 'h'; /* н */
+        case 0x043Eu: return 'o'; /* о */
+        case 0x0440u: return 'p'; /* р */
+        case 0x0441u: return 'c'; /* с */
+        case 0x0442u: return 't'; /* т */
+        case 0x0443u: return 'y'; /* у */
+        case 0x0445u: return 'x'; /* х */
+        case 0x0455u: return 's'; /* ѕ */
+        case 0x0456u: return 'i'; /* і */
+        case 0x0458u: return 'j'; /* ј */
+        default: return 0;
+    }
+}
+
 static uint32_t fir_2fa_utf8_next(const unsigned char *s, size_t len, size_t *pos) {
     size_t i = *pos;
     unsigned char b0 = s[i];
@@ -1108,77 +1175,241 @@ static int fir_2fa_match_leet_at(const char *lower, size_t nlen, size_t pos, con
     return 1;
 }
 
-static int fir_2fa_eval_word_digits_parts(const unsigned char *norm,
-                                          size_t l_start, size_t l_len,
-                                          size_t d_start, size_t d_len) {
-    if (l_len < 3u || l_len > 12u || d_len < 1u || d_len > 4u) return 0;
-    int has_vowel = 0;
-    size_t upper_cnt = 0;
-    size_t lower_cnt = 0;
-    for (size_t i = 0; i < l_len; i++) {
-        unsigned char c = norm[l_start + i];
-        unsigned char lc;
-        if (c >= 'A' && c <= 'Z') {
-            upper_cnt++;
-            lc = (unsigned char)(c - 'A' + 'a');
-        } else if (c >= 'a' && c <= 'z') {
-            lower_cnt++;
-            lc = c;
-        } else {
-            return 0;
-        }
-        if (lc == 'a' || lc == 'e' || lc == 'i' || lc == 'o' || lc == 'u' || lc == 'y') {
-            has_vowel = 1;
-        }
-    }
-    if (!has_vowel) return 0;
-    int first_upper = (norm[l_start] >= 'A' && norm[l_start] <= 'Z');
-    int is_word_casing = (upper_cnt == 0u) || (lower_cnt == 0u) || (upper_cnt == 1u && first_upper);
-    int is_4digit_year = (d_len == 4u &&
-                          ((norm[d_start] == '1' && norm[d_start + 1u] == '9') ||
-                           (norm[d_start] == '2' && norm[d_start + 1u] == '0')));
-    return (is_word_casing || is_4digit_year) ? 1 : 0;
+static int fir_2fa_is_vowel(unsigned char lc) {
+    return lc == 'a' || lc == 'e' || lc == 'i' || lc == 'o' || lc == 'u';
 }
 
-static int fir_2fa_check_word_digits(const unsigned char *norm, size_t nlen) {
-    /* Order A: [0..1 punct] + [3..12 letters] + [0..1 punct] + [1..4 digits] + [0..1 punct] */
-    {
-        size_t i = 0;
-        if (i < nlen && fir_2fa_is_ascii_punct(norm[i])) i++;
-        size_t l_start = i;
-        while (i < nlen && ((norm[i] >= 'a' && norm[i] <= 'z') || (norm[i] >= 'A' && norm[i] <= 'Z'))) i++;
-        size_t l_len = i - l_start;
-        if (i < nlen && fir_2fa_is_ascii_punct(norm[i])) i++;
-        size_t d_start = i;
-        while (i < nlen && (norm[i] >= '0' && norm[i] <= '9')) i++;
-        size_t d_len = i - d_start;
-        if (i < nlen && fir_2fa_is_ascii_punct(norm[i])) i++;
-        if (i == nlen && fir_2fa_eval_word_digits_parts(norm, l_start, l_len, d_start, d_len)) {
-            return 1;
-        }
+static int fir_2fa_is_vowely(unsigned char lc) {
+    return fir_2fa_is_vowel(lc) || lc == 'y';
+}
+
+static int fir_2fa_is_valid_onset2(unsigned char a, unsigned char b) {
+    static const char *const k_onsets[] = {
+        "bl","br","ch","cl","cr","dr","dw","fl","fr","gh","gl","gr","gw",
+        "kh","kl","kn","kr","kw","ph","pl","pr","ps","qu","rh","sc","sh",
+        "sk","sl","sm","sn","sp","sq","st","sw","th","tr","ts","tw","wh","wr","zh"
+    };
+    if (b == 'y') {
+        return a == 'm' || a == 'b' || a == 'c' || a == 'd' || a == 'f' ||
+               a == 'g' || a == 'h' || a == 'k' || a == 'l' || a == 'n' ||
+               a == 'p' || a == 'r' || a == 's' || a == 't' || a == 'v' ||
+               a == 'w' || a == 'z';
     }
-    /* Order B: [0..1 punct] + [1..4 digits] + [0..1 punct] + [3..12 letters] + [0..1 punct] */
-    {
-        size_t i = 0;
-        if (i < nlen && fir_2fa_is_ascii_punct(norm[i])) i++;
-        size_t d_start = i;
-        while (i < nlen && (norm[i] >= '0' && norm[i] <= '9')) i++;
-        size_t d_len = i - d_start;
-        if (i < nlen && fir_2fa_is_ascii_punct(norm[i])) i++;
-        size_t l_start = i;
-        while (i < nlen && ((norm[i] >= 'a' && norm[i] <= 'z') || (norm[i] >= 'A' && norm[i] <= 'Z'))) i++;
-        size_t l_len = i - l_start;
-        if (i < nlen && fir_2fa_is_ascii_punct(norm[i])) i++;
-        if (i == nlen && fir_2fa_eval_word_digits_parts(norm, l_start, l_len, d_start, d_len)) {
+    size_t n = sizeof(k_onsets) / sizeof(k_onsets[0]);
+    for (size_t i = 0; i < n; i++) {
+        if ((unsigned char)k_onsets[i][0] == a && (unsigned char)k_onsets[i][1] == b) {
             return 1;
         }
     }
     return 0;
 }
 
-static void fir_2fa_mark_ascii_runs(const char *s, size_t nlen, uint8_t *penalized) {
+static int fir_2fa_looks_like_word(const unsigned char *norm, size_t start, size_t len) {
+    if (len < 3u || len > 12u) return 0;
+    unsigned char buf[13];
+    size_t vy_cnt = 0u;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = norm[start + i];
+        unsigned char lc = (c >= 'A' && c <= 'Z') ? (unsigned char)(c - 'A' + 'a') : c;
+        buf[i] = lc;
+        if (fir_2fa_is_vowely(lc)) vy_cnt++;
+    }
+    if (vy_cnt == 0u) return 0;
+    if (len >= 7u && vy_cnt < 2u) return 0;
+    for (size_t i = 0; i < len; i++) {
+        if (buf[i] == 'q' && (i + 1u >= len || buf[i + 1u] != 'u')) return 0;
+    }
+    for (size_t i = 0; i + 1u < len; i++) {
+        if (buf[i] == buf[i + 1u]) {
+            unsigned char c = buf[i];
+            if (c == 'h' || c == 'q' || c == 'v' || c == 'w' ||
+                c == 'x' || c == 'y' || c == 'j' || c == 'k') {
+                return 0;
+            }
+        }
+    }
+    if (!fir_2fa_is_vowel(buf[0]) && !fir_2fa_is_vowel(buf[1])) {
+        if (!fir_2fa_is_valid_onset2(buf[0], buf[1])) return 0;
+    }
+    size_t crun = 0u, vrun = 0u;
+    for (size_t i = 0; i < len; i++) {
+        if (fir_2fa_is_vowely(buf[i])) {
+            crun = 0u;
+            vrun++;
+            if (vrun >= 4u) return 0;
+            if (vrun == 3u && i >= 2u) {
+                unsigned char a = buf[i - 2u], b = buf[i - 1u], c = buf[i];
+                int ok_v3 = (a == 'e' && b == 'o' && c == 'u') ||
+                            (a == 'e' && b == 'a' && c == 'u') ||
+                            (a == 'i' && b == 'o' && c == 'u') ||
+                            (a == 'u' && b == 'e' && c == 'e') ||
+                            (a == 'o' && b == 'u' && c == 'i') ||
+                            (a == 'o' && b == 'o' && c == 'y') ||
+                            (a == 'a' && b == 'y' && c == 'e') ||
+                            (a == 'e' && b == 'y' && c == 'e');
+                if (!ok_v3) return 0;
+            }
+        } else {
+            vrun = 0u;
+            crun++;
+            if (crun >= 4u) return 0;
+        }
+    }
+    for (size_t i = 0; i + 2u < len; i++) {
+        if (!fir_2fa_is_vowely(buf[i]) && !fir_2fa_is_vowely(buf[i + 1u]) && !fir_2fa_is_vowely(buf[i + 2u])) {
+            int has_liq = 0;
+            for (size_t k = 0; k < 3u; k++) {
+                unsigned char c = buf[i + k];
+                if (c == 'r' || c == 'l' || c == 'h' || c == 's' || c == 'n' || c == 't') has_liq = 1;
+                if (c == 'j' || c == 'q' || c == 'v' || c == 'x' || c == 'z') return 0;
+            }
+            if (!has_liq) return 0;
+        }
+    }
+    if (!fir_2fa_is_vowely(buf[len - 1u]) && !fir_2fa_is_vowely(buf[len - 2u])) {
+        unsigned char a = buf[len - 2u], b = buf[len - 1u];
+        if (a == 'j' || a == 'q' || a == 'v' || a == 'x' || a == 'w') return 0;
+        if (b == 'j' || b == 'q' || b == 'v' || b == 'w') return 0;
+    }
+    return 1;
+}
+
+static int fir_2fa_is_wd_pre_sep(unsigned char c) {
+    return c == '!' || c == '@' || c == '#' || c == '$';
+}
+
+static int fir_2fa_is_wd_mid_sep(unsigned char c) {
+    return c == '_' || c == '-' || c == '.' || c == ' ' ||
+           c == '@' || c == '#' || c == '$' || c == '!';
+}
+
+static int fir_2fa_is_wd_end_sep(unsigned char c) {
+    return c == '!' || c == '?' || c == '@' || c == '#' ||
+           c == '$' || c == '*' || c == '.';
+}
+
+static int fir_2fa_eval_word_digits_parts(const unsigned char *norm,
+                                          size_t l_start, size_t l_len,
+                                          size_t d_start, size_t d_len,
+                                          int p_pre, int p_mid, int p_end,
+                                          unsigned char mid_c, unsigned char end_c,
+                                          int is_dl_order) {
+    if (l_len < 3u || l_len > 12u || d_len < 1u || d_len > 4u) return 0;
+    int tot_p = p_pre + p_mid + p_end;
+    if (tot_p >= 2) {
+        int clean_mid = (mid_c == '_' || mid_c == '-' || mid_c == '.' || mid_c == ' ');
+        int clean_end = (end_c == '!' || end_c == '?');
+        if (!(p_pre == 0 && p_mid == 1 && p_end == 1 && clean_mid && clean_end)) {
+            return 0;
+        }
+    }
+    size_t upper_cnt = 0u;
+    size_t lower_cnt = 0u;
+    for (size_t i = 0; i < l_len; i++) {
+        unsigned char c = norm[l_start + i];
+        if (c >= 'A' && c <= 'Z') upper_cnt++;
+        else if (c >= 'a' && c <= 'z') lower_cnt++;
+        else return 0;
+    }
+    int first_upper = (norm[l_start] >= 'A' && norm[l_start] <= 'Z');
+    int is_all_upper = (lower_cnt == 0u);
+    int is_word_casing = (upper_cnt == 0u) || is_all_upper || (upper_cnt == 1u && first_upper);
+    int is_4digit_year = (d_len == 4u &&
+                          ((norm[d_start] == '1' && norm[d_start + 1u] == '9') ||
+                           (norm[d_start] == '2' && norm[d_start + 1u] == '0')));
+    if (!(is_word_casing || is_4digit_year)) return 0;
+    if (is_4digit_year) {
+        /* 4-digit year + letters is extremely low-FP even without strict phonotactics */
+        int has_v = 0;
+        for (size_t i = 0; i < l_len; i++) {
+            unsigned char c = norm[l_start + i];
+            unsigned char lc = (c >= 'A' && c <= 'Z') ? (unsigned char)(c - 'A' + 'a') : c;
+            if (fir_2fa_is_vowely(lc)) has_v = 1;
+        }
+        return has_v;
+    }
+    if (p_pre && d_len == 1u) return 0;
+    if (is_dl_order && p_mid && d_len == 1u) return 0;
+    if (is_all_upper && (l_len < 4u || d_len < 2u)) return 0;
+    return fir_2fa_looks_like_word(norm, l_start, l_len);
+}
+
+static int fir_2fa_check_word_digits(const unsigned char *norm, size_t nlen) {
+    /* Order A: [0..1 pre] + [3..12 letters] + [0..1 mid] + [1..4 digits] + [0..1 end] */
+    {
+        size_t i = 0;
+        int p_pre = 0, p_mid = 0, p_end = 0;
+        unsigned char mid_c = 0, end_c = 0;
+        if (i < nlen && fir_2fa_is_wd_pre_sep(norm[i])) { p_pre = 1; i++; }
+        size_t l_start = i;
+        while (i < nlen && ((norm[i] >= 'a' && norm[i] <= 'z') || (norm[i] >= 'A' && norm[i] <= 'Z'))) i++;
+        size_t l_len = i - l_start;
+        if (i < nlen && fir_2fa_is_wd_mid_sep(norm[i])) { p_mid = 1; mid_c = norm[i]; i++; }
+        size_t d_start = i;
+        while (i < nlen && (norm[i] >= '0' && norm[i] <= '9')) i++;
+        size_t d_len = i - d_start;
+        if (i < nlen && fir_2fa_is_wd_end_sep(norm[i])) { p_end = 1; end_c = norm[i]; i++; }
+        if (i == nlen && fir_2fa_eval_word_digits_parts(norm, l_start, l_len, d_start, d_len,
+                                                        p_pre, p_mid, p_end, mid_c, end_c, 0)) {
+            return 1;
+        }
+    }
+    /* Order B: [1..4 digits] + [0..1 mid] + [3..12 letters] + [0..1 end] */
+    {
+        size_t i = 0;
+        int p_pre = 0, p_mid = 0, p_end = 0;
+        unsigned char mid_c = 0, end_c = 0;
+        size_t d_start = i;
+        while (i < nlen && (norm[i] >= '0' && norm[i] <= '9')) i++;
+        size_t d_len = i - d_start;
+        if (i < nlen && fir_2fa_is_wd_mid_sep(norm[i])) { p_mid = 1; mid_c = norm[i]; i++; }
+        size_t l_start = i;
+        while (i < nlen && ((norm[i] >= 'a' && norm[i] <= 'z') || (norm[i] >= 'A' && norm[i] <= 'Z'))) i++;
+        size_t l_len = i - l_start;
+        if (i < nlen && fir_2fa_is_wd_end_sep(norm[i])) { p_end = 1; end_c = norm[i]; i++; }
+        if (i == nlen && fir_2fa_eval_word_digits_parts(norm, l_start, l_len, d_start, d_len,
+                                                        p_pre, p_mid, p_end, mid_c, end_c, 1)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int fir_2fa_span_consistent_case(const unsigned char *orig, size_t start, size_t len) {
+    if (!orig) return 1;
+    size_t up = 0u, lo = 0u, dig = 0u, sym = 0u;
+    int first_letter_idx = -1;
+    int first_letter_up = 0;
+    for (size_t k = 0; k < len; k++) {
+        unsigned char c = orig[start + k];
+        if (c >= 'A' && c <= 'Z') {
+            if (first_letter_idx < 0) { first_letter_idx = (int)k; first_letter_up = 1; }
+            up++;
+        } else if (c >= 'a' && c <= 'z') {
+            if (first_letter_idx < 0) { first_letter_idx = (int)k; first_letter_up = 0; }
+            lo++;
+        } else if (c >= '0' && c <= '9') {
+            dig++;
+        } else {
+            sym++;
+        }
+    }
+    if (up > 0u && lo > 0u) {
+        if (!(up == 1u && first_letter_up && first_letter_idx == 0)) {
+            return 0;
+        }
+    }
+    /* Reject mixed digit+shifted-symbol ("1@3$") or multi-uppercase+unshifted-digit ("CDE3") in 4-char walks */
+    if (dig > 0u && (sym > 0u || up >= 2u)) {
+        return 0;
+    }
+    return 1;
+}
+
+static void fir_2fa_mark_ascii_runs_ex(const char *s, const unsigned char *orig,
+                                       size_t nlen, size_t min_len, uint8_t *penalized) {
     size_t i = 0;
-    while (i + 3u < nlen) {
+    while (i + min_len <= nlen) {
         unsigned char c0 = (unsigned char)s[i];
         unsigned char c1 = (unsigned char)s[i + 1u];
         if (c0 < 0x21u || c0 > 0x7Eu || c1 < 0x21u || c1 > 0x7Eu) {
@@ -1194,8 +1425,11 @@ static void fir_2fa_mark_ascii_runs(const char *s, size_t nlen, uint8_t *penaliz
                 if (cur < 0x21u || cur > 0x7Eu || (int)cur - (int)prev != diff) break;
                 j++;
             }
-            if (j - i >= 4u) {
-                for (size_t k = i; k < j; k++) penalized[k] = 1u;
+            size_t rlen = j - i;
+            if (rlen >= min_len) {
+                if (rlen >= 5u || fir_2fa_span_consistent_case(orig, i, rlen)) {
+                    for (size_t k = i; k < j; k++) penalized[k] = 1u;
+                }
                 i = j - 1u;
                 continue;
             }
@@ -1274,6 +1508,39 @@ static int fir_2fa_valid_ymd(int y, int m, int d) {
     return (y >= 1900 && y <= 2099 && m >= 1 && m <= 12 && d >= 1 && d <= 31);
 }
 
+static int fir_2fa_valid_year_any(int y, size_t digits) {
+    if (digits == 4u) return (y >= 1900 && y <= 2099);
+    if (digits == 2u) return (y >= 0 && y <= 99);
+    return 0;
+}
+
+static void fir_2fa_normalize_date_2k(const unsigned char *src, size_t len, unsigned char *dst) {
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+    for (size_t i = 0; i + 4u <= len; i++) {
+        if ((dst[i] == '2' || dst[i] == '1') &&
+            (dst[i + 1u] == 'k' || dst[i + 1u] == 'K') &&
+            (dst[i + 2u] >= '0' && dst[i + 2u] <= '9') &&
+            (dst[i + 3u] >= '0' && dst[i + 3u] <= '9')) {
+            dst[i + 1u] = (dst[i] == '2') ? '0' : '9';
+            i += 3u;
+        }
+    }
+}
+
+static void fir_2fa_normalize_date_2k_cp(const uint32_t *src, size_t len, uint32_t *dst) {
+    for (size_t i = 0; i < len; i++) dst[i] = src[i];
+    for (size_t i = 0; i + 4u <= len; i++) {
+        if ((dst[i] == (uint32_t)'2' || dst[i] == (uint32_t)'1') &&
+            (dst[i + 1u] == (uint32_t)'k' || dst[i + 1u] == (uint32_t)'K') &&
+            (dst[i + 2u] >= (uint32_t)'0' && dst[i + 2u] <= (uint32_t)'9') &&
+            (dst[i + 3u] >= (uint32_t)'0' && dst[i + 3u] <= (uint32_t)'9')) {
+            dst[i + 1u] = (dst[i] == (uint32_t)'2') ? (uint32_t)'0' : (uint32_t)'9';
+            i += 3u;
+        }
+    }
+}
+
 static int fir_2fa_match_date8(const unsigned char *s) {
     int a = 0, b = 0, c = 0;
     /* YYYYMMDD */
@@ -1317,7 +1584,7 @@ static int fir_2fa_match_date10(const unsigned char *s) {
 static int fir_2fa_is_exact_calendar_date(const unsigned char *s, size_t len) {
     if (len == 8u && fir_2fa_match_date8(s)) return 1;
     if (len == 10u && fir_2fa_match_date10(s)) return 1;
-    if (len >= 8u && len <= 10u) {
+    if (len >= 6u && len <= 10u) {
         size_t i = 0u;
         size_t s1 = i;
         while (i < len && s[i] >= '0' && s[i] <= '9') i++;
@@ -1332,36 +1599,190 @@ static int fir_2fa_is_exact_calendar_date(const unsigned char *s, size_t len) {
         size_t s3 = i;
         while (i < len && s[i] >= '0' && s[i] <= '9') i++;
         size_t l3 = i - s3;
-        if (i == len) {
+        if (i == len && l1 > 0u && l2 > 0u && l3 > 0u) {
             int v1 = 0, v2 = 0, v3 = 0;
+            if (!fir_2fa_parse_digits(s + s1, l1, &v1) ||
+                !fir_2fa_parse_digits(s + s2, l2, &v2) ||
+                !fir_2fa_parse_digits(s + s3, l3, &v3)) {
+                return 0;
+            }
+            /* 4-digit year forms */
             if (l1 == 4u && (l2 == 1u || l2 == 2u) && (l3 == 1u || l3 == 2u) &&
-                fir_2fa_parse_digits(s + s1, l1, &v1) &&
-                fir_2fa_parse_digits(s + s2, l2, &v2) &&
-                fir_2fa_parse_digits(s + s3, l3, &v3) &&
                 fir_2fa_valid_ymd(v1, v2, v3)) {
                 return 1;
             }
             if ((l1 == 1u || l1 == 2u) && (l2 == 1u || l2 == 2u) && l3 == 4u &&
-                fir_2fa_parse_digits(s + s1, l1, &v1) &&
-                fir_2fa_parse_digits(s + s2, l2, &v2) &&
-                fir_2fa_parse_digits(s + s3, l3, &v3) &&
                 (fir_2fa_valid_ymd(v3, v1, v2) || fir_2fa_valid_ymd(v3, v2, v1))) {
                 return 1;
+            }
+            /* 2-digit year separator forms: YY/MM/DD, MM/DD/YY, DD/MM/YY */
+            if (l1 <= 2u && l2 <= 2u && l3 <= 2u) {
+                if (l1 == 2u && v2 >= 1 && v2 <= 12 && v3 >= 1 && v3 <= 31) return 1;
+                if (l3 == 2u && ((v1 >= 1 && v1 <= 12 && v2 >= 1 && v2 <= 31) ||
+                                 (v2 >= 1 && v2 <= 12 && v1 >= 1 && v1 <= 31))) {
+                    return 1;
+                }
             }
         }
     }
     return 0;
 }
 
-static void fir_2fa_mark_keyboard_walks(const char *unshift, size_t nlen, uint8_t *penalized) {
-    static const char *const k_kb_tracks[] = {
+static int fir_2fa_match_month_name(const unsigned char *s, size_t len, size_t *out_mlen) {
+    static const char *const k_months[] = {
+        "september", "february", "november", "december",
+        "january", "october", "august", "march", "april",
+        "june", "july", "sept",
+        "jan", "feb", "mar", "apr", "may", "jun",
+        "jul", "aug", "sep", "oct", "nov", "dec"
+    };
+    size_t n = sizeof(k_months) / sizeof(k_months[0]);
+    for (size_t i = 0; i < n; i++) {
+        size_t ml = strlen(k_months[i]);
+        if (ml > len) continue;
+        int eq = 1;
+        for (size_t k = 0; k < ml; k++) {
+            unsigned char c = s[k];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+            if (c != (unsigned char)k_months[i][k]) { eq = 0; break; }
+        }
+        if (eq) {
+            /* Ensure month is not a prefix of a longer alphabetic word */
+            if (ml < len && ((s[ml] >= 'a' && s[ml] <= 'z') || (s[ml] >= 'A' && s[ml] <= 'Z'))) {
+                continue;
+            }
+            *out_mlen = ml;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int fir_2fa_valid_day_year_pair(const unsigned char *d1, size_t l1,
+                                       const unsigned char *d2, size_t l2) {
+    int v1 = 0, v2 = 0;
+    if (!fir_2fa_parse_digits(d1, l1, &v1) || !fir_2fa_parse_digits(d2, l2, &v2)) return 0;
+    /* (day, year) */
+    if ((l1 == 1u || l1 == 2u) && v1 >= 1 && v1 <= 31 && fir_2fa_valid_year_any(v2, l2)) return 1;
+    /* (year, day) */
+    if ((l2 == 1u || l2 == 2u) && v2 >= 1 && v2 <= 31 && fir_2fa_valid_year_any(v1, l1)) return 1;
+    return 0;
+}
+
+static int fir_2fa_valid_concat_day_year(const unsigned char *d, size_t dl) {
+    /* Try splitting concatenated digits into (day, year) or (year, day) */
+    for (size_t sp = 1u; sp < dl; sp++) {
+        if (fir_2fa_valid_day_year_pair(d, sp, d + sp, dl - sp)) return 1;
+    }
+    return 0;
+}
+
+static int fir_2fa_is_month_date_sep(unsigned char c) {
+    return fir_2fa_is_date_sep(c) || c == ',';
+}
+
+static int fir_2fa_is_exact_month_date(const unsigned char *s, size_t len) {
+    if (len < 6u || len > 24u) return 0;
+    /* Tokenize into up to 3 chunks: 1 month name + 1 or 2 digit chunks, optional seps */
+    size_t i = 0u;
+    int has_month = 0;
+    const unsigned char *dig_ptr[2] = { NULL, NULL };
+    size_t dig_len[2] = { 0u, 0u };
+    int dig_cnt = 0;
+
+    while (i < len) {
+        if (s[i] >= '0' && s[i] <= '9') {
+            if (dig_cnt >= 2) return 0;
+            size_t st = i;
+            while (i < len && s[i] >= '0' && s[i] <= '9') i++;
+            dig_ptr[dig_cnt] = s + st;
+            dig_len[dig_cnt] = i - st;
+            dig_cnt++;
+        } else if ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')) {
+            if (has_month) return 0;
+            size_t ml = 0u;
+            if (!fir_2fa_match_month_name(s + i, len - i, &ml)) return 0;
+            has_month = 1;
+            i += ml;
+        } else if (fir_2fa_is_month_date_sep(s[i])) {
+            /* Allow at most 2 consecutive seps (e.g. ", ") and only between tokens */
+            if (i == 0u) return 0;
+            size_t seps = 0u;
+            while (i < len && fir_2fa_is_month_date_sep(s[i])) { i++; seps++; }
+            if (seps > 2u || i == len) return 0;
+        } else {
+            return 0;
+        }
+    }
+    if (!has_month) return 0;
+    if (dig_cnt == 2) {
+        return fir_2fa_valid_day_year_pair(dig_ptr[0], dig_len[0], dig_ptr[1], dig_len[1]);
+    }
+    if (dig_cnt == 1) {
+        return fir_2fa_valid_concat_day_year(dig_ptr[0], dig_len[0]);
+    }
+    return 0;
+}
+
+static int fir_2fa_parse_cp_digits(const uint32_t *cp, size_t n, int *out) {
+    int v = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (cp[i] < (uint32_t)'0' || cp[i] > (uint32_t)'9') return 0;
+        v = v * 10 + (int)(cp[i] - (uint32_t)'0');
+    }
+    *out = v;
+    return 1;
+}
+
+static int fir_2fa_is_exact_cjk_date(const uint32_t *cp, size_t len) {
+    /* YYYY년MM월DD일, YY년MM월DD일, YYYY年MM月DD日, YY年MM月DD日 (optional spaces) */
+    size_t i = 0u;
+    size_t y_st = i;
+    while (i < len && cp[i] >= (uint32_t)'0' && cp[i] <= (uint32_t)'9') i++;
+    size_t y_len = i - y_st;
+    if (y_len != 2u && y_len != 4u) return 0;
+    if (i >= len || (cp[i] != 0xB144u && cp[i] != 0x5E74u)) return 0; /* 년 / 年 */
+    i++;
+    while (i < len && cp[i] == (uint32_t)' ') i++;
+
+    size_t m_st = i;
+    while (i < len && cp[i] >= (uint32_t)'0' && cp[i] <= (uint32_t)'9') i++;
+    size_t m_len = i - m_st;
+    if (m_len < 1u || m_len > 2u) return 0;
+    if (i >= len || (cp[i] != 0xC6D4u && cp[i] != 0x6708u)) return 0; /* 월 / 月 */
+    i++;
+    while (i < len && cp[i] == (uint32_t)' ') i++;
+
+    size_t d_st = i;
+    while (i < len && cp[i] >= (uint32_t)'0' && cp[i] <= (uint32_t)'9') i++;
+    size_t d_len = i - d_st;
+    if (d_len < 1u || d_len > 2u) return 0;
+    if (i >= len || (cp[i] != 0xC77Cu && cp[i] != 0x65E5u)) return 0; /* 일 / 日 */
+    i++;
+    if (i != len) return 0;
+
+    int y = 0, m = 0, d = 0;
+    if (!fir_2fa_parse_cp_digits(cp + y_st, y_len, &y) ||
+        !fir_2fa_parse_cp_digits(cp + m_st, m_len, &m) ||
+        !fir_2fa_parse_cp_digits(cp + d_st, d_len, &d)) {
+        return 0;
+    }
+    return fir_2fa_valid_year_any(y, y_len) && m >= 1 && m <= 12 && d >= 1 && d <= 31;
+}
+
+static void fir_2fa_mark_keyboard_walks_ex(const char *unshift, const unsigned char *orig,
+                                           size_t nlen, size_t std_min_len, size_t ext_min_len,
+                                           uint8_t *penalized) {
+    static const char *const k_std_tracks[] = {
         "1234567890",
         "qwertyuiop",
         "asdfghjkl",
         "zxcvbnm",
         "1qaz", "2wsx", "3edc", "4rfv", "5tgb",
         "6yhn", "7ujm", "8ik,", "9ol.", "0p;/",
-        "zaq1", "xsw2", "cde3", "vfr4", "bgt5", "nhy6", "mju7",
+        "zaq1", "xsw2", "cde3", "vfr4", "bgt5", "nhy6", "mju7"
+    };
+    static const char *const k_ext_tracks[] = {
         "1q2w3e4r5t6y7u8i9o0p",
         "q1w2e3r4t5y6u7i8o9p0",
         "a1s2d3f4g5h6j7k8l9",
@@ -1371,35 +1792,46 @@ static void fir_2fa_mark_keyboard_walks(const char *unshift, size_t nlen, uint8_
         "aoeuidhtns-",
         ";qjkxbmwvz"
     };
-    size_t ntracks = sizeof(k_kb_tracks) / sizeof(k_kb_tracks[0]);
-    for (size_t t = 0; t < ntracks; t++) {
-        const char *tr = k_kb_tracks[t];
-        size_t tlen = strlen(tr);
-        for (size_t i = 0; i + 3u < nlen; i++) {
-            for (size_t j = 0; j < tlen; j++) {
-                if (unshift[i] != tr[j]) continue;
-                /* Forward match */
-                size_t kf = 1u;
-                while (i + kf < nlen && j + kf < tlen && unshift[i + kf] == tr[j + kf]) {
-                    kf++;
-                }
-                if (kf >= 4u) {
-                    for (size_t m = 0; m < kf; m++) penalized[i + m] = 1u;
-                }
-                /* Reversed match */
-                size_t kr = 1u;
-                while (i + kr < nlen && kr <= j && unshift[i + kr] == tr[j - kr]) {
-                    kr++;
-                }
-                if (kr >= 4u) {
-                    for (size_t m = 0; m < kr; m++) penalized[i + m] = 1u;
+    for (int pass = 0; pass < 2; pass++) {
+        const char *const *tracks = (pass == 0) ? k_std_tracks : k_ext_tracks;
+        size_t ntracks = (pass == 0)
+            ? (sizeof(k_std_tracks) / sizeof(k_std_tracks[0]))
+            : (sizeof(k_ext_tracks) / sizeof(k_ext_tracks[0]));
+        size_t min_len = (pass == 0) ? std_min_len : ext_min_len;
+        for (size_t t = 0; t < ntracks; t++) {
+            const char *tr = tracks[t];
+            size_t tlen = strlen(tr);
+            for (size_t i = 0; i + min_len <= nlen; i++) {
+                for (size_t j = 0; j < tlen; j++) {
+                    if (unshift[i] != tr[j]) continue;
+                    /* Forward match */
+                    size_t kf = 1u;
+                    while (i + kf < nlen && j + kf < tlen && unshift[i + kf] == tr[j + kf]) {
+                        kf++;
+                    }
+                    if (kf >= min_len) {
+                        if (kf >= 5u || fir_2fa_span_consistent_case(orig, i, kf)) {
+                            for (size_t m = 0; m < kf; m++) penalized[i + m] = 1u;
+                        }
+                    }
+                    /* Reversed match */
+                    size_t kr = 1u;
+                    while (i + kr < nlen && kr <= j && unshift[i + kr] == tr[j - kr]) {
+                        kr++;
+                    }
+                    if (kr >= min_len) {
+                        if (kr >= 5u || fir_2fa_span_consistent_case(orig, i, kr)) {
+                            for (size_t m = 0; m < kr; m++) penalized[i + m] = 1u;
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-static void fir_2fa_mark_common_words(const char *lower, size_t nlen, uint8_t *penalized) {
+static void fir_2fa_mark_common_words_ex(const char *lower, const unsigned char *orig,
+                                         size_t nlen, size_t min_word_len, uint8_t *penalized) {
     static const char *const k_common_words[] = {
         "password", "mypass", "qwerty", "qwertyui", "asdfghjk", "zxcvbnm",
         "admin", "letmein", "welcome", "iloveyou",
@@ -1415,9 +1847,12 @@ static void fir_2fa_mark_common_words(const char *lower, size_t nlen, uint8_t *p
     for (size_t w = 0; w < nwords; w++) {
         const char *word = k_common_words[w];
         size_t wlen = strlen(word);
-        if (wlen > nlen) continue;
+        if (wlen < min_word_len || wlen > nlen) continue;
         for (size_t i = 0; i + wlen <= nlen; i++) {
             if (fir_2fa_match_leet_at(lower, nlen, i, word, wlen)) {
+                if (wlen <= 4u && orig && !fir_2fa_span_consistent_case(orig, i, wlen)) {
+                    continue;
+                }
                 for (size_t m = 0; m < wlen; m++) penalized[i + m] = 1u;
             }
         }
@@ -1444,13 +1879,48 @@ static int fir_2fa_compat_jamo_basic(uint32_t cp) {
     }
 }
 
+static int fir_2fa_dubeolsik_jamo_pos(uint32_t cp, int *out_row, int *out_col) {
+    switch (cp) {
+        /* Top row: ㅂ/ㅃ ㅈ/ㅉ ㄷ/ㄸ ㄱ/ㄲ ㅅ/ㅆ ㅛ ㅕ ㅑ ㅐ/ㅒ ㅔ/ㅖ */
+        case 0x3142u: case 0x3143u: *out_row = 0; *out_col = 0; return 1;
+        case 0x3148u: case 0x3149u: *out_row = 0; *out_col = 1; return 1;
+        case 0x3137u: case 0x3138u: *out_row = 0; *out_col = 2; return 1;
+        case 0x3131u: case 0x3132u: *out_row = 0; *out_col = 3; return 1;
+        case 0x3145u: case 0x3146u: *out_row = 0; *out_col = 4; return 1;
+        case 0x315Bu: *out_row = 0; *out_col = 5; return 1;
+        case 0x3155u: *out_row = 0; *out_col = 6; return 1;
+        case 0x3151u: *out_row = 0; *out_col = 7; return 1;
+        case 0x3150u: case 0x3152u: *out_row = 0; *out_col = 8; return 1;
+        case 0x3154u: case 0x3156u: *out_row = 0; *out_col = 9; return 1;
+        /* Mid row: ㅁ ㄴ ㅇ ㄹ ㅎ ㅗ ㅓ ㅏ ㅣ */
+        case 0x3141u: *out_row = 1; *out_col = 0; return 1;
+        case 0x3134u: *out_row = 1; *out_col = 1; return 1;
+        case 0x3147u: *out_row = 1; *out_col = 2; return 1;
+        case 0x3139u: *out_row = 1; *out_col = 3; return 1;
+        case 0x314Eu: *out_row = 1; *out_col = 4; return 1;
+        case 0x3157u: *out_row = 1; *out_col = 5; return 1;
+        case 0x3153u: *out_row = 1; *out_col = 6; return 1;
+        case 0x314Fu: *out_row = 1; *out_col = 7; return 1;
+        case 0x3163u: *out_row = 1; *out_col = 8; return 1;
+        /* Bot row: ㅋ ㅌ ㅊ ㅍ ㅠ ㅜ ㅡ */
+        case 0x314Bu: *out_row = 2; *out_col = 0; return 1;
+        case 0x314Cu: *out_row = 2; *out_col = 1; return 1;
+        case 0x314Au: *out_row = 2; *out_col = 2; return 1;
+        case 0x314Du: *out_row = 2; *out_col = 3; return 1;
+        case 0x3160u: *out_row = 2; *out_col = 4; return 1;
+        case 0x315Cu: *out_row = 2; *out_col = 5; return 1;
+        case 0x3161u: *out_row = 2; *out_col = 6; return 1;
+        default: return 0;
+    }
+}
+
 static int fir_2fa_is_hangul_cp(uint32_t cp) {
     return (cp >= 0xAC00u && cp <= 0xD7A3u) ||
            (cp >= 0x3131u && cp <= 0x318Eu) ||
            (cp >= 0x1100u && cp <= 0x11FFu);
 }
 
-static void fir_2fa_mark_hangul_runs(const uint32_t *norm_cp, size_t nlen, uint8_t *penalized) {
+static int fir_2fa_mark_hangul_runs(const uint32_t *norm_cp, size_t nlen, uint8_t *penalized) {
     static const int k_cho_basic[19] = {
         0, -1, 1, 2, -1, 3, 4, 5, -1, 6, -1, 7, 8, -1, 9, 10, 11, 12, 13
     };
@@ -1465,6 +1935,7 @@ static void fir_2fa_mark_hangul_runs(const uint32_t *norm_cp, size_t nlen, uint8
     uint32_t cps[129];
     size_t src_idx[129];
     size_t clen = 0u;
+    int has_jamo_kb_walk = 0;
     for (size_t i = 0; i < nlen && clen < 128u; i++) {
         if (norm_cp[i] == (uint32_t)' ') continue;
         cps[clen] = norm_cp[i];
@@ -1579,6 +2050,29 @@ static void fir_2fa_mark_hangul_runs(const uint32_t *norm_cp, size_t nlen, uint8
             }
         }
 
+        /* Korean Dubeolsik keyboard row Jamo walk (>= 5 adjacent Jamo forward or backward) */
+        int r0 = 0, col0 = 0, r1 = 0, col1 = 0;
+        if (fir_2fa_dubeolsik_jamo_pos(c0, &r0, &col0) &&
+            fir_2fa_dubeolsik_jamo_pos(c1, &r1, &col1) &&
+            r0 == r1) {
+            int diff = col1 - col0;
+            if (diff == 1 || diff == -1) {
+                size_t j = i + 2u;
+                int prev_col = col1;
+                while (j < clen) {
+                    int rj = 0, colj = 0;
+                    if (!fir_2fa_dubeolsik_jamo_pos(cps[j], &rj, &colj)) break;
+                    if (rj != r0 || colj - prev_col != diff) break;
+                    prev_col = colj;
+                    j++;
+                }
+                if (j - i >= 5u) {
+                    for (size_t m = src_idx[i]; m <= src_idx[j - 1u]; m++) penalized[m] = 1u;
+                    has_jamo_kb_walk = 1;
+                }
+            }
+        }
+
         if (fir_2fa_is_hangul_cp(c0) && fir_2fa_is_hangul_cp(c1)) {
             int64_t diff = (int64_t)c1 - (int64_t)c0;
             if (diff == 1 || diff == -1) {
@@ -1596,15 +2090,20 @@ static void fir_2fa_mark_hangul_runs(const uint32_t *norm_cp, size_t nlen, uint8
 
     fir_2fa_memzero(cps, sizeof(cps));
     fir_2fa_memzero(src_idx, sizeof(src_idx));
+    return has_jamo_kb_walk;
 }
 
 static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
     unsigned char norm[129];
+    unsigned char date_norm[129];
     uint32_t norm_cp[129];
+    uint32_t date_cp[129];
     uint32_t norm_cp_ci[129];
     uint32_t uniq_cs[129];
     uint32_t uniq_ci[129];
     char lower[129];
+    char rev_lower[129];
+    uint8_t rev_pen[129];
     char unshift[129];
     uint8_t penalized[129];
     unsigned char compact_norm[129];
@@ -1612,14 +2111,19 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
     char compact_unshift[129];
     uint8_t compact_pen[129];
     char compact_leet_lower[129];
+    char rev_compact_leet[129];
     uint8_t compact_leet_pen[129];
 
     memset(norm, 0, sizeof(norm));
+    memset(date_norm, 0, sizeof(date_norm));
     memset(norm_cp, 0, sizeof(norm_cp));
+    memset(date_cp, 0, sizeof(date_cp));
     memset(norm_cp_ci, 0, sizeof(norm_cp_ci));
     memset(uniq_cs, 0, sizeof(uniq_cs));
     memset(uniq_ci, 0, sizeof(uniq_ci));
     memset(lower, 0, sizeof(lower));
+    memset(rev_lower, 0, sizeof(rev_lower));
+    memset(rev_pen, 0, sizeof(rev_pen));
     memset(unshift, 0, sizeof(unshift));
     memset(penalized, 0, sizeof(penalized));
     memset(compact_norm, 0, sizeof(compact_norm));
@@ -1627,6 +2131,7 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
     memset(compact_unshift, 0, sizeof(compact_unshift));
     memset(compact_pen, 0, sizeof(compact_pen));
     memset(compact_leet_lower, 0, sizeof(compact_leet_lower));
+    memset(rev_compact_leet, 0, sizeof(rev_compact_leet));
     memset(compact_leet_pen, 0, sizeof(compact_leet_pen));
 
     int weak = 1;
@@ -1657,7 +2162,7 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
         goto cleanup;
     }
 
-    /* 2. UTF-8 NFKC-style normalization into norm[129] */
+    /* 2. UTF-8 NFKC + confusable-to-ASCII normalization into norm[129] */
     size_t pos = 0u;
     size_t nlen = 0u;
     size_t total_nlen = 0u;
@@ -1698,8 +2203,14 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
             nb = (unsigned char)cp;
             ncp = cp;
         } else {
-            nb = 0x80u;
-            ncp = cp;
+            unsigned char conf = fir_2fa_fold_confusable(cp);
+            if (conf != 0u) {
+                nb = conf;
+                ncp = (uint32_t)conf;
+            } else {
+                nb = 0x80u;
+                ncp = cp;
+            }
         }
         total_nlen++;
         if (nlen < 128u) {
@@ -1761,19 +2272,40 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
     lower[nlen] = '\0';
     unshift[nlen] = '\0';
 
-    if (distinct_ci < 5u) {
-        if (reason) *reason = "2FA PIN has too few distinct characters (need at least 5)";
-        goto cleanup;
+    {
+        int cls_init = has_lower + has_upper + has_digit + has_other;
+        if (distinct_ci < 4u || (distinct_ci == 4u && !(cls_init == 4 && distinct_cs >= 5u))) {
+            if (reason) *reason = "2FA PIN has too few distinct characters (need at least 5)";
+            goto cleanup;
+        }
     }
 
-    /* 3b. Calendar date detector (exact or embedded YYYY/MM/DD, DD/MM/YYYY, MM/DD/YYYY, YYYYMMDD, etc.) */
+    /* 3b. Expanded calendar date detector (numeric, 2-digit year, 2kDD, month names, Korean/CJK) */
     if (total_nlen <= 128u) {
-        if (fir_2fa_is_exact_calendar_date(norm, nlen)) {
+        fir_2fa_normalize_date_2k(norm, nlen, date_norm);
+        fir_2fa_normalize_date_2k_cp(norm_cp, nlen, date_cp);
+
+        size_t ds = 0u, de = nlen;
+        while (ds < de && fir_2fa_is_ascii_punct(date_norm[ds])) ds++;
+        while (de > ds && fir_2fa_is_ascii_punct(date_norm[de - 1u])) de--;
+        size_t dlen = de - ds;
+
+        if (fir_2fa_is_exact_calendar_date(date_norm, nlen) ||
+            fir_2fa_is_exact_month_date(date_norm, nlen) ||
+            fir_2fa_is_exact_cjk_date(date_cp, nlen)) {
             if (reason) *reason = "2FA PIN must not be a calendar date";
             goto cleanup;
         }
+        if (dlen >= 6u && dlen < nlen && (nlen - dlen) <= 3u) {
+            if (fir_2fa_is_exact_calendar_date(date_norm + ds, dlen) ||
+                fir_2fa_is_exact_month_date(date_norm + ds, dlen) ||
+                fir_2fa_is_exact_cjk_date(date_cp + ds, dlen)) {
+                if (reason) *reason = "2FA PIN must not be a calendar date";
+                goto cleanup;
+            }
+        }
         for (size_t i = 0; i + 10u <= nlen; i++) {
-            if (fir_2fa_match_date10(norm + i)) {
+            if (fir_2fa_match_date10(date_norm + i)) {
                 if (total_nlen <= 12u) {
                     if (reason) *reason = "2FA PIN must not be a calendar date";
                     goto cleanup;
@@ -1782,7 +2314,7 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
             }
         }
         for (size_t i = 0; i + 8u <= nlen; i++) {
-            if (fir_2fa_match_date8(norm + i)) {
+            if (fir_2fa_match_date8(date_norm + i)) {
                 if (total_nlen <= 10u) {
                     if (reason) *reason = "2FA PIN must not be a calendar date";
                     goto cleanup;
@@ -1803,12 +2335,29 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
         }
     }
 
-    /* 5. Keyboard-walk (QWERTY, Dvorak, alternating-row), ASCII runs, Hangul runs, & common words */
-    fir_2fa_mark_keyboard_walks(unshift, nlen, penalized);
-    fir_2fa_mark_ascii_runs(lower, nlen, penalized);
-    fir_2fa_mark_ascii_runs(unshift, nlen, penalized);
-    fir_2fa_mark_hangul_runs(norm_cp, nlen, penalized);
-    fir_2fa_mark_common_words(lower, nlen, penalized);
+    /* 5. Keyboard-walk (QWERTY, Dvorak, alternating-row, Korean Dubeolsik), ASCII/Hangul runs, common words */
+    fir_2fa_mark_keyboard_walks_ex(unshift, norm, nlen, 4u, 6u, penalized);
+    fir_2fa_mark_ascii_runs_ex(lower, norm, nlen, 4u, penalized);
+    fir_2fa_mark_ascii_runs_ex(unshift, norm, nlen, 4u, penalized);
+    if (fir_2fa_mark_hangul_runs(norm_cp, nlen, penalized)) {
+        if (reason) *reason = "2FA PIN must not use a keyboard walk";
+        goto cleanup;
+    }
+    fir_2fa_mark_common_words_ex(lower, norm, nlen, 4u, penalized);
+
+    /* 5a. Reversed + leet dictionary check */
+    if (nlen >= 5u && total_nlen <= 128u) {
+        for (size_t i = 0; i < nlen; i++) {
+            rev_lower[i] = lower[nlen - 1u - i];
+        }
+        rev_lower[nlen] = '\0';
+        fir_2fa_mark_common_words_ex(rev_lower, NULL, nlen, 5u, rev_pen);
+        for (size_t i = 0; i < nlen; i++) {
+            if (rev_pen[i]) {
+                penalized[nlen - 1u - i] = 1u;
+            }
+        }
+    }
 
     /* 5b. Internal whitespace / emoji / separator-stripped compact ASCII re-check */
     if (total_nlen <= 128u) {
@@ -1825,6 +2374,8 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
 
         size_t compact_len = 0u;
         size_t compact_leet_len = 0u;
+        size_t stripped_ascii_punct = 0u;
+        size_t stripped_ws_or_nonascii = 0u;
         for (size_t i = 0; i < nlen; i++) {
             unsigned char c = norm[i];
             if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
@@ -1838,9 +2389,16 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
                     compact_leet_lower[compact_leet_len] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
                     compact_leet_len++;
                 }
-            } else if ((c == '@' || c == '$') && compact_leet_len < 128u) {
-                compact_leet_lower[compact_leet_len] = (char)c;
-                compact_leet_len++;
+            } else {
+                if (fir_2fa_is_ascii_punct(c)) {
+                    stripped_ascii_punct++;
+                } else {
+                    stripped_ws_or_nonascii++;
+                }
+                if ((c == '@' || c == '$') && compact_leet_len < 128u) {
+                    compact_leet_lower[compact_leet_len] = (char)c;
+                    compact_leet_len++;
+                }
             }
         }
         compact_norm[compact_len] = '\0';
@@ -1854,14 +2412,34 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
                 if (reason) *reason = "2FA PIN must not be a calendar date";
                 goto cleanup;
             }
-            fir_2fa_mark_keyboard_walks(compact_unshift, compact_len, compact_pen);
-            fir_2fa_mark_ascii_runs(compact_lower, compact_len, compact_pen);
-            fir_2fa_mark_common_words(compact_lower, compact_len, compact_pen);
+            size_t cmp_kb_min = (single_char_ws_tokens >= 4u) ? 5u : 6u;
+            size_t cmp_word_min = (single_char_ws_tokens >= 4u) ? 4u : ((stripped_ascii_punct > 0u && stripped_ascii_punct <= 2u && stripped_ws_or_nonascii == 0u) ? 6u : 5u);
+            fir_2fa_mark_keyboard_walks_ex(compact_unshift, NULL, compact_len, cmp_kb_min, cmp_kb_min, compact_pen);
+            fir_2fa_mark_ascii_runs_ex(compact_lower, NULL, compact_len, cmp_kb_min, compact_pen);
+            fir_2fa_mark_common_words_ex(compact_lower, NULL, compact_len, cmp_word_min, compact_pen);
+
+            /* Also check reversed compact dictionary words (len >= 6) */
+            if (compact_len >= 6u) {
+                for (size_t i = 0; i < compact_len; i++) {
+                    rev_compact_leet[i] = compact_lower[compact_len - 1u - i];
+                }
+                rev_compact_leet[compact_len] = '\0';
+                memset(rev_pen, 0, sizeof(rev_pen));
+                fir_2fa_mark_common_words_ex(rev_compact_leet, NULL, compact_len, 6u, rev_pen);
+                for (size_t i = 0; i < compact_len; i++) {
+                    if (rev_pen[i]) compact_pen[compact_len - 1u - i] = 1u;
+                }
+            }
+
             size_t compact_pen_cnt = 0u;
             for (size_t i = 0; i < compact_len; i++) {
                 if (compact_pen[i]) compact_pen_cnt++;
             }
-            int compact_word_digits = (compact_len < 14u &&
+
+            /* Only run compact_word_digits when spaces/emojis were stripped, NEVER across interior ASCII punct */
+            int allow_compact_wd = (single_char_ws_tokens >= 4u) ||
+                                   (stripped_ascii_punct == 0u && stripped_ws_or_nonascii > 0u);
+            int compact_word_digits = (allow_compact_wd && compact_len < 14u &&
                                        fir_2fa_check_word_digits(compact_norm, compact_len));
 
             if (single_char_ws_tokens >= 4u) {
@@ -1871,8 +2449,7 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
                     goto cleanup;
                 }
             } else if (script_non_ascii == 0u && compact_len <= 14u) {
-                if ((compact_pen_cnt >= 5u ||
-                     (compact_pen_cnt >= 4u && (compact_len - compact_pen_cnt) <= 2u)) &&
+                if (compact_pen_cnt >= 5u &&
                     (compact_len - compact_pen_cnt) <= 3u &&
                     compact_pen_cnt * 2u >= compact_len) {
                     if (reason) *reason = "2FA PIN is too weak or predictable (obfuscated weak pattern)";
@@ -1886,7 +2463,17 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
         }
 
         if (compact_leet_len >= 6u && compact_leet_len < nlen && compact_leet_len != compact_len) {
-            fir_2fa_mark_common_words(compact_leet_lower, compact_leet_len, compact_leet_pen);
+            size_t cmp_word_min = (single_char_ws_tokens >= 4u) ? 4u : ((stripped_ascii_punct > 0u && stripped_ascii_punct <= 2u && stripped_ws_or_nonascii == 0u) ? 6u : 5u);
+            fir_2fa_mark_common_words_ex(compact_leet_lower, NULL, compact_leet_len, cmp_word_min, compact_leet_pen);
+            for (size_t i = 0; i < compact_leet_len; i++) {
+                rev_compact_leet[i] = compact_leet_lower[compact_leet_len - 1u - i];
+            }
+            rev_compact_leet[compact_leet_len] = '\0';
+            memset(rev_pen, 0, sizeof(rev_pen));
+            fir_2fa_mark_common_words_ex(rev_compact_leet, NULL, compact_leet_len, 6u, rev_pen);
+            for (size_t i = 0; i < compact_leet_len; i++) {
+                if (rev_pen[i]) compact_leet_pen[compact_leet_len - 1u - i] = 1u;
+            }
             size_t compact_leet_pen_cnt = 0u;
             for (size_t i = 0; i < compact_leet_len; i++) {
                 if (compact_leet_pen[i]) compact_leet_pen_cnt++;
@@ -1907,27 +2494,60 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
         }
     }
 
-    /* Structural repetition deductions (3+ char runs, >=3 adjacent pairs, repeated 3+ substrings) */
+    /* Structural repetition deductions */
     {
-        size_t adj_dups = 0u;
+        /* Exact runs (rlen >= 4 penalize rlen-1; single rlen==3 penalizes 1 char, >=2 triples penalize all extras) */
+        size_t exact_pair_runs = 0u;
+        size_t exact_triple_runs = 0u;
         size_t i = 0u;
         while (i < nlen) {
             size_t j = i + 1u;
-            while (j < nlen && norm_cp_ci[j] == norm_cp_ci[i]) j++;
+            while (j < nlen && norm_cp[j] == norm_cp[i]) j++;
             size_t rlen = j - i;
-            if (rlen >= 2u) {
-                adj_dups += (rlen - 1u);
-            }
-            if (rlen >= 3u) {
+            if (rlen >= 2u) exact_pair_runs++;
+            if (rlen == 3u) {
+                exact_triple_runs++;
+                penalized[i + 2u] = 1u;
+            } else if (rlen >= 4u) {
                 for (size_t k = i + 1u; k < j; k++) penalized[k] = 1u;
             }
             i = j;
         }
-        if (adj_dups >= 3u) {
+        if (exact_triple_runs >= 2u) {
+            i = 0u;
+            while (i < nlen) {
+                size_t j = i + 1u;
+                while (j < nlen && norm_cp[j] == norm_cp[i]) j++;
+                if (j - i >= 3u) {
+                    for (size_t k = i + 1u; k < j; k++) penalized[k] = 1u;
+                }
+                i = j;
+            }
+        }
+        if (exact_pair_runs >= 3u) {
+            for (size_t k = 1u; k < nlen; k++) {
+                if (norm_cp[k] == norm_cp[k - 1u]) penalized[k] = 1u;
+            }
+        }
+        /* Case-insensitive runs of length >= 5 (e.g. aAaAa) or >= 3 separate CI pairs when distinct_cs <= 5 */
+        size_t ci_pair_runs = 0u;
+        i = 0u;
+        while (i < nlen) {
+            size_t j = i + 1u;
+            while (j < nlen && norm_cp_ci[j] == norm_cp_ci[i]) j++;
+            size_t rlen = j - i;
+            if (rlen >= 2u) ci_pair_runs++;
+            if (rlen >= 5u) {
+                for (size_t k = i + 1u; k < j; k++) penalized[k] = 1u;
+            }
+            i = j;
+        }
+        if (ci_pair_runs >= 3u && distinct_cs <= 5u) {
             for (size_t k = 1u; k < nlen; k++) {
                 if (norm_cp_ci[k] == norm_cp_ci[k - 1u]) penalized[k] = 1u;
             }
         }
+        /* Repeated 3+ char substrings */
         for (size_t a = 0; a + 3u <= nlen; a++) {
             for (size_t b = a + 1u; b + 3u <= nlen; b++) {
                 if (norm_cp_ci[a] == norm_cp_ci[b] &&
@@ -1937,7 +2557,13 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
                     while (b + k < nlen && a + k < nlen && norm_cp_ci[a + k] == norm_cp_ci[b + k]) {
                         k++;
                     }
-                    for (size_t m = 0; m < k; m++) penalized[b + m] = 1u;
+                    size_t exact_m = 0u;
+                    for (size_t m = 0; m < k; m++) {
+                        if (norm_cp[a + m] == norm_cp[b + m]) exact_m++;
+                    }
+                    if (k >= 4u || exact_m == k) {
+                        for (size_t m = 0; m < k; m++) penalized[b + m] = 1u;
+                    }
                 }
             }
         }
@@ -1980,11 +2606,15 @@ static int fir_2fa_pin_is_weak(const char *pin, const char **reason) {
 
 cleanup:
     fir_2fa_memzero(norm, sizeof(norm));
+    fir_2fa_memzero(date_norm, sizeof(date_norm));
     fir_2fa_memzero(norm_cp, sizeof(norm_cp));
+    fir_2fa_memzero(date_cp, sizeof(date_cp));
     fir_2fa_memzero(norm_cp_ci, sizeof(norm_cp_ci));
     fir_2fa_memzero(uniq_cs, sizeof(uniq_cs));
     fir_2fa_memzero(uniq_ci, sizeof(uniq_ci));
     fir_2fa_memzero(lower, sizeof(lower));
+    fir_2fa_memzero(rev_lower, sizeof(rev_lower));
+    fir_2fa_memzero(rev_pen, sizeof(rev_pen));
     fir_2fa_memzero(unshift, sizeof(unshift));
     fir_2fa_memzero(penalized, sizeof(penalized));
     fir_2fa_memzero(compact_norm, sizeof(compact_norm));
@@ -1992,6 +2622,7 @@ cleanup:
     fir_2fa_memzero(compact_unshift, sizeof(compact_unshift));
     fir_2fa_memzero(compact_pen, sizeof(compact_pen));
     fir_2fa_memzero(compact_leet_lower, sizeof(compact_leet_lower));
+    fir_2fa_memzero(rev_compact_leet, sizeof(rev_compact_leet));
     fir_2fa_memzero(compact_leet_pen, sizeof(compact_leet_pen));
     return weak;
 }

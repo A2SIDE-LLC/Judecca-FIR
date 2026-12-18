@@ -774,7 +774,10 @@ static int firl_auth_scan_file(
     int *out_has_wildcard,
     int *out_has_unbound,
     int *out_has_malformed,
-    struct stat *out_stat
+    struct stat *out_stat,
+    uint8_t *matched_tok_out,
+    size_t matched_tok_cap,
+    size_t *matched_tok_len_out
 ) {
     if (out_count) *out_count = 0u;
     if (out_has_wildcard) *out_has_wildcard = 0;
@@ -853,6 +856,10 @@ static int firl_auth_scan_file(
         if (req_tok && req_bin_id) {
             if (firl_auth_entry_matches(&entry, req_tok, req_len, req_bin_id, allow_unbound)) {
                 matched = 1;
+                if (matched_tok_out && matched_tok_len_out && entry.len > 0u && entry.len <= matched_tok_cap) {
+                    memcpy(matched_tok_out, entry.bytes, entry.len);
+                    *matched_tok_len_out = entry.len;
+                }
             }
         }
     }
@@ -868,13 +875,22 @@ static int firl_auth_verify(
     FirlAuthConfig *cfg,
     const uint8_t *req_tok,
     size_t req_len,
-    const uint8_t req_bin_id[32]
+    const uint8_t req_bin_id[32],
+    uint8_t *matched_tok_out,
+    size_t matched_tok_cap,
+    size_t *matched_tok_len_out
 ) {
+    if (matched_tok_len_out) *matched_tok_len_out = 0u;
     if (!cfg || !req_tok || !req_bin_id || req_len < 1u || req_len > FIRL_MAX_TOKEN_LEN) return 0;
     int matched = 0;
     for (size_t i = 0; i < cfg->static_count; i++) {
         if (firl_auth_entry_matches(&cfg->static_tokens[i], req_tok, req_len, req_bin_id, cfg->allow_unbound)) {
             matched = 1;
+            if (matched_tok_out && matched_tok_len_out &&
+                cfg->static_tokens[i].len > 0u && cfg->static_tokens[i].len <= matched_tok_cap) {
+                memcpy(matched_tok_out, cfg->static_tokens[i].bytes, cfg->static_tokens[i].len);
+                *matched_tok_len_out = cfg->static_tokens[i].len;
+            }
         }
     }
     if (cfg->tokens_file && cfg->tokens_file[0]) {
@@ -882,7 +898,8 @@ static int firl_auth_verify(
         struct stat st;
         memset(&st, 0, sizeof(st));
         int fmatch = firl_auth_scan_file(cfg->tokens_file, req_tok, req_len, req_bin_id,
-                                         cfg->allow_unbound, NULL, &file_has_wildcard, NULL, NULL, &st);
+                                         cfg->allow_unbound, NULL, &file_has_wildcard, NULL, NULL, &st,
+                                         matched_tok_out, matched_tok_cap, matched_tok_len_out);
         if (fmatch >= 0) {
             int changed = (!cfg->have_file_stat ||
                            cfg->file_mtime_sec != st.st_mtim.tv_sec ||
@@ -952,6 +969,210 @@ static int firl_rate_check_and_record(
     ring[*ring_pos].ip = ip;
     ring[*ring_pos].ts_ms = now;
     *ring_pos = (*ring_pos + 1u) % ring_cap;
+    return 1;
+}
+
+#define FIRL_RPC_SLOTS       256
+#define FIRL_RPC_WIN_SEC     10
+#define FIRL_RPC_MAX_BINS    12
+#define FIRL_RPC_MAX_DIST    32
+#define FIRL_RPC_ENUM_THRESH 15
+
+typedef struct {
+    int64_t sec;
+    int count;
+} FirlRpcHitBin;
+
+typedef struct {
+    uint64_t h;
+    int64_t sec;
+} FirlRpcDistEntry;
+
+typedef struct {
+    uint8_t key[32];
+    int in_use;
+    FirlRpcHitBin bins[FIRL_RPC_MAX_BINS];
+    int bin_count;
+    int hit_count;
+    FirlRpcDistEntry dist[FIRL_RPC_MAX_DIST];
+    int dist_count;
+    int64_t last_sec;
+    int64_t last_warn_sec;
+} FirlRpcBucket;
+
+typedef struct {
+    FirlRpcBucket acct_slots[FIRL_RPC_SLOTS];
+    FirlRpcBucket ip_slots[FIRL_RPC_SLOTS];
+    int acct_evict;
+    int ip_evict;
+    long rpc_rate_limit; /* requests per 10s window; 0 disables */
+} FirlRpcAcctLimiter;
+
+static FirlRpcBucket *firl_rpc_find_or_alloc(
+    FirlRpcBucket *slots, int *evict_idx, const uint8_t key[32], int64_t now_sec
+) {
+    FirlRpcBucket *found = NULL;
+    for (int i = 0; i < FIRL_RPC_SLOTS; i++) {
+        FirlRpcBucket *b = &slots[i];
+        if (!b->in_use) continue;
+        int kept = 0;
+        int total = 0;
+        for (int j = 0; j < b->bin_count; j++) {
+            if (now_sec >= b->bins[j].sec &&
+                (now_sec - b->bins[j].sec) < FIRL_RPC_WIN_SEC &&
+                b->bins[j].count > 0) {
+                b->bins[kept++] = b->bins[j];
+                total += b->bins[j].count;
+            }
+        }
+        b->bin_count = kept;
+        b->hit_count = total;
+
+        int dkept = 0;
+        for (int j = 0; j < b->dist_count; j++) {
+            if (now_sec >= b->dist[j].sec &&
+                (now_sec - b->dist[j].sec) < FIRL_RPC_WIN_SEC) {
+                b->dist[dkept++] = b->dist[j];
+            }
+        }
+        b->dist_count = dkept;
+
+        if (kept == 0 && dkept == 0) {
+            b->in_use = 0;
+            continue;
+        }
+        if (memcmp(b->key, key, 32u) == 0) {
+            found = b;
+        }
+    }
+    if (!found) {
+        for (int i = 0; i < FIRL_RPC_SLOTS; i++) {
+            if (!slots[i].in_use) {
+                found = &slots[i];
+                break;
+            }
+        }
+        if (!found) {
+            found = &slots[(*evict_idx) % FIRL_RPC_SLOTS];
+            *evict_idx = (*evict_idx + 1) % FIRL_RPC_SLOTS;
+        }
+        memset(found, 0, sizeof(*found));
+        memcpy(found->key, key, 32u);
+        found->in_use = 1;
+    }
+    found->last_sec = now_sec;
+    return found;
+}
+
+static void firl_rpc_bucket_record_hit(FirlRpcBucket *b, int64_t now_sec) {
+    for (int j = 0; j < b->bin_count; j++) {
+        if (b->bins[j].sec == now_sec) {
+            b->bins[j].count++;
+            b->hit_count++;
+            return;
+        }
+    }
+    if (b->bin_count < FIRL_RPC_MAX_BINS) {
+        b->bins[b->bin_count].sec = now_sec;
+        b->bins[b->bin_count].count = 1;
+        b->bin_count++;
+        b->hit_count++;
+    }
+}
+
+static uint64_t firl_rpc_hash_call(uint32_t fn_id, const uint64_t *args, uint8_t nargs) {
+    uint64_t h = 0xCBF29CE484222325ULL;
+    uint8_t hdr[5];
+    firl_wr32_le(hdr, fn_id);
+    hdr[4] = nargs;
+    for (size_t i = 0; i < 5u; i++) {
+        h ^= (uint64_t)hdr[i];
+        h *= 0x100000001B3ULL;
+    }
+    for (uint8_t a = 0; a < nargs; a++) {
+        uint8_t ab[8];
+        firl_wr64_le(ab, args[a]);
+        for (size_t k = 0; k < 8u; k++) {
+            h ^= (uint64_t)ab[k];
+            h *= 0x100000001B3ULL;
+        }
+    }
+    return h;
+}
+
+static int firl_rpc_check_and_record(
+    FirlRpcAcctLimiter *lim,
+    uint32_t client_ip,
+    const uint8_t *tok,
+    size_t tok_len,
+    uint32_t fn_id,
+    const uint64_t *args,
+    uint8_t nargs
+) {
+    if (!lim) return 1;
+    int64_t now_sec = (int64_t)(firl_now_ms() / 1000ULL);
+
+    uint8_t tok_hash[32];
+    {
+        fir_2fa_sha256_ctx ctx;
+        fir_2fa_sha256_init(&ctx);
+        if (tok && tok_len > 0u) fir_2fa_sha256_update(&ctx, tok, tok_len);
+        fir_2fa_sha256_final(&ctx, tok_hash);
+        fir_2fa_memzero(&ctx, sizeof(ctx));
+    }
+
+    uint8_t ip_hash[32];
+    {
+        uint8_t ip_buf[7] = { 'i', 'p', ':', 0, 0, 0, 0 };
+        firl_wr32_le(ip_buf + 3u, client_ip);
+        fir_2fa_sha256_ctx ctx;
+        fir_2fa_sha256_init(&ctx);
+        fir_2fa_sha256_update(&ctx, ip_buf, sizeof(ip_buf));
+        fir_2fa_sha256_final(&ctx, ip_hash);
+        fir_2fa_memzero(&ctx, sizeof(ctx));
+    }
+
+    FirlRpcBucket *ab = firl_rpc_find_or_alloc(lim->acct_slots, &lim->acct_evict, tok_hash, now_sec);
+    FirlRpcBucket *ib = firl_rpc_find_or_alloc(lim->ip_slots, &lim->ip_evict, ip_hash, now_sec);
+
+    uint64_t call_h = firl_rpc_hash_call(fn_id, args, nargs);
+    int seen = 0;
+    for (int j = 0; j < ab->dist_count; j++) {
+        if (ab->dist[j].h == call_h) {
+            ab->dist[j].sec = now_sec;
+            seen = 1;
+            break;
+        }
+    }
+    if (!seen && ab->dist_count < FIRL_RPC_MAX_DIST) {
+        ab->dist[ab->dist_count].h = call_h;
+        ab->dist[ab->dist_count].sec = now_sec;
+        ab->dist_count++;
+    }
+
+    int anomaly = (ab->dist_count > FIRL_RPC_ENUM_THRESH);
+    if (anomaly && (ab->last_warn_sec == 0 || (now_sec - ab->last_warn_sec) >= FIRL_RPC_WIN_SEC)) {
+        ab->last_warn_sec = now_sec;
+        fprintf(stderr,
+                "[firl-serve] anomaly: rapid distinct RPC enumeration from token_fp=%02x%02x%02x%02x (distinct=%d in %ds)\n",
+                (unsigned)tok_hash[0], (unsigned)tok_hash[1],
+                (unsigned)tok_hash[2], (unsigned)tok_hash[3],
+                ab->dist_count, FIRL_RPC_WIN_SEC);
+        fflush(stderr);
+    }
+
+    if (lim->rpc_rate_limit > 0) {
+        long eff_acct_lim = lim->rpc_rate_limit;
+        if (anomaly) {
+            eff_acct_lim = (lim->rpc_rate_limit > 1) ? (lim->rpc_rate_limit / 2) : 1;
+        }
+        if ((long)ab->hit_count >= eff_acct_lim || (long)ib->hit_count >= lim->rpc_rate_limit) {
+            return 0;
+        }
+    }
+
+    firl_rpc_bucket_record_hit(ab, now_sec);
+    firl_rpc_bucket_record_hit(ib, now_sec);
     return 1;
 }
 
@@ -1072,10 +1293,12 @@ static int firl_enclave_has_fn(
 static int firl_v3_handle_frame(
     const uint8_t *frame,
     size_t frame_len,
+    uint32_t client_ip,
     const uint8_t srv_priv[32],
     const uint8_t srv_pub[32],
     const uint8_t *master_key,
     FirlAuthConfig *auth_cfg,
+    FirlRpcAcctLimiter *rpc_lim,
     const FirEnclaveStore *enclave_store,
     const FirStreamStore *stream_store,
     int allow_static_key_lease,
@@ -1119,6 +1342,9 @@ static int firl_v3_handle_frame(
     uint8_t resp_ct[64];
     uint8_t resp_tag[32];
     uint8_t k_bin[32];
+    uint8_t matched_tok[FIRL_MAX_TOKEN_LEN + 1u];
+    size_t matched_tok_len = 0u;
+    uint8_t stream_bin_id[32];
     uint64_t args[8];
     uint64_t ret_val = 0ULL;
     int rc = -1;
@@ -1133,6 +1359,8 @@ static int firl_v3_handle_frame(
     memset(resp_ct, 0, sizeof(resp_ct));
     memset(resp_tag, 0, sizeof(resp_tag));
     memset(k_bin, 0, sizeof(k_bin));
+    memset(matched_tok, 0, sizeof(matched_tok));
+    memset(stream_bin_id, 0, sizeof(stream_bin_id));
     memset(args, 0, sizeof(args));
 
     fir_x25519(ss, srv_priv, e_pub);
@@ -1168,7 +1396,8 @@ static int firl_v3_handle_frame(
             const uint8_t *tok = pt + 35u;
             size_t tail_off = 35u + (size_t)tok_len;
 
-            if (!firl_auth_verify(auth_cfg, tok, (size_t)tok_len, bin_id)) {
+            if (!firl_auth_verify(auth_cfg, tok, (size_t)tok_len, bin_id,
+                                  matched_tok, FIRL_MAX_TOKEN_LEN, &matched_tok_len)) {
                 resp_pt[0] = 0x01u; /* AUTH_FAILED */
                 resp_pt_len = 1u;
             } else if (op == 0x01u) {
@@ -1202,6 +1431,11 @@ static int firl_v3_handle_frame(
                         resp_pt_len = 1u;
                     } else {
                         stream_entry = se;
+                        memcpy(stream_bin_id, bin_id, 32u);
+                        if (matched_tok_len == 0u) {
+                            memcpy(matched_tok, tok, (size_t)tok_len);
+                            matched_tok_len = (size_t)tok_len;
+                        }
                     }
                 }
             } else if (op == 0x02u) {
@@ -1224,6 +1458,13 @@ static int firl_v3_handle_frame(
                         for (uint8_t ai = 0; ai < nargs; ai++) {
                             args[ai] = firl_rd64_le(pt + tail_off + 5u + (size_t)ai * 8u);
                         }
+                        const uint8_t *rl_tok = (matched_tok_len > 0u) ? matched_tok : tok;
+                        size_t rl_tok_len = (matched_tok_len > 0u) ? matched_tok_len : (size_t)tok_len;
+                        if (!firl_rpc_check_and_record(rpc_lim, client_ip, rl_tok, rl_tok_len,
+                                                       fn_id, args, nargs)) {
+                            resp_pt[0] = 0x05u; /* RATE_LIMITED */
+                            resp_pt_len = 1u;
+                        } else {
                         int erc = fir_enclave_exec(enclave_store, bin_id, fn_id, args, (uint32_t)nargs, &ret_val);
                         if (erc == 0) {
                             resp_pt[0] = 0x00u; /* OK */
@@ -1238,6 +1479,7 @@ static int firl_v3_handle_frame(
                         } else {
                             resp_pt[0] = 0x04u; /* BAD_REQUEST */
                             resp_pt_len = 1u;
+                        }
                         }
                     }
                 }
@@ -1265,6 +1507,32 @@ static int firl_v3_handle_frame(
             }
             dyn_pt[0] = 0x00u;
             memcpy(dyn_pt + 1u, stream_entry->payload, stream_entry->payload_len);
+            if (stream_entry->meta && stream_entry->meta_len > 0u) {
+                FirWmMeta wm_meta;
+                uint8_t wm_tag[32];
+                memset(&wm_meta, 0, sizeof(wm_meta));
+                memset(wm_tag, 0, sizeof(wm_tag));
+                int wm_ok = 0;
+                if (master_key &&
+                    fir_wm_decode_native_meta(stream_entry->meta, stream_entry->meta_len, &wm_meta) == 0 &&
+                    wm_meta.valid) {
+                    fir_wm_derive_tag(master_key, stream_bin_id,
+                                      (const char *)matched_tok, matched_tok_len, wm_tag);
+                    if (fir_wm_stamp_native_blob(dyn_pt + 1u, stream_entry->payload_len,
+                                                 &wm_meta, wm_tag) == 0) {
+                        wm_ok = 1;
+                    }
+                }
+                fir_2fa_memzero(wm_tag, sizeof(wm_tag));
+                fir_2fa_memzero(&wm_meta, sizeof(wm_meta));
+                if (!wm_ok) {
+                    fir_2fa_memzero(dyn_pt, pt_total);
+                    free(dyn_pt);
+                    fir_2fa_memzero(dyn_frame, frame_total);
+                    free(dyn_frame);
+                    goto done;
+                }
+            }
             int seal_rc = fir_aead_seal(okm + 32u, resp_nonce, resp_aad, 37u,
                                         dyn_pt, pt_total,
                                         dyn_frame + 18u, dyn_frame + 18u + pt_total);
@@ -1343,6 +1611,8 @@ done:
     fir_2fa_memzero(resp_ct, sizeof(resp_ct));
     fir_2fa_memzero(resp_tag, sizeof(resp_tag));
     fir_2fa_memzero(k_bin, sizeof(k_bin));
+    fir_2fa_memzero(matched_tok, sizeof(matched_tok));
+    fir_2fa_memzero(stream_bin_id, sizeof(stream_bin_id));
     fir_2fa_memzero(args, sizeof(args));
     fir_2fa_memzero(&ret_val, sizeof(ret_val));
     return rc;
@@ -1358,8 +1628,9 @@ static void firl_serve_print_usage(FILE *out, const char *prog) {
         "[--lease-bundle <file.firbin>] [--lease-dir <dir>] [--allow-static-key-lease] "
         "[--enclave <file.firsrv>] [--enclave-dir <dir>] "
         "[--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] "
-        "[--max-requests N] [--rate-limit N]\n"
-        "  --allow-fn <u32>: restrict RPC to listed fn_id(s) (intersection with public exports)\n",
+        "[--max-requests N] [--rate-limit N] [--rpc-rate-limit N]\n"
+        "  --allow-fn <u32>: restrict RPC to listed fn_id(s) (intersection with public exports)\n"
+        "  --rpc-rate-limit N: max enclave RPC calls per 10s per account/IP (default 20, 0 disables)\n",
         prog);
 }
 
@@ -1381,6 +1652,8 @@ static int cmd_firl_serve(int argc, char **argv) {
     int allow_static_key_lease = 0;
     long max_requests = 0;
     long rate_limit = 30;
+    long rpc_rate_limit = 20;
+    FirlRpcAcctLimiter *rpc_lim = NULL;
     int have_enclave_opt = 0;
     int have_lease_opt = 0;
     const char *enclave_files[64];
@@ -1539,6 +1812,9 @@ static int cmd_firl_serve(int argc, char **argv) {
             (void)argv[++i]; /* Accepted as a harmless compatibility option. */
         } else if (strcmp(argv[i], "--rate-limit") == 0 && i + 1 < argc) {
             rate_limit = strtol(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--rpc-rate-limit") == 0 && i + 1 < argc) {
+            rpc_rate_limit = strtol(argv[++i], NULL, 10);
+            if (rpc_rate_limit < 0) rpc_rate_limit = 0;
         } else if (strcmp(argv[i], "--require-nonce") == 0) {
             /* Accepted as a harmless no-op; X25519 AEAD V3 is always enforced. */
         } else if (strcmp(argv[i], "--allow-legacy-lease") == 0) {
@@ -1648,7 +1924,8 @@ static int cmd_firl_serve(int argc, char **argv) {
         memset(&tok_st, 0, sizeof(tok_st));
         if (firl_auth_scan_file(auth_cfg.tokens_file, NULL, 0u, NULL, auth_cfg.allow_unbound,
                                 &file_token_count, &file_has_wildcard,
-                                &file_has_unbound, &file_has_malformed, &tok_st) < 0) {
+                                &file_has_unbound, &file_has_malformed, &tok_st,
+                                NULL, 0u, NULL) < 0) {
             fprintf(stderr, "firl-serve: failed to read --user-tokens-file: %s\n", auth_cfg.tokens_file);
             exit_rc = 2;
             goto cleanup;
@@ -1848,11 +2125,13 @@ static int cmd_firl_serve(int argc, char **argv) {
         goto cleanup;
     }
 
+    rpc_lim = (FirlRpcAcctLimiter *)calloc(1u, sizeof(FirlRpcAcctLimiter));
     conns = (FirlConn *)calloc(FIRL_MAX_CONNS, sizeof(FirlConn));
-    if (!conns || firl_set_nonblock(srv) != 0) {
+    if (!rpc_lim || !conns || firl_set_nonblock(srv) != 0) {
         exit_rc = 1;
         goto cleanup;
     }
+    rpc_lim->rpc_rate_limit = rpc_rate_limit;
     for (int i = 0; i < FIRL_MAX_CONNS; i++) {
         conns[i].fd = -1;
     }
@@ -2056,9 +2335,11 @@ static int cmd_firl_serve(int argc, char **argv) {
                 size_t resp_len = 0u;
                 int hrc = firl_v3_handle_frame(
                     frame_copy, frame_len,
+                    c->client_ip,
                     srv_priv, srv_pub,
                     has_master_key ? master_key : NULL,
                     &auth_cfg,
+                    rpc_lim,
                     &enclave_store,
                     &stream_store,
                     allow_static_key_lease,
@@ -2097,6 +2378,10 @@ cleanup:
         free(conns);
     }
     free(rl_ring);
+    if (rpc_lim) {
+        fir_2fa_memzero(rpc_lim, sizeof(*rpc_lim));
+        free(rpc_lim);
+    }
     if (srv >= 0) close(srv);
     fir_stream_store_free(&stream_store);
     fir_enclave_store_free(&enclave_store);
@@ -2114,6 +2399,150 @@ cleanup:
 /* =========================================================================
  * FIR3 AEAD Runner C11 Emitter (--external-key and --fir-lease V3)
  * ========================================================================= */
+
+static void firl_emit_raw_runner_runtime_c(FILE *f) {
+    fputs(fir_shield_raw_syscalls_c(), f);
+    fprintf(f,
+        "#ifndef FIR_RAW_MMAP_DEFINED\n"
+        "#define FIR_RAW_MMAP_DEFINED 1\n"
+        "#if defined(__linux__) && defined(__x86_64__)\n"
+        "#define FIR_SYS_mmap     9L\n"
+        "#define FIR_SYS_mprotect 10L\n"
+        "#define FIR_SYS_munmap   11L\n"
+        "static inline void *fir_raw_mmap(void *_a, size_t _n, int _p, int _fl, int _fd, long _off) {\n"
+        "    long _r = fir_sys6(FIR_SYS_mmap, (long)(uintptr_t)_a, (long)_n, (long)_p, (long)_fl, (long)_fd, _off);\n"
+        "    if (_r < 0 && _r > -4096) return MAP_FAILED;\n"
+        "    return (void *)(uintptr_t)_r;\n"
+        "}\n"
+        "static inline int fir_raw_mprotect(void *_a, size_t _n, int _p) {\n"
+        "    long _r = fir_sys3(FIR_SYS_mprotect, (long)(uintptr_t)_a, (long)_n, (long)_p);\n"
+        "    return (_r < 0 && _r > -4096) ? -1 : 0;\n"
+        "}\n"
+        "static inline int fir_raw_munmap(void *_a, size_t _n) {\n"
+        "    long _r = fir_sys2(FIR_SYS_munmap, (long)(uintptr_t)_a, (long)_n);\n"
+        "    return (_r < 0 && _r > -4096) ? -1 : 0;\n"
+        "}\n"
+        "#else\n"
+        "static inline void *fir_raw_mmap(void *_a, size_t _n, int _p, int _fl, int _fd, long _off) {\n"
+        "    return mmap(_a, _n, _p, _fl, _fd, (off_t)_off);\n"
+        "}\n"
+        "static inline int fir_raw_mprotect(void *_a, size_t _n, int _p) {\n"
+        "    return mprotect(_a, _n, _p);\n"
+        "}\n"
+        "static inline int fir_raw_munmap(void *_a, size_t _n) {\n"
+        "    return munmap(_a, _n);\n"
+        "}\n"
+        "#endif\n"
+        "#endif\n\n"
+        "extern char **environ;\n\n"
+        "static int fir_runner_antidebug_ok(int _allow_eacces) {\n"
+        "#ifdef __linux__\n"
+        "    {\n"
+        "        const char p1[] = {'L','D','_','P','R','E','L','O','A','D','='};\n"
+        "        const char p2[] = {'L','D','_','A','U','D','I','T','='};\n"
+        "        /* 1a. Direct in-process environ check (immune to PR_SET_DUMPABLE EACCES) */\n"
+        "        if (environ) {\n"
+        "            for (char **ep = environ; *ep != NULL; ep++) {\n"
+        "                const char *e = *ep;\n"
+        "                size_t el = strlen(e);\n"
+        "                if ((el > 11u && memcmp(e, p1, 11u) == 0) ||\n"
+        "                    (el > 9u && memcmp(e, p2, 9u) == 0)) {\n"
+        "                    return 0;\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "        /* 1b. Raw syscall /proc/self/environ scan (immune to LD_PRELOAD libc hooks) */\n"
+        "        const char epath[] = {'/','p','r','o','c','/','s','e','l','f','/','e','n','v','i','r','o','n',0};\n"
+        "        long fd = fir_raw_openat(-100, epath, 0, 0);\n"
+        "        if (fd < 0) {\n"
+        "            if (!(_allow_eacces && fd == -13L)) return 0;\n"
+        "        } else {\n"
+        "            char buf[2048];\n"
+        "            char pfx[16];\n"
+        "            size_t pfx_len = 0u;\n"
+        "            int bad = 0;\n"
+        "            for (;;) {\n"
+        "                long nr = fir_raw_read((int)fd, buf, sizeof(buf));\n"
+        "                if (nr == -4L) continue;\n"
+        "                if (nr <= 0) break;\n"
+        "                for (long i = 0; i < nr; i++) {\n"
+        "                    char ch = buf[i];\n"
+        "                    if (ch == '\\0') {\n"
+        "                        if ((pfx_len > 11u && memcmp(pfx, p1, 11u) == 0) ||\n"
+        "                            (pfx_len > 9u && memcmp(pfx, p2, 9u) == 0)) {\n"
+        "                            bad = 1;\n"
+        "                        }\n"
+        "                        pfx_len = 0u;\n"
+        "                    } else if (pfx_len < sizeof(pfx)) {\n"
+        "                        pfx[pfx_len++] = ch;\n"
+        "                    }\n"
+        "                }\n"
+        "                if (bad) break;\n"
+        "            }\n"
+        "            if ((pfx_len > 11u && memcmp(pfx, p1, 11u) == 0) ||\n"
+        "                (pfx_len > 9u && memcmp(pfx, p2, 9u) == 0)) {\n"
+        "                bad = 1;\n"
+        "            }\n"
+        "            (void)fir_raw_close((int)fd);\n"
+        "            if (bad) return 0;\n"
+        "        }\n"
+        "    }\n"
+        "    /* 2. Raw syscall /proc/self/status scan for TracerPid != 0 */\n"
+        "    {\n"
+        "        const char sp[] = {'/','p','r','o','c','/','s','e','l','f','/','s','t','a','t','u','s',0};\n"
+        "        const char tp[] = {'T','r','a','c','e','r','P','i','d',':'};\n"
+        "        long fd = fir_raw_openat(-100, sp, 0, 0);\n"
+        "        if (fd >= 0) {\n"
+        "            char sbuf[4096];\n"
+        "            size_t got = 0u;\n"
+        "            while (got + 1u < sizeof(sbuf)) {\n"
+        "                long nr = fir_raw_read((int)fd, sbuf + got, sizeof(sbuf) - 1u - got);\n"
+        "                if (nr == -4L) continue;\n"
+        "                if (nr <= 0) break;\n"
+        "                got += (size_t)nr;\n"
+        "            }\n"
+        "            (void)fir_raw_close((int)fd);\n"
+        "            sbuf[got] = '\\0';\n"
+        "            size_t pos = 0u;\n"
+        "            while (pos < got) {\n"
+        "                size_t ls = pos;\n"
+        "                while (pos < got && sbuf[pos] != '\\n') pos++;\n"
+        "                size_t le = pos;\n"
+        "                if (pos < got && sbuf[pos] == '\\n') pos++;\n"
+        "                if (le - ls >= 10u && memcmp(sbuf + ls, tp, 10u) == 0) {\n"
+        "                    size_t q = ls + 10u;\n"
+        "                    while (q < le && (sbuf[q] == ' ' || sbuf[q] == '\\t')) q++;\n"
+        "                    long pid = 0;\n"
+        "                    while (q < le && sbuf[q] >= '0' && sbuf[q] <= '9') {\n"
+        "                        pid = pid * 10 + (long)(sbuf[q] - '0');\n"
+        "                        q++;\n"
+        "                    }\n"
+        "                    if (pid != 0) return 0;\n"
+        "                    break;\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "#else\n"
+        "    (void)_allow_eacces;\n"
+        "#endif\n"
+        "    return 1;\n"
+        "}\n\n"
+        "static void __attribute__((constructor)) fir_harden_nodump(void) {\n"
+        "    /* Check raw /proc/self/environ + /proc/self/status BEFORE PR_SET_DUMPABLE=0 restricts /proc/self/environ */\n"
+        "    if (!fir_runner_antidebug_ok(0)) {\n"
+        "        fir_raw_exit_group(9);\n"
+        "    }\n"
+        "    struct rlimit rl = { 0, 0 };\n"
+        "    (void)fir_raw_setrlimit((long)RLIMIT_CORE, &rl);\n"
+        "#ifdef __linux__\n"
+        "#ifdef PR_SET_DUMPABLE\n"
+        "    (void)fir_raw_prctl((long)PR_SET_DUMPABLE, 0L, 0L, 0L, 0L);\n"
+        "#endif\n"
+        "#endif\n"
+        "}\n\n"
+    );
+}
 
 static void firl_emit_byte_array(FILE *f, const char *name, const uint8_t *data, size_t len) {
     fprintf(f, "static const uint8_t %s[%zu] = {\n", name, len);
@@ -2136,7 +2565,8 @@ static int firl_write_fir3_runner_c(
     const uint8_t server_pub[32],
     const char *lease_host,
     uint16_t lease_port,
-    int print_result
+    int print_result,
+    int is_pic_polyvm
 ) {
     int cfd = open(c_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (cfd < 0) {
@@ -2179,16 +2609,8 @@ static int firl_write_fir3_runner_c(
         "#ifndef MAP_ANONYMOUS\n"
         "#define MAP_ANONYMOUS MAP_ANON\n"
         "#endif\n"
-        "static void __attribute__((constructor)) fir_harden_nodump(void) {\n"
-        "    struct rlimit rl = { 0, 0 };\n"
-        "    (void)setrlimit(RLIMIT_CORE, &rl);\n"
-        "#ifdef __linux__\n"
-        "#ifdef PR_SET_DUMPABLE\n"
-        "    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);\n"
-        "#endif\n"
-        "#endif\n"
-        "}\n\n"
     );
+    firl_emit_raw_runner_runtime_c(f);
 
     if (fir_emit_x25519_aead_c(f) != 0) {
         fclose(f);
@@ -2355,6 +2777,9 @@ static int firl_write_fir3_runner_c(
 
     fprintf(f,
         "int main(void) {\n"
+        "    if (!fir_runner_antidebug_ok(1)) {\n"
+        "        fir_raw_exit_group(9);\n"
+        "    }\n"
         "    uint8_t k_bin[32];\n"
         "    if (!fir3_obtain_key(k_bin)) {\n"
         "        _fx_memzero(k_bin, sizeof(k_bin));\n"
@@ -2363,8 +2788,8 @@ static int firl_write_fir3_runner_c(
         "    size_t plen = sizeof(FIR3_CT);\n"
         "    size_t map_len = (plen + 4095u) & ~((size_t)4095u);\n"
         "    if (map_len == 0u) map_len = 4096u;\n"
-        "    uint8_t *code = (uint8_t *)mmap(NULL, map_len, PROT_READ | PROT_WRITE,\n"
-        "                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);\n"
+        "    uint8_t *code = (uint8_t *)fir_raw_mmap(NULL, map_len, PROT_READ | PROT_WRITE,\n"
+        "                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);\n"
         "    if (code == MAP_FAILED) {\n"
         "        _fx_memzero(k_bin, sizeof(k_bin));\n"
         "        return 1;\n"
@@ -2374,31 +2799,50 @@ static int firl_write_fir3_runner_c(
         "    _fx_memzero(k_bin, sizeof(k_bin));\n"
         "    if (dec_rc != 0) {\n"
         "        _fx_memzero(code, plen);\n"
-        "        munmap(code, map_len);\n"
+        "        fir_raw_munmap(code, map_len);\n"
         "        return %d;\n"
         "    }\n"
-        "    if (mprotect(code, map_len, PROT_READ | PROT_EXEC) != 0) {\n"
+        "    if (!fir_runner_antidebug_ok(1)) {\n"
         "        _fx_memzero(code, plen);\n"
-        "        munmap(code, map_len);\n"
+        "        fir_raw_munmap(code, map_len);\n"
+        "        fir_raw_exit_group(9);\n"
+        "    }\n"
+        "    if (fir_raw_mprotect(code, map_len, PROT_READ | PROT_EXEC) != 0) {\n"
+        "        _fx_memzero(code, plen);\n"
+        "        fir_raw_munmap(code, map_len);\n"
         "        return 1;\n"
-        "    }\n"
-        "    uint64_t ret_rax = 0, ret_rdx = 0;\n"
-        "    uint64_t dummy_ctx[8] = {0};\n"
-        "    __asm__ volatile(\n"
-        "        \"mov %%[ctx], %%%%r12\\n\\t\"\n"
-        "        \"call *%%[fn]\\n\\t\"\n"
-        "        : \"=a\"(ret_rax), \"=d\"(ret_rdx)\n"
-        "        : [fn] \"r\"(code), [ctx] \"r\"(dummy_ctx)\n"
-        "        : \"rcx\", \"rsi\", \"rdi\", \"r8\", \"r9\", \"r10\", \"r11\", \"r12\", \"memory\", \"cc\"\n"
-        "    );\n"
-        "    if (mprotect(code, map_len, PROT_READ | PROT_WRITE) == 0) {\n"
-        "        _fx_memzero(code, plen);\n"
-        "    }\n"
-        "    _fx_memzero(dummy_ctx, sizeof(dummy_ctx));\n"
-        "    munmap(code, map_len);\n"
-        "    if (ret_rdx != 0) return 6;\n",
+        "    }\n",
         lease_mode ? 4 : 5
     );
+    if (is_pic_polyvm) {
+        fprintf(f,
+            "    uint64_t (*_fir_entry_fn)(void) = NULL;\n"
+            "    memcpy(&_fir_entry_fn, &code, sizeof(_fir_entry_fn));\n"
+            "    uint64_t ret_rax = _fir_entry_fn();\n"
+            "    if (fir_raw_mprotect(code, map_len, PROT_READ | PROT_WRITE) == 0) {\n"
+            "        _fx_memzero(code, plen);\n"
+            "    }\n"
+            "    fir_raw_munmap(code, map_len);\n"
+        );
+    } else {
+        fprintf(f,
+            "    uint64_t ret_rax = 0, ret_rdx = 0;\n"
+            "    uint64_t dummy_ctx[8] = {0};\n"
+            "    __asm__ volatile(\n"
+            "        \"mov %%[ctx], %%%%r12\\n\\t\"\n"
+            "        \"call *%%[fn]\\n\\t\"\n"
+            "        : \"=a\"(ret_rax), \"=d\"(ret_rdx)\n"
+            "        : [fn] \"r\"(code), [ctx] \"r\"(dummy_ctx)\n"
+            "        : \"rcx\", \"rsi\", \"rdi\", \"r8\", \"r9\", \"r10\", \"r11\", \"r12\", \"memory\", \"cc\"\n"
+            "    );\n"
+            "    if (fir_raw_mprotect(code, map_len, PROT_READ | PROT_WRITE) == 0) {\n"
+            "        _fx_memzero(code, plen);\n"
+            "    }\n"
+            "    _fx_memzero(dummy_ctx, sizeof(dummy_ctx));\n"
+            "    fir_raw_munmap(code, map_len);\n"
+            "    if (ret_rdx != 0) return 6;\n"
+        );
+    }
     if (print_result) {
         fprintf(f,
             "    printf(\"%%llu\\n\", (unsigned long long)ret_rax);\n"
@@ -2431,7 +2875,8 @@ static int firl_write_fir4_stream_runner_c(
     const uint8_t server_pub[32],
     const char *lease_host,
     uint16_t lease_port,
-    int print_result
+    int print_result,
+    int is_pic_polyvm
 ) {
     int cfd = open(c_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (cfd < 0) {
@@ -2468,16 +2913,8 @@ static int firl_write_fir4_stream_runner_c(
         "#ifndef MAP_ANONYMOUS\n"
         "#define MAP_ANONYMOUS MAP_ANON\n"
         "#endif\n"
-        "static void __attribute__((constructor)) fir_harden_nodump(void) {\n"
-        "    struct rlimit rl = { 0, 0 };\n"
-        "    (void)setrlimit(RLIMIT_CORE, &rl);\n"
-        "#ifdef __linux__\n"
-        "#ifdef PR_SET_DUMPABLE\n"
-        "    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);\n"
-        "#endif\n"
-        "#endif\n"
-        "}\n\n"
     );
+    firl_emit_raw_runner_runtime_c(f);
 
     if (fir_emit_x25519_aead_c(f) != 0) {
         fclose(f);
@@ -2611,8 +3048,8 @@ static int firl_write_fir4_stream_runner_c(
         "    size_t plen = rct_len - 1u;\n"
         "    size_t map_len = (plen + 4095u) & ~((size_t)4095u);\n"
         "    if (map_len == 0u) map_len = 4096u;\n"
-        "    uint8_t *code = (uint8_t *)mmap(NULL, map_len, PROT_READ | PROT_WRITE,\n"
-        "                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);\n"
+        "    uint8_t *code = (uint8_t *)fir_raw_mmap(NULL, map_len, PROT_READ | PROT_WRITE,\n"
+        "                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);\n"
         "    if (code == MAP_FAILED) goto out;\n"
         "    memcpy(code, rpt + 1u, plen);\n"
         "    _fx_memzero(rpt, rct_len); free(rpt); rpt = NULL; rct_len = 0u;\n"
@@ -2631,34 +3068,56 @@ static int firl_write_fir4_stream_runner_c(
         "    return ok;\n"
         "}\n\n"
         "int main(void) {\n"
+        "    if (!fir_runner_antidebug_ok(1)) {\n"
+        "        fir_raw_exit_group(9);\n"
+        "    }\n"
         "    uint8_t *code = NULL;\n"
         "    size_t plen = 0u, map_len = 0u;\n"
         "    if (!fir4_stream_payload(&code, &plen, &map_len)) {\n"
         "        return 5;\n"
         "    }\n"
-        "    if (mprotect(code, map_len, PROT_READ | PROT_EXEC) != 0) {\n"
+        "    if (!fir_runner_antidebug_ok(1)) {\n"
         "        _fx_memzero(code, plen);\n"
-        "        munmap(code, map_len);\n"
+        "        fir_raw_munmap(code, map_len);\n"
+        "        fir_raw_exit_group(9);\n"
+        "    }\n"
+        "    if (fir_raw_mprotect(code, map_len, PROT_READ | PROT_EXEC) != 0) {\n"
+        "        _fx_memzero(code, plen);\n"
+        "        fir_raw_munmap(code, map_len);\n"
         "        return 1;\n"
-        "    }\n"
-        "    uint64_t ret_rax = 0, ret_rdx = 0;\n"
-        "    uint64_t dummy_ctx[8] = {0};\n"
-        "    __asm__ volatile(\n"
-        "        \"mov %%[ctx], %%%%r12\\n\\t\"\n"
-        "        \"call *%%[fn]\\n\\t\"\n"
-        "        : \"=a\"(ret_rax), \"=d\"(ret_rdx)\n"
-        "        : [fn] \"r\"(code), [ctx] \"r\"(dummy_ctx)\n"
-        "        : \"rcx\", \"rsi\", \"rdi\", \"r8\", \"r9\", \"r10\", \"r11\", \"r12\", \"memory\", \"cc\"\n"
-        "    );\n"
-        "    if (mprotect(code, map_len, PROT_READ | PROT_WRITE) == 0) {\n"
-        "        _fx_memzero(code, plen);\n"
-        "    }\n"
-        "    _fx_memzero(dummy_ctx, sizeof(dummy_ctx));\n"
-        "    munmap(code, map_len);\n"
-        "    if (ret_rdx != 0) return 6;\n",
+        "    }\n",
         lease_host,
         (unsigned)lease_port
     );
+    if (is_pic_polyvm) {
+        fprintf(f,
+            "    uint64_t (*_fir_entry_fn)(void) = NULL;\n"
+            "    memcpy(&_fir_entry_fn, &code, sizeof(_fir_entry_fn));\n"
+            "    uint64_t ret_rax = _fir_entry_fn();\n"
+            "    if (fir_raw_mprotect(code, map_len, PROT_READ | PROT_WRITE) == 0) {\n"
+            "        _fx_memzero(code, plen);\n"
+            "    }\n"
+            "    fir_raw_munmap(code, map_len);\n"
+        );
+    } else {
+        fprintf(f,
+            "    uint64_t ret_rax = 0, ret_rdx = 0;\n"
+            "    uint64_t dummy_ctx[8] = {0};\n"
+            "    __asm__ volatile(\n"
+            "        \"mov %%[ctx], %%%%r12\\n\\t\"\n"
+            "        \"call *%%[fn]\\n\\t\"\n"
+            "        : \"=a\"(ret_rax), \"=d\"(ret_rdx)\n"
+            "        : [fn] \"r\"(code), [ctx] \"r\"(dummy_ctx)\n"
+            "        : \"rcx\", \"rsi\", \"rdi\", \"r8\", \"r9\", \"r10\", \"r11\", \"r12\", \"memory\", \"cc\"\n"
+            "    );\n"
+            "    if (fir_raw_mprotect(code, map_len, PROT_READ | PROT_WRITE) == 0) {\n"
+            "        _fx_memzero(code, plen);\n"
+            "    }\n"
+            "    _fx_memzero(dummy_ctx, sizeof(dummy_ctx));\n"
+            "    fir_raw_munmap(code, map_len);\n"
+            "    if (ret_rdx != 0) return 6;\n"
+        );
+    }
     if (print_result) {
         fprintf(f,
             "    printf(\"%%llu\\n\", (unsigned long long)ret_rax);\n"
@@ -2681,16 +3140,21 @@ static int firl_write_fir4_stream_runner_c(
     return 0;
 }
 
-/* Compile input .jud/.jds/.jjs to x86-64 native code via pure JUDECCA compiler,
- * also returning bin_id = SHA-256(raw_in_bytes || 16B urandom). */
+/* Compile input .jud/.jds/.jjs to PIC Poly-VM v4 flat blob (falling back to native backend
+ * only if PIC Poly-VM cannot compile the program), also returning bin_id = SHA-256(raw_in || 16B urandom). */
 static int firl_compile_native_payload(
     const char *in_path,
+    const uint8_t *seed32_opt,
     uint8_t **plain_out,
     size_t *plain_len_out,
-    uint8_t bin_id_out[32]
+    uint8_t bin_id_out[32],
+    FirWmMeta *wm_out,
+    int *is_pic_polyvm_out
 ) {
     *plain_out = NULL;
     *plain_len_out = 0u;
+    if (wm_out) memset(wm_out, 0, sizeof(*wm_out));
+    if (is_pic_polyvm_out) *is_pic_polyvm_out = 0;
 
     size_t src_len = 0;
     uint8_t *src = read_entire_file(in_path, &src_len);
@@ -2719,6 +3183,42 @@ static int firl_compile_native_payload(
         }
     }
 
+    uint8_t eff_seed32[32];
+    memset(eff_seed32, 0, sizeof(eff_seed32));
+    if (seed32_opt != NULL) {
+        memcpy(eff_seed32, seed32_opt, 32u);
+    } else if (g_fir_shield_seed_set) {
+        memcpy(eff_seed32, g_fir_shield_seed, 32u);
+    } else {
+        if (fir_2fa_urandom(eff_seed32, sizeof(eff_seed32)) != 0) {
+            fprintf(stderr, "error: failed to read random Poly-VM seed from /dev/urandom\n");
+            free(src);
+            return -1;
+        }
+    }
+
+    FirWmMeta local_wm;
+    memset(&local_wm, 0, sizeof(local_wm));
+    if (fir_compile_pic_polyvm_blob((const char *)src, src_len, eff_seed32,
+                                    plain_out, plain_len_out, &local_wm) == 0 &&
+        *plain_out != NULL && *plain_len_out > 0u) {
+        fir_2fa_memzero(eff_seed32, sizeof(eff_seed32));
+        if (wm_out) *wm_out = local_wm;
+        if (is_pic_polyvm_out) *is_pic_polyvm_out = 1;
+        fir_2fa_memzero(&local_wm, sizeof(local_wm));
+        free(src);
+        return 0;
+    }
+    fir_2fa_memzero(eff_seed32, sizeof(eff_seed32));
+    fir_2fa_memzero(&local_wm, sizeof(local_wm));
+    if (*plain_out) {
+        fir_2fa_memzero(*plain_out, *plain_len_out);
+        free(*plain_out);
+        *plain_out = NULL;
+        *plain_len_out = 0u;
+    }
+    fprintf(stderr, "note: PIC Poly-VM compilation fell back to native backend for %s\n", in_path);
+
     if (compile_source_bytes((void *)judecca_fn_compile_program_native, src, src_len, plain_out, plain_len_out) != 0) {
         uint8_t *adapted = NULL;
         size_t adapted_len = 0;
@@ -2740,6 +3240,43 @@ static int firl_compile_native_payload(
         return -1;
     }
     return 0;
+}
+
+static int firl_require_key_sink(const char *key_out_path, int print_key_unsafe) {
+    if ((key_out_path && key_out_path[0]) || print_key_unsafe) {
+        return 0;
+    }
+    fprintf(stderr,
+        "error: refusing to print secret key to stderr; pass --key-out <path> (writes mode 0600 file), "
+        "or --print-key-unsafe for local interactive debugging\n");
+    return -1;
+}
+
+static int firl_emit_secret_checked(
+    const char *key_out_path,
+    int print_key_unsafe,
+    const char *key_name,
+    const uint8_t key32[32]
+) {
+    char hex64[65];
+    memset(hex64, 0, sizeof(hex64));
+    if (fir_2fa_hex_encode(key32, 32u, hex64, sizeof(hex64)) != 0) {
+        fir_2fa_memzero(hex64, sizeof(hex64));
+        return -1;
+    }
+    int rc = 0;
+    if (key_out_path && key_out_path[0]) {
+        rc = firl_write_secret_file(key_out_path, key_name, hex64);
+    } else if (print_key_unsafe) {
+        fprintf(stderr, "[warning] --print-key-unsafe enabled: secret written to stderr\n");
+        fprintf(stderr, "%s=%s\n", key_name, hex64);
+        fflush(stderr);
+        rc = 0;
+    } else {
+        rc = -1;
+    }
+    fir_2fa_memzero(hex64, sizeof(hex64));
+    return rc;
 }
 
 /* =========================================================================
@@ -2781,6 +3318,7 @@ static int cmd_build_fir(int argc, char **argv) {
     int print_result = 0;
     int fir_shield = 0;
     int allow_experimental_stub = 0;
+    int print_key_unsafe = 0;
 
     uint8_t key32[32];
     uint8_t k_bin[32];
@@ -2823,6 +3361,8 @@ static int cmd_build_fir(int argc, char **argv) {
             fir_shield = 1;
         } else if (strcmp(argv[i], "--allow-experimental-stub") == 0) {
             allow_experimental_stub = 1;
+        } else if (strcmp(argv[i], "--print-key-unsafe") == 0) {
+            print_key_unsafe = 1;
         } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
             out_path = argv[++i];
         } else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
@@ -2988,6 +3528,10 @@ static int cmd_build_fir(int argc, char **argv) {
                             firl_derive_enclave_sign_key(key32, enclave_sign_key);
                             fir_2fa_memzero(key32, sizeof(key32));
                         } else {
+                            if (firl_require_key_sink(key_out_path, print_key_unsafe) != 0) {
+                                exit_rc = 2;
+                                goto cleanup;
+                            }
                             firl_fill_random(enclave_sign_key, sizeof(enclave_sign_key));
                             generated_enclave_sign_key = 1;
                         }
@@ -3019,32 +3563,28 @@ static int cmd_build_fir(int argc, char **argv) {
                 );
                 firl_wipe_and_unlink(tmp_client_c);
                 rmdir(tmp_dir);
-                if (brc == 0 && generated_enclave_sign_key) {
-                    char esk_hex[65];
-                    if (fir_2fa_hex_encode(enclave_sign_key, sizeof(enclave_sign_key),
-                                           esk_hex, sizeof(esk_hex)) == 0) {
-                        if (key_out_path && key_out_path[0]) {
-                            if (firl_write_secret_file(key_out_path, "FIRL_ENCLAVE_KEY_HEX", esk_hex) != 0) {
-                                fir_2fa_memzero(esk_hex, sizeof(esk_hex));
-                                fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
-                                exit_rc = 1;
-                                goto cleanup;
-                            }
-                        } else {
-                            fprintf(stderr, "FIRL_ENCLAVE_KEY_HEX=%s\n", esk_hex);
-                            fprintf(stderr, "(hint: pass --key-out <file> to keep secrets out of CI logs)\n");
-                            fflush(stderr);
-                        }
-                    }
-                    fir_2fa_memzero(esk_hex, sizeof(esk_hex));
-                }
-                fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
                 if (brc != 0) {
+                    fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
                     exit_rc = 1;
                     goto cleanup;
                 }
                 exit_rc = fir_emit_wasm_web_enclave(web_out_dir, out_path, bin_id, web_rpc_url);
-                if (exit_rc == 0) {
+                if (exit_rc != 0) {
+                    firl_wipe_and_unlink(enclave_out);
+                    fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+                    goto cleanup;
+                }
+                if (generated_enclave_sign_key) {
+                    if (firl_emit_secret_checked(key_out_path, print_key_unsafe,
+                                                 "FIRL_ENCLAVE_KEY_HEX", enclave_sign_key) != 0) {
+                        firl_wipe_and_unlink(enclave_out);
+                        fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+                        exit_rc = 1;
+                        goto cleanup;
+                    }
+                }
+                fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+                {
                     char bin_id_hex[65];
                     if (fir_2fa_hex_encode(bin_id, sizeof(bin_id), bin_id_hex, sizeof(bin_id_hex)) == 0) {
                         fprintf(stderr, "bin_id=%s\n", bin_id_hex);
@@ -3266,6 +3806,11 @@ static int cmd_build_fir(int argc, char **argv) {
                         firl_derive_enclave_sign_key(key32, enclave_sign_key);
                         fir_2fa_memzero(key32, sizeof(key32));
                     } else {
+                        if (firl_require_key_sink(key_out_path, print_key_unsafe) != 0) {
+                            rmdir(tmp_dir);
+                            exit_rc = 2;
+                            goto cleanup;
+                        }
                         firl_fill_random(enclave_sign_key, sizeof(enclave_sign_key));
                         generated_enclave_sign_key = 1;
                     }
@@ -3285,29 +3830,8 @@ static int cmd_build_fir(int argc, char **argv) {
                 enclave_export,
                 enclave_sign_key
             );
-            if (brc == 0 && generated_enclave_sign_key) {
-                char esk_hex[65];
-                if (fir_2fa_hex_encode(enclave_sign_key, sizeof(enclave_sign_key),
-                                       esk_hex, sizeof(esk_hex)) == 0) {
-                    if (key_out_path && key_out_path[0]) {
-                        if (firl_write_secret_file(key_out_path, "FIRL_ENCLAVE_KEY_HEX", esk_hex) != 0) {
-                            fir_2fa_memzero(esk_hex, sizeof(esk_hex));
-                            fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
-                            firl_wipe_and_unlink(tmp_client_c);
-                            rmdir(tmp_dir);
-                            exit_rc = 1;
-                            goto cleanup;
-                        }
-                    } else {
-                        fprintf(stderr, "FIRL_ENCLAVE_KEY_HEX=%s\n", esk_hex);
-                        fprintf(stderr, "(hint: pass --key-out <file> to keep secrets out of CI logs)\n");
-                        fflush(stderr);
-                    }
-                }
-                fir_2fa_memzero(esk_hex, sizeof(esk_hex));
-            }
-            fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
             if (brc != 0) {
+                fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
                 firl_wipe_and_unlink(tmp_client_c);
                 rmdir(tmp_dir);
                 exit_rc = 1;
@@ -3333,7 +3857,24 @@ static int cmd_build_fir(int argc, char **argv) {
             int rc = run_process(cc_argv);
             firl_wipe_and_unlink(tmp_client_c);
             rmdir(tmp_dir);
-            exit_rc = (rc == 0) ? 0 : 1;
+            if (rc != 0) {
+                firl_wipe_and_unlink(enclave_out);
+                fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+                exit_rc = 1;
+                goto cleanup;
+            }
+            if (generated_enclave_sign_key) {
+                if (firl_emit_secret_checked(key_out_path, print_key_unsafe,
+                                             "FIRL_ENCLAVE_KEY_HEX", enclave_sign_key) != 0) {
+                    firl_wipe_and_unlink(enclave_out);
+                    firl_wipe_and_unlink(out_path);
+                    fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+                    exit_rc = 1;
+                    goto cleanup;
+                }
+            }
+            fir_2fa_memzero(enclave_sign_key, sizeof(enclave_sign_key));
+            exit_rc = 0;
             goto cleanup;
         }
 
@@ -3392,7 +3933,35 @@ static int cmd_build_fir(int argc, char **argv) {
             }
         }
 
-        if (firl_compile_native_payload(in_path, &plain_code, &plain_len, bin_id) != 0) {
+        if (!lease_mode) {
+            if (firl_require_key_sink(key_out_path, print_key_unsafe) != 0) {
+                exit_rc = 2;
+                goto cleanup;
+            }
+        }
+
+        uint8_t cli_seed32[32];
+        const uint8_t *seed32_ptr = NULL;
+        memset(cli_seed32, 0, sizeof(cli_seed32));
+        if (have_cli_seed && cli_seed_buf[0] != '\0') {
+            if (firl_parse_hex32_quiet(cli_seed_buf, strlen(cli_seed_buf), cli_seed32) != 0) {
+                fir_2fa_sha256_ctx sctx;
+                fir_2fa_sha256_init(&sctx);
+                fir_2fa_sha256_update(&sctx, (const uint8_t *)cli_seed_buf, strlen(cli_seed_buf));
+                fir_2fa_sha256_final(&sctx, cli_seed32);
+                fir_2fa_memzero(&sctx, sizeof(sctx));
+            }
+            seed32_ptr = cli_seed32;
+        }
+
+        FirWmMeta wm_meta;
+        memset(&wm_meta, 0, sizeof(wm_meta));
+        int is_pic_polyvm = 0;
+        int cprc = firl_compile_native_payload(in_path, seed32_ptr, &plain_code, &plain_len,
+                                               bin_id, &wm_meta, &is_pic_polyvm);
+        fir_2fa_memzero(cli_seed32, sizeof(cli_seed32));
+        if (cprc != 0) {
+            fir_2fa_memzero(&wm_meta, sizeof(wm_meta));
             exit_rc = 1;
             goto cleanup;
         }
@@ -3400,6 +3969,7 @@ static int cmd_build_fir(int argc, char **argv) {
         char bundle_path_buf[4096];
         bundle_path_buf[0] = '\0';
         const char *bundle_path = NULL;
+        int have_ext_key_to_emit = 0;
 
         if (lease_mode) {
             firl_derive_bin_key(key32, bin_id, k_bin);
@@ -3408,6 +3978,7 @@ static int cmd_build_fir(int argc, char **argv) {
                                            strlen(enclave_sign_key_hex_buf),
                                            enclave_sign_key) != 0) {
                     fprintf(stderr, "error: --enclave-sign-key-hex must be 64 hex characters\n");
+                    fir_2fa_memzero(&wm_meta, sizeof(wm_meta));
                     exit_rc = 2;
                     goto cleanup;
                 }
@@ -3416,6 +3987,7 @@ static int cmd_build_fir(int argc, char **argv) {
                 if (env_esk && env_esk[0] != '\0') {
                     if (firl_parse_hex32_quiet(env_esk, strlen(env_esk), enclave_sign_key) != 0) {
                         fprintf(stderr, "error: FIRL_ENCLAVE_KEY_HEX must be 64 hex characters\n");
+                        fir_2fa_memzero(&wm_meta, sizeof(wm_meta));
                         exit_rc = 2;
                         goto cleanup;
                     }
@@ -3432,14 +4004,31 @@ static int cmd_build_fir(int argc, char **argv) {
                 int bn = snprintf(bundle_path_buf, sizeof(bundle_path_buf), "%s.firbin", out_path);
                 if (bn <= 0 || (size_t)bn >= sizeof(bundle_path_buf)) {
                     fprintf(stderr, "error: default --lease-bundle-out path too long\n");
+                    fir_2fa_memzero(&wm_meta, sizeof(wm_meta));
                     exit_rc = 1;
                     goto cleanup;
                 }
                 bundle_path = bundle_path_buf;
             }
 
-            if (fir_stream_write_bundle(bundle_path, "FBN4", bin_id, k_bin, enclave_sign_key,
-                                        plain_code, plain_len) != 0) {
+            uint8_t meta_buf[FIR_WM_NATIVE_META_MAX_SIZE];
+            size_t meta_len = 0u;
+            memset(meta_buf, 0, sizeof(meta_buf));
+            if (wm_meta.valid) {
+                meta_len = fir_wm_encode_native_meta(&wm_meta, meta_buf, sizeof(meta_buf));
+                if (meta_len == 0u) {
+                    fprintf(stderr, "error: failed to encode native watermark metadata\n");
+                    fir_2fa_memzero(&wm_meta, sizeof(wm_meta));
+                    exit_rc = 1;
+                    goto cleanup;
+                }
+            }
+            int wrc = fir_stream_write_bundle_ex(bundle_path, "FBN5", bin_id, k_bin, enclave_sign_key,
+                                                 plain_code, plain_len,
+                                                 meta_len > 0u ? meta_buf : NULL, meta_len);
+            fir_2fa_memzero(meta_buf, sizeof(meta_buf));
+            fir_2fa_memzero(&wm_meta, sizeof(wm_meta));
+            if (wrc != 0) {
                 fprintf(stderr, "error: failed to write lease stream bundle '%s'\n", bundle_path);
                 exit_rc = 1;
                 goto cleanup;
@@ -3451,6 +4040,7 @@ static int cmd_build_fir(int argc, char **argv) {
             free(plain_code);
             plain_code = NULL;
         } else {
+            fir_2fa_memzero(&wm_meta, sizeof(wm_meta));
             if (has_input_key) {
                 firl_derive_ext_key(key32, bin_id, k_bin);
                 fir_2fa_memzero(key32, sizeof(key32));
@@ -3469,27 +4059,7 @@ static int cmd_build_fir(int argc, char **argv) {
                 exit_rc = 1;
                 goto cleanup;
             }
-            {
-                char ext_hex[65];
-                if (fir_2fa_hex_encode(k_bin, sizeof(k_bin), ext_hex, sizeof(ext_hex)) != 0) {
-                    fir_2fa_memzero(ext_hex, sizeof(ext_hex));
-                    exit_rc = 1;
-                    goto cleanup;
-                }
-                if (key_out_path && key_out_path[0]) {
-                    if (firl_write_secret_file(key_out_path, "FIR_EXEC_KEY", ext_hex) != 0) {
-                        fir_2fa_memzero(ext_hex, sizeof(ext_hex));
-                        exit_rc = 1;
-                        goto cleanup;
-                    }
-                } else {
-                    fprintf(stderr, "FIR_EXEC_KEY=%s\n", ext_hex);
-                    fprintf(stderr, "(hint: pass --key-out <file> to keep secrets out of CI logs)\n");
-                    fflush(stderr);
-                }
-                fir_2fa_memzero(ext_hex, sizeof(ext_hex));
-            }
-            fir_2fa_memzero(k_bin, sizeof(k_bin));
+            have_ext_key_to_emit = 1;
             fir_2fa_memzero(plain_code, plain_len);
             free(plain_code);
             plain_code = NULL;
@@ -3514,7 +4084,8 @@ static int cmd_build_fir(int argc, char **argv) {
                 server_pub,
                 lease_host,
                 lease_port,
-                print_result
+                print_result,
+                is_pic_polyvm
             );
         } else {
             emit_rc = firl_write_fir3_runner_c(
@@ -3528,7 +4099,8 @@ static int cmd_build_fir(int argc, char **argv) {
                 server_pub,
                 lease_host,
                 lease_port,
-                print_result
+                print_result,
+                is_pic_polyvm
             );
         }
         if (emit_rc != 0) {
@@ -3581,6 +4153,16 @@ static int cmd_build_fir(int argc, char **argv) {
         firl_wipe_and_unlink(tmp_c);
         rmdir(tmp_dir);
         if (rc == 0) {
+            if (have_ext_key_to_emit) {
+                if (firl_emit_secret_checked(key_out_path, print_key_unsafe,
+                                             "FIR_EXEC_KEY", k_bin) != 0) {
+                    firl_wipe_and_unlink(out_path);
+                    fir_2fa_memzero(k_bin, sizeof(k_bin));
+                    exit_rc = 1;
+                    goto cleanup;
+                }
+                fir_2fa_memzero(k_bin, sizeof(k_bin));
+            }
             char bin_id_hex[65];
             if (fir_2fa_hex_encode(bin_id, sizeof(bin_id), bin_id_hex, sizeof(bin_id_hex)) == 0) {
                 if (lease_mode && bundle_path) {
@@ -3591,6 +4173,7 @@ static int cmd_build_fir(int argc, char **argv) {
             }
             exit_rc = 0;
         } else {
+            fir_2fa_memzero(k_bin, sizeof(k_bin));
             if (lease_mode && bundle_path) firl_wipe_and_unlink(bundle_path);
             exit_rc = 1;
         }
@@ -3609,7 +4192,7 @@ static int cmd_build_fir(int argc, char **argv) {
         goto cleanup;
     }
 
-    if (firl_compile_native_payload(in_path, &plain_code, &plain_len, bin_id) != 0) {
+    if (firl_compile_native_payload(in_path, NULL, &plain_code, &plain_len, bin_id, NULL, NULL) != 0) {
         exit_rc = 1;
         goto cleanup;
     }
@@ -3812,5 +4395,387 @@ cleanup:
     fir_2fa_memzero(enclave_sign_key_hex_buf, sizeof(enclave_sign_key_hex_buf));
     fir_2fa_memzero(cli_seed_buf, sizeof(cli_seed_buf));
     fir_2fa_memzero(&guard_seed, sizeof(guard_seed));
+    return exit_rc;
+}
+
+/* =========================================================================
+ * cmd_firl_trace_watermark: Forensic Watermark Extraction & Identity Trace
+ * ========================================================================= */
+
+static void firl_trace_wm_usage(FILE *out, const char *prog) {
+    fprintf(out,
+        "Usage: %s firl-trace-watermark --bundle <app.firbin|app.firwasm> "
+        "[--key-hex <64-hex> | FIRL_KEY_HEX] "
+        "[--enclave-sign-key-hex <64-hex> | FIRL_ENCLAVE_KEY_HEX] "
+        "[--tokens-file <path>] [--user <id1,id2,...>] <leaked_file>\n",
+        prog);
+}
+
+static int cmd_firl_trace_watermark(int argc, char **argv) {
+    const char *bundle_path = NULL;
+    const char *leaked_path = NULL;
+    const char *tokens_files[16];
+    size_t num_tokens_files = 0u;
+    const char *user_csvs[32];
+    size_t num_user_csvs = 0u;
+
+    char key_hex_buf[256];
+    char sign_key_hex_buf[256];
+    memset(key_hex_buf, 0, sizeof(key_hex_buf));
+    memset(sign_key_hex_buf, 0, sizeof(sign_key_hex_buf));
+    int have_key_hex = 0;
+    int key_overflow = 0;
+    int have_sign_key_hex = 0;
+    int sign_key_overflow = 0;
+
+    uint8_t master_key[32];
+    uint8_t sign_key[32];
+    uint8_t wm_tag[32];
+    uint8_t cand_tag[32];
+    memset(master_key, 0, sizeof(master_key));
+    memset(sign_key, 0, sizeof(sign_key));
+    memset(wm_tag, 0, sizeof(wm_tag));
+    memset(cand_tag, 0, sizeof(cand_tag));
+
+    FirStreamStore store;
+    fir_stream_store_init(&store);
+    uint8_t *leaked = NULL;
+    size_t leaked_len = 0u;
+    int exit_rc = 1;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            firl_trace_wm_usage(stdout, argv[0]);
+            exit_rc = 0;
+            goto cleanup;
+        } else if (strcmp(argv[i], "--bundle") == 0 && i + 1 < argc) {
+            bundle_path = argv[++i];
+        } else if ((strcmp(argv[i], "--key-hex") == 0 || strcmp(argv[i], "--fir-key-hex") == 0) && i + 1 < argc) {
+            char *karg = argv[++i];
+            size_t klen = strlen(karg);
+            if (klen < sizeof(key_hex_buf)) {
+                memcpy(key_hex_buf, karg, klen + 1u);
+                key_overflow = 0;
+            } else {
+                key_hex_buf[0] = '\0';
+                key_overflow = 1;
+            }
+            fir_2fa_memzero(karg, klen);
+            have_key_hex = 1;
+        } else if (strcmp(argv[i], "--enclave-sign-key-hex") == 0 && i + 1 < argc) {
+            char *karg = argv[++i];
+            size_t klen = strlen(karg);
+            if (klen < sizeof(sign_key_hex_buf)) {
+                memcpy(sign_key_hex_buf, karg, klen + 1u);
+                sign_key_overflow = 0;
+            } else {
+                sign_key_hex_buf[0] = '\0';
+                sign_key_overflow = 1;
+            }
+            fir_2fa_memzero(karg, klen);
+            have_sign_key_hex = 1;
+        } else if ((strcmp(argv[i], "--tokens-file") == 0 || strcmp(argv[i], "--user-tokens-file") == 0) && i + 1 < argc) {
+            if (num_tokens_files >= 16u) {
+                fprintf(stderr, "firl-trace-watermark: too many --tokens-file entries (max 16)\n");
+                exit_rc = 2;
+                goto cleanup;
+            }
+            tokens_files[num_tokens_files++] = argv[++i];
+        } else if (strcmp(argv[i], "--user") == 0 && i + 1 < argc) {
+            if (num_user_csvs >= 32u) {
+                fprintf(stderr, "firl-trace-watermark: too many --user entries (max 32)\n");
+                exit_rc = 2;
+                goto cleanup;
+            }
+            user_csvs[num_user_csvs++] = argv[++i];
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "firl-trace-watermark: unknown option '%s'\n", argv[i]);
+            firl_trace_wm_usage(stderr, argv[0]);
+            exit_rc = 2;
+            goto cleanup;
+        } else if (!leaked_path) {
+            leaked_path = argv[i];
+        } else {
+            fprintf(stderr, "firl-trace-watermark: unexpected argument '%s'\n", argv[i]);
+            exit_rc = 2;
+            goto cleanup;
+        }
+    }
+
+    if (key_overflow) {
+        fprintf(stderr, "firl-trace-watermark: --key-hex exceeds maximum length\n");
+        exit_rc = 2;
+        goto cleanup;
+    }
+    if (sign_key_overflow) {
+        fprintf(stderr, "firl-trace-watermark: --enclave-sign-key-hex exceeds maximum length\n");
+        exit_rc = 2;
+        goto cleanup;
+    }
+    if (!bundle_path || !bundle_path[0] || !leaked_path || !leaked_path[0]) {
+        firl_trace_wm_usage(stderr, argv[0]);
+        exit_rc = 2;
+        goto cleanup;
+    }
+
+    if (!have_key_hex) {
+        const char *ek = getenv("FIRL_KEY_HEX");
+        if (!ek || !ek[0]) ek = getenv("FIR_KEY_HEX");
+        if (ek && ek[0]) {
+            size_t elen = strlen(ek);
+            if (elen >= sizeof(key_hex_buf)) {
+                fprintf(stderr, "firl-trace-watermark: FIRL_KEY_HEX exceeds maximum length\n");
+                exit_rc = 2;
+                goto cleanup;
+            }
+            memcpy(key_hex_buf, ek, elen + 1u);
+            have_key_hex = 1;
+        }
+    }
+    if (!have_key_hex || key_hex_buf[0] == '\0') {
+        fprintf(stderr, "firl-trace-watermark: --key-hex (or FIRL_KEY_HEX / FIR_KEY_HEX) is required\n");
+        exit_rc = 2;
+        goto cleanup;
+    }
+
+    uint8_t hdr4[4];
+    memset(hdr4, 0, sizeof(hdr4));
+    {
+        int bfd = open(bundle_path, O_RDONLY | O_NOFOLLOW);
+        if (bfd < 0) {
+            fprintf(stderr, "firl-trace-watermark: failed to open bundle '%s': %s\n",
+                    bundle_path, strerror(errno));
+            exit_rc = 1;
+            goto cleanup;
+        }
+        ssize_t nr = read(bfd, hdr4, 4u);
+        close(bfd);
+        if (nr != 4) {
+            fprintf(stderr, "firl-trace-watermark: truncated bundle '%s'\n", bundle_path);
+            exit_rc = 1;
+            goto cleanup;
+        }
+    }
+
+    int is_wasm = 0;
+    if (memcmp(hdr4, "FBN5", 4u) == 0) {
+        is_wasm = 0;
+    } else if (memcmp(hdr4, "FWM5", 4u) == 0) {
+        is_wasm = 1;
+    } else {
+        fprintf(stderr,
+                "firl-trace-watermark: bundle '%s' is not a v5 watermarked bundle (expected FBN5 or FWM5)\n",
+                bundle_path);
+        exit_rc = 1;
+        goto cleanup;
+    }
+
+    if (is_wasm) {
+        if (wasm_parse_master_key_256(key_hex_buf, master_key) != 0) {
+            fprintf(stderr, "firl-trace-watermark: invalid --key-hex (expected 32 or 64 hex characters)\n");
+            exit_rc = 2;
+            goto cleanup;
+        }
+    } else {
+        if (firl_parse_hex32_quiet(key_hex_buf, strlen(key_hex_buf), master_key) != 0) {
+            fprintf(stderr, "firl-trace-watermark: invalid --key-hex (expected 64 hex characters)\n");
+            exit_rc = 2;
+            goto cleanup;
+        }
+    }
+    fir_2fa_memzero(key_hex_buf, sizeof(key_hex_buf));
+
+    if (have_sign_key_hex) {
+        if (firl_parse_hex32_quiet(sign_key_hex_buf, strlen(sign_key_hex_buf), sign_key) != 0) {
+            fprintf(stderr, "firl-trace-watermark: --enclave-sign-key-hex must be 64 hex characters\n");
+            exit_rc = 2;
+            goto cleanup;
+        }
+    } else {
+        const char *env_sk = getenv("FIRL_ENCLAVE_KEY_HEX");
+        if (env_sk && env_sk[0]) {
+            if (firl_parse_hex32_quiet(env_sk, strlen(env_sk), sign_key) != 0) {
+                fprintf(stderr, "firl-trace-watermark: FIRL_ENCLAVE_KEY_HEX must be 64 hex characters\n");
+                exit_rc = 2;
+                goto cleanup;
+            }
+        } else {
+            firl_derive_enclave_sign_key(master_key, sign_key);
+        }
+    }
+    fir_2fa_memzero(sign_key_hex_buf, sizeof(sign_key_hex_buf));
+
+    static const char NATIVE_KBIN_DOM[19] = "JUDECCA-BIN-KEY-V3";
+    static const char WASM_KBIN_DOM[20]   = "JUDECCA-WASM-BIN-V3";
+    if (fir_stream_load_file(&store, bundle_path,
+                             is_wasm ? "FWM5" : "FBN5",
+                             master_key,
+                             is_wasm ? WASM_KBIN_DOM : NATIVE_KBIN_DOM,
+                             is_wasm ? sizeof(WASM_KBIN_DOM) : sizeof(NATIVE_KBIN_DOM),
+                             sign_key) != 0 || store.count != 1u) {
+        fprintf(stderr, "firl-trace-watermark: failed to load & verify bundle '%s'\n", bundle_path);
+        exit_rc = 1;
+        goto cleanup;
+    }
+
+    const FirStreamEntry *entry = &store.items[0];
+    if (!entry->meta || entry->meta_len == 0u) {
+        fprintf(stderr, "firl-trace-watermark: bundle '%s' contains no watermark metadata\n", bundle_path);
+        exit_rc = 1;
+        goto cleanup;
+    }
+
+    leaked = read_entire_file(leaked_path, &leaked_len);
+    if (!leaked || leaked_len == 0u) {
+        fprintf(stderr, "firl-trace-watermark: failed to read leaked file '%s'\n", leaked_path);
+        exit_rc = 1;
+        goto cleanup;
+    }
+
+    int ext_rc = -1;
+    if (is_wasm) {
+        FirWasmWmMeta wmeta;
+        memset(&wmeta, 0, sizeof(wmeta));
+        if (fir_wm_decode_wasm_meta(entry->meta, entry->meta_len, &wmeta) != 0 || !wmeta.valid) {
+            fprintf(stderr, "firl-trace-watermark: invalid WASM watermark metadata in bundle\n");
+            fir_2fa_memzero(&wmeta, sizeof(wmeta));
+            exit_rc = 1;
+            goto cleanup;
+        }
+        ext_rc = fir_wm_extract_wasm_blob(leaked, leaked_len, &wmeta, wm_tag);
+        fir_2fa_memzero(&wmeta, sizeof(wmeta));
+    } else {
+        FirWmMeta nmeta;
+        memset(&nmeta, 0, sizeof(nmeta));
+        if (fir_wm_decode_native_meta(entry->meta, entry->meta_len, &nmeta) != 0 || !nmeta.valid) {
+            fprintf(stderr, "firl-trace-watermark: invalid native watermark metadata in bundle\n");
+            fir_2fa_memzero(&nmeta, sizeof(nmeta));
+            exit_rc = 1;
+            goto cleanup;
+        }
+        ext_rc = fir_wm_extract_native_blob(leaked, leaked_len, &nmeta, wm_tag);
+        fir_2fa_memzero(&nmeta, sizeof(nmeta));
+    }
+
+    if (ext_rc < 0) {
+        fprintf(stderr, "firl-trace-watermark: failed to extract watermark from '%s' (invalid or unwatermarked)\n",
+                leaked_path);
+        exit_rc = 1;
+        goto cleanup;
+    }
+
+    char wm_hex[65];
+    if (fir_2fa_hex_encode(wm_tag, 32u, wm_hex, sizeof(wm_hex)) != 0) {
+        exit_rc = 1;
+        goto cleanup;
+    }
+    if (ext_rc == 1) {
+        printf("extracted_wm_id=%s (partial: watermark integrity tampered)\n", wm_hex);
+    } else {
+        printf("extracted_wm_id=%s\n", wm_hex);
+    }
+
+    int had_candidates = 0;
+    int matched_any = 0;
+
+    for (size_t tf = 0u; tf < num_tokens_files; tf++) {
+        size_t flen = 0u;
+        uint8_t *fbuf = read_entire_file(tokens_files[tf], &flen);
+        if (!fbuf) {
+            fprintf(stderr, "firl-trace-watermark: failed to read tokens file '%s'\n", tokens_files[tf]);
+            exit_rc = 1;
+            goto cleanup;
+        }
+        FirlUserToken tok_ent;
+        memset(&tok_ent, 0, sizeof(tok_ent));
+        size_t pos = 0u;
+        size_t line_no = 0u;
+        while (pos < flen) {
+            line_no++;
+            size_t ls = pos;
+            while (pos < flen && fbuf[pos] != '\n') pos++;
+            size_t le = pos;
+            if (pos < flen && fbuf[pos] == '\n') pos++;
+            while (ls < le && (fbuf[ls] == ' ' || fbuf[ls] == '\t' || fbuf[ls] == '\r')) ls++;
+            while (le > ls && (fbuf[le - 1u] == ' ' || fbuf[le - 1u] == '\t' || fbuf[le - 1u] == '\r')) le--;
+            size_t llen = le - ls;
+            if (llen == 0u || fbuf[ls] == '#') continue;
+
+            if (firl_auth_parse_entry((const char *)(fbuf + ls), llen, &tok_ent) == 0 && tok_ent.len > 0u) {
+                had_candidates = 1;
+                fir_wm_derive_tag(master_key, entry->bin_id,
+                                  (const char *)tok_ent.bytes, tok_ent.len, cand_tag);
+                if (fir_2fa_ct_eq(cand_tag, wm_tag, 32u)) {
+                    uint8_t thash[32];
+                    fir_2fa_sha256_ctx hctx;
+                    fir_2fa_sha256_init(&hctx);
+                    fir_2fa_sha256_update(&hctx, tok_ent.bytes, tok_ent.len);
+                    fir_2fa_sha256_final(&hctx, thash);
+                    fir_2fa_memzero(&hctx, sizeof(hctx));
+
+                    char fp_hex[17];
+                    snprintf(fp_hex, sizeof(fp_hex), "%02x%02x%02x%02x%02x%02x%02x%02x",
+                             (unsigned)thash[0], (unsigned)thash[1], (unsigned)thash[2], (unsigned)thash[3],
+                             (unsigned)thash[4], (unsigned)thash[5], (unsigned)thash[6], (unsigned)thash[7]);
+                    size_t show = (tok_ent.len > 6u) ? 5u : ((tok_ent.len > 2u) ? (tok_ent.len / 2u) : 1u);
+                    printf("MATCH tokens_file=%s line=%zu token_prefix=%.*s*** sha256_prefix=%s\n",
+                           tokens_files[tf], line_no, (int)show, (const char *)tok_ent.bytes, fp_hex);
+                    fir_2fa_memzero(thash, sizeof(thash));
+                    matched_any = 1;
+                }
+                fir_2fa_memzero(cand_tag, sizeof(cand_tag));
+                fir_2fa_memzero(&tok_ent, sizeof(tok_ent));
+            }
+        }
+        fir_2fa_memzero(fbuf, flen);
+        free(fbuf);
+    }
+
+    for (size_t ui = 0u; ui < num_user_csvs; ui++) {
+        const char *p = user_csvs[ui];
+        while (*p) {
+            while (*p == ',' || *p == ' ' || *p == '\t') p++;
+            if (!*p) break;
+            const char *start = p;
+            while (*p && *p != ',') p++;
+            const char *end = p;
+            while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+            size_t ulen = (size_t)(end - start);
+            if (ulen > 0u) {
+                had_candidates = 1;
+                fir_wm_derive_tag(master_key, entry->bin_id, start, ulen, cand_tag);
+                if (fir_2fa_ct_eq(cand_tag, wm_tag, 32u)) {
+                    printf("MATCH user=%.*s\n", (int)ulen, start);
+                    matched_any = 1;
+                }
+                fir_2fa_memzero(cand_tag, sizeof(cand_tag));
+            }
+            if (*p == ',') p++;
+        }
+    }
+
+    if (had_candidates) {
+        if (!matched_any) {
+            fprintf(stderr, "firl-trace-watermark: NO MATCH among supplied candidates\n");
+            exit_rc = 1;
+        } else {
+            exit_rc = 0;
+        }
+    } else {
+        exit_rc = 0;
+    }
+
+cleanup:
+    if (leaked) {
+        fir_2fa_memzero(leaked, leaked_len);
+        free(leaked);
+    }
+    fir_stream_store_free(&store);
+    fir_2fa_memzero(master_key, sizeof(master_key));
+    fir_2fa_memzero(sign_key, sizeof(sign_key));
+    fir_2fa_memzero(wm_tag, sizeof(wm_tag));
+    fir_2fa_memzero(cand_tag, sizeof(cand_tag));
+    fir_2fa_memzero(key_hex_buf, sizeof(key_hex_buf));
+    fir_2fa_memzero(sign_key_hex_buf, sizeof(sign_key_hex_buf));
     return exit_rc;
 }

@@ -160,9 +160,147 @@ uint64_t fir_shield_init_seal(uint64_t seed) {
 }
 
 /*
- * Injects a lightweight, self-contained C99 runtime integrity guard (V3)
- * with non-zero expected seal `g_fir_ok_seal` and ptrace + TracerPid + 0xCC
- * checks into generated C executables.
+ * Shared raw inline x86-64 syscall wrappers (with clean libc fallback for non-x86_64 Linux).
+ * Included into generated C files by both jud_emit_shield_preamble and fir_shield_emit_guard_c,
+ * guarded by FIR_RAW_SYSCALLS_DEFINED so both can coexist in the same translation unit.
+ */
+FIR_SM_MAYBE_UNUSED
+static const char *fir_shield_raw_syscalls_c(void) {
+    return
+        "#ifndef FIR_RAW_SYSCALLS_DEFINED\n"
+        "#define FIR_RAW_SYSCALLS_DEFINED 1\n"
+        "#if defined(__linux__) && defined(__x86_64__)\n"
+        "#define FIR_SYS_read       0L\n"
+        "#define FIR_SYS_close      3L\n"
+        "#define FIR_SYS_getpid     39L\n"
+        "#define FIR_SYS_fork       57L\n"
+        "#define FIR_SYS_wait4      61L\n"
+        "#define FIR_SYS_ptrace     101L\n"
+        "#define FIR_SYS_prctl      157L\n"
+        "#define FIR_SYS_setrlimit  160L\n"
+        "#define FIR_SYS_exit_group 231L\n"
+        "#define FIR_SYS_openat     257L\n"
+        "static inline long fir_sys0(long _n) {\n"
+        "    long _ret;\n"
+        "    __asm__ volatile(\"syscall\" : \"=a\"(_ret) : \"a\"(_n) : \"rcx\", \"r11\", \"memory\");\n"
+        "    return _ret;\n"
+        "}\n"
+        "static inline long fir_sys1(long _n, long _a1) {\n"
+        "    long _ret;\n"
+        "    __asm__ volatile(\"syscall\" : \"=a\"(_ret) : \"a\"(_n), \"D\"(_a1) : \"rcx\", \"r11\", \"memory\");\n"
+        "    return _ret;\n"
+        "}\n"
+        "static inline long fir_sys2(long _n, long _a1, long _a2) {\n"
+        "    long _ret;\n"
+        "    __asm__ volatile(\"syscall\" : \"=a\"(_ret) : \"a\"(_n), \"D\"(_a1), \"S\"(_a2) : \"rcx\", \"r11\", \"memory\");\n"
+        "    return _ret;\n"
+        "}\n"
+        "static inline long fir_sys3(long _n, long _a1, long _a2, long _a3) {\n"
+        "    long _ret;\n"
+        "    __asm__ volatile(\"syscall\" : \"=a\"(_ret) : \"a\"(_n), \"D\"(_a1), \"S\"(_a2), \"d\"(_a3) : \"rcx\", \"r11\", \"memory\");\n"
+        "    return _ret;\n"
+        "}\n"
+        "static inline long fir_sys4(long _n, long _a1, long _a2, long _a3, long _a4) {\n"
+        "    long _ret;\n"
+        "    register long _r10 __asm__(\"r10\") = _a4;\n"
+        "    __asm__ volatile(\"syscall\" : \"=a\"(_ret) : \"a\"(_n), \"D\"(_a1), \"S\"(_a2), \"d\"(_a3), \"r\"(_r10) : \"rcx\", \"r11\", \"memory\");\n"
+        "    return _ret;\n"
+        "}\n"
+        "static inline long fir_sys5(long _n, long _a1, long _a2, long _a3, long _a4, long _a5) {\n"
+        "    long _ret;\n"
+        "    register long _r10 __asm__(\"r10\") = _a4;\n"
+        "    register long _r8  __asm__(\"r8\")  = _a5;\n"
+        "    __asm__ volatile(\"syscall\" : \"=a\"(_ret) : \"a\"(_n), \"D\"(_a1), \"S\"(_a2), \"d\"(_a3), \"r\"(_r10), \"r\"(_r8) : \"rcx\", \"r11\", \"memory\");\n"
+        "    return _ret;\n"
+        "}\n"
+        "static inline long fir_sys6(long _n, long _a1, long _a2, long _a3, long _a4, long _a5, long _a6) {\n"
+        "    long _ret;\n"
+        "    register long _r10 __asm__(\"r10\") = _a4;\n"
+        "    register long _r8  __asm__(\"r8\")  = _a5;\n"
+        "    register long _r9  __asm__(\"r9\")  = _a6;\n"
+        "    __asm__ volatile(\"syscall\" : \"=a\"(_ret) : \"a\"(_n), \"D\"(_a1), \"S\"(_a2), \"d\"(_a3), \"r\"(_r10), \"r\"(_r8), \"r\"(_r9) : \"rcx\", \"r11\", \"memory\");\n"
+        "    return _ret;\n"
+        "}\n"
+        "static inline long fir_raw_openat(int _dfd, const char *_p, int _fl, int _md) {\n"
+        "    return fir_sys4(FIR_SYS_openat, (long)_dfd, (long)(uintptr_t)_p, (long)_fl, (long)_md);\n"
+        "}\n"
+        "static inline long fir_raw_read(int _fd, void *_buf, size_t _cnt) {\n"
+        "    return fir_sys3(FIR_SYS_read, (long)_fd, (long)(uintptr_t)_buf, (long)_cnt);\n"
+        "}\n"
+        "static inline long fir_raw_close(int _fd) {\n"
+        "    return fir_sys1(FIR_SYS_close, (long)_fd);\n"
+        "}\n"
+        "static inline long fir_raw_ptrace(long _req, long _pid, long _addr, long _data) {\n"
+        "    return fir_sys4(FIR_SYS_ptrace, _req, _pid, _addr, _data);\n"
+        "}\n"
+        "static inline long fir_raw_prctl(long _opt, long _a2, long _a3, long _a4, long _a5) {\n"
+        "    return fir_sys5(FIR_SYS_prctl, _opt, _a2, _a3, _a4, _a5);\n"
+        "}\n"
+        "static inline long fir_raw_setrlimit(long _res, const void *_rl) {\n"
+        "    return fir_sys2(FIR_SYS_setrlimit, _res, (long)(uintptr_t)_rl);\n"
+        "}\n"
+        "static inline long fir_raw_fork(void) {\n"
+        "    return fir_sys0(FIR_SYS_fork);\n"
+        "}\n"
+        "static inline long fir_raw_wait4(long _pid, int *_st, long _opts, void *_ru) {\n"
+        "    return fir_sys4(FIR_SYS_wait4, _pid, (long)(uintptr_t)_st, _opts, (long)(uintptr_t)_ru);\n"
+        "}\n"
+        "static inline long fir_raw_getpid(void) {\n"
+        "    return fir_sys0(FIR_SYS_getpid);\n"
+        "}\n"
+        "static inline void fir_raw_exit_group(int _code) {\n"
+        "    (void)fir_sys1(FIR_SYS_exit_group, (long)_code);\n"
+        "    for (;;) { __asm__ volatile(\"ud2\"); }\n"
+        "}\n"
+        "#elif defined(__linux__)\n"
+        "#include <errno.h>\n"
+        "#include <fcntl.h>\n"
+        "#include <unistd.h>\n"
+        "#include <sys/prctl.h>\n"
+        "#include <sys/ptrace.h>\n"
+        "#include <sys/resource.h>\n"
+        "#include <sys/syscall.h>\n"
+        "#include <sys/wait.h>\n"
+        "static inline long fir_raw_openat(int _dfd, const char *_p, int _fl, int _md) {\n"
+        "    long _r = syscall(SYS_openat, _dfd, _p, _fl, _md); return (_r < 0) ? -errno : _r;\n"
+        "}\n"
+        "static inline long fir_raw_read(int _fd, void *_buf, size_t _cnt) {\n"
+        "    ssize_t _r = read(_fd, _buf, _cnt); return (_r < 0) ? -errno : (long)_r;\n"
+        "}\n"
+        "static inline long fir_raw_close(int _fd) {\n"
+        "    int _r = close(_fd); return (_r < 0) ? -errno : 0L;\n"
+        "}\n"
+        "static inline long fir_raw_ptrace(long _req, long _pid, long _addr, long _data) {\n"
+        "    long _r = syscall(SYS_ptrace, _req, _pid, _addr, _data); return (_r < 0) ? -errno : _r;\n"
+        "}\n"
+        "static inline long fir_raw_prctl(long _opt, long _a2, long _a3, long _a4, long _a5) {\n"
+        "    int _r = prctl((int)_opt, (unsigned long)_a2, (unsigned long)_a3, (unsigned long)_a4, (unsigned long)_a5);\n"
+        "    return (_r < 0) ? -errno : (long)_r;\n"
+        "}\n"
+        "static inline long fir_raw_setrlimit(long _res, const void *_rl) {\n"
+        "    int _r = setrlimit((int)_res, (const struct rlimit *)_rl); return (_r < 0) ? -errno : 0L;\n"
+        "}\n"
+        "static inline long fir_raw_fork(void) {\n"
+        "    pid_t _r = fork(); return (_r < 0) ? -errno : (long)_r;\n"
+        "}\n"
+        "static inline long fir_raw_wait4(long _pid, int *_st, long _opts, void *_ru) {\n"
+        "    (void)_ru; pid_t _r = waitpid((pid_t)_pid, _st, (int)_opts); return (_r < 0) ? -errno : (long)_r;\n"
+        "}\n"
+        "static inline long fir_raw_getpid(void) {\n"
+        "    return (long)getpid();\n"
+        "}\n"
+        "static inline void fir_raw_exit_group(int _code) {\n"
+        "    _exit(_code);\n"
+        "}\n"
+        "#endif\n"
+        "#endif\n";
+}
+
+/*
+ * Injects a lightweight, self-contained C99/C11 runtime integrity guard (V4)
+ * with raw inline x86-64 syscalls (zero libc anti-debug calls), non-zero
+ * expected seal `g_fir_ok_seal`, `/proc/self/environ` LD_PRELOAD/LD_AUDIT check,
+ * fork+ptrace self-probe, TracerPid check, and anti-debug probe code integrity.
  *
  * Returns 0 on success, -1 on error.
  */
@@ -193,8 +331,8 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
     src[nread] = '\0';
     len = nread;
 
-    /* Idempotent: check V3 header sentinel at offset 0 (never strstr over user string literals) */
-    const char *sentinel = "/* @JUDECCA_SHIELD_GUARD_V3@ */";
+    /* Idempotent: check V4 header sentinel at offset 0 (never strstr over user string literals) */
+    const char *sentinel = "/* @JUDECCA_SHIELD_GUARD_V4@ */";
     size_t sentinel_len = strlen(sentinel);
     if (len >= sentinel_len && strncmp(src, sentinel, sentinel_len) == 0) {
         free(src);
@@ -213,8 +351,33 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
     fir_shield_derive_seal_keys(seed, &seed_a, &seed_b, &seed_c, &k_ok);
     (void)k_ok;
 
+    /* Per-build path XOR masks for /proc/self/status and /proc/self/environ */
+    uint64_t pst = seed ^ 0x517CC1B727220A95ULL;
+    uint8_t st_mask = (uint8_t)((fir_poly_splitmix64(&pst) & 0xFFu) | 1u);
+    uint8_t ev_mask = (uint8_t)((fir_poly_splitmix64(&pst) & 0xFFu) | 1u);
+    static const char s_status_path[18]  = "/proc/self/status";
+    static const char s_environ_path[19] = "/proc/self/environ";
+    char st_arr[256];
+    char ev_arr[256];
+    {
+        size_t pos = 0;
+        for (size_t i = 0; i < 18u; i++) {
+            int n = snprintf(st_arr + pos, sizeof(st_arr) - pos, "%s0x%02xu",
+                             i ? ", " : "", (unsigned)((uint8_t)s_status_path[i] ^ st_mask));
+            if (n < 0 || (size_t)n >= sizeof(st_arr) - pos) { free(src); return -1; }
+            pos += (size_t)n;
+        }
+        pos = 0;
+        for (size_t i = 0; i < 19u; i++) {
+            int n = snprintf(ev_arr + pos, sizeof(ev_arr) - pos, "%s0x%02xu",
+                             i ? ", " : "", (unsigned)((uint8_t)s_environ_path[i] ^ ev_mask));
+            if (n < 0 || (size_t)n >= sizeof(ev_arr) - pos) { free(src); return -1; }
+            pos += (size_t)n;
+        }
+    }
+
     const char *top_preamble =
-        "/* @JUDECCA_SHIELD_GUARD_V3@ */\n"
+        "/* @JUDECCA_SHIELD_GUARD_V4@ */\n"
         "#if defined(__linux__)\n"
         "#ifndef _GNU_SOURCE\n"
         "#define _GNU_SOURCE\n"
@@ -225,24 +388,21 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "#endif\n";
     size_t pre_len = strlen(top_preamble);
 
-    char guard_block[8192];
+    size_t gb_cap = 24576u;
+    char *guard_block = (char *)malloc(gb_cap);
+    if (!guard_block) {
+        free(src);
+        return -1;
+    }
+
     int gn = snprintf(
-        guard_block, sizeof(guard_block),
-        "\n/* === JUDECCA FIR Runtime Anti-Tamper Expected-Seal Guard V3 === */\n"
+        guard_block, gb_cap,
+        "\n/* === JUDECCA FIR Runtime Anti-Tamper Raw-Syscall Guard V4 === */\n"
         "#include <stddef.h>\n"
         "#include <stdint.h>\n"
         "#include <stdio.h>\n"
         "#include <stdlib.h>\n"
         "#if defined(__linux__)\n"
-        "#include <errno.h>\n"
-        "#include <fcntl.h>\n"
-        "#include <signal.h>\n"
-        "#include <unistd.h>\n"
-        "#include <sys/prctl.h>\n"
-        "#include <sys/ptrace.h>\n"
-        "#include <sys/resource.h>\n"
-        "#include <sys/syscall.h>\n"
-        "#include <sys/wait.h>\n"
         "#ifndef PR_SET_DUMPABLE\n"
         "#define PR_SET_DUMPABLE 4\n"
         "#endif\n"
@@ -261,10 +421,17 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "#ifndef AT_FDCWD\n"
         "#define AT_FDCWD -100\n"
         "#endif\n"
+        "#ifndef O_RDONLY\n"
+        "#define O_RDONLY 0\n"
+        "#endif\n"
         "#ifndef O_CLOEXEC\n"
         "#define O_CLOEXEC 02000000\n"
         "#endif\n"
+        "#ifndef RLIMIT_CORE\n"
+        "#define RLIMIT_CORE 4\n"
         "#endif\n"
+        "#endif\n"
+        "%s"
         "#ifndef FIR_HAS_OK_SEAL\n"
         "static volatile uint64_t g_fir_ok_seal = 0x%016llxULL;\n"
         "#if defined(__GNUC__) || defined(__clang__)\n"
@@ -276,24 +443,56 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "}\n"
         "#endif\n"
         "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((noinline, unused))\n"
+        "#endif\n"
+        "static int fir_runtime_code_ok(uintptr_t _addr, int _need_sys) {\n"
+        "#if defined(__x86_64__) || defined(_M_X64)\n"
+        "    if (_addr == (uintptr_t)0) return 0;\n"
+        "    const volatile unsigned char *_c = (const volatile unsigned char *)_addr;\n"
+        "    unsigned char _bp = (unsigned char)(0x66u << 1);\n"
+        "    unsigned char _rt = (unsigned char)(0xC2u + 1u);\n"
+        "    if (_c[0] == _bp || _c[0] == _rt) return 0;\n"
+        "    size_t _off = 0u;\n"
+        "    if (_c[0] == 0xF3u && _c[1] == 0x0Fu && _c[2] == 0x1Eu && _c[3] == 0xFAu) {\n"
+        "        _off = 4u;\n"
+        "        if (_c[4] == _bp || _c[4] == _rt) return 0;\n"
+        "    }\n"
+        "    if (_need_sys) {\n"
+        "        int _found = 0;\n"
+        "        for (size_t _i = _off; _i < _off + 256u; _i++) {\n"
+        "            if (_c[_i] == 0x0Fu && _c[_i + 1u] == 0x05u) { _found = 1; break; }\n"
+        "        }\n"
+        "        if (!_found) return 0;\n"
+        "    }\n"
+        "    return 1;\n"
+        "#else\n"
+        "    (void)_addr; (void)_need_sys;\n"
+        "    return 1;\n"
+        "#endif\n"
+        "}\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
         "__attribute__((noinline))\n"
         "#endif\n"
         "static int fir_runtime_tracer_pid_zero(void) {\n"
         "#if defined(__linux__)\n"
-        "    long _sfd = syscall(SYS_openat, AT_FDCWD, \"/proc/self/status\", O_RDONLY | O_CLOEXEC, 0);\n"
+        "    static const uint8_t _spe[18] = { %s };\n"
+        "    char _spp[18];\n"
+        "    for (size_t _k = 0; _k < 18u; _k++) _spp[_k] = (char)(_spe[_k] ^ 0x%02xu);\n"
+        "    long _sfd = fir_raw_openat(AT_FDCWD, _spp, O_RDONLY | O_CLOEXEC, 0);\n"
         "    if (_sfd < 0) return 0;\n"
         "    char _sbuf[4096];\n"
         "    size_t _sgot = 0;\n"
         "    while (_sgot + 1u < sizeof(_sbuf)) {\n"
-        "        long _sr = syscall(SYS_read, (int)_sfd, _sbuf + _sgot, sizeof(_sbuf) - 1u - _sgot);\n"
+        "        long _sr = fir_raw_read((int)_sfd, _sbuf + _sgot, sizeof(_sbuf) - 1u - _sgot);\n"
+        "        if (_sr == -4L) continue;\n"
         "        if (_sr < 0) {\n"
-        "            (void)syscall(SYS_close, (int)_sfd);\n"
+        "            (void)fir_raw_close((int)_sfd);\n"
         "            return 0;\n"
         "        }\n"
         "        if (_sr == 0) break;\n"
         "        _sgot += (size_t)_sr;\n"
         "    }\n"
-        "    (void)syscall(SYS_close, (int)_sfd);\n"
+        "    (void)fir_raw_close((int)_sfd);\n"
         "    _sbuf[_sgot] = '\\0';\n"
         "    for (size_t _i = 0; _i < _sgot; ) {\n"
         "        size_t _ls = _i;\n"
@@ -317,62 +516,113 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "    return 1;\n"
         "#endif\n"
         "}\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((noinline))\n"
+        "#endif\n"
+        "static int fir_runtime_environ_clean(int _allow_eacces) {\n"
+        "#if defined(__linux__)\n"
+        "    static const uint8_t _epe[19] = { %s };\n"
+        "    char _epp[19];\n"
+        "    for (size_t _k = 0; _k < 19u; _k++) _epp[_k] = (char)(_epe[_k] ^ 0x%02xu);\n"
+        "    long _efd = fir_raw_openat(AT_FDCWD, _epp, O_RDONLY | O_CLOEXEC, 0);\n"
+        "    if (_efd < 0) {\n"
+        "        return (_allow_eacces && _efd == -13L) ? 1 : 0;\n"
+        "    }\n"
+        "    char _ebuf[4096];\n"
+        "    char _pfx[12];\n"
+        "    size_t _plen = 0u;\n"
+        "    size_t _tot = 0u;\n"
+        "    int _clean = 1;\n"
+        "    while (_tot < 65536u && _clean) {\n"
+        "        size_t _want = 65536u - _tot;\n"
+        "        if (_want > sizeof(_ebuf)) _want = sizeof(_ebuf);\n"
+        "        long _er = fir_raw_read((int)_efd, _ebuf, _want);\n"
+        "        if (_er == -4L) continue;\n"
+        "        if (_er < 0) { _clean = 0; break; }\n"
+        "        if (_er == 0) break;\n"
+        "        _tot += (size_t)_er;\n"
+        "        for (size_t _i = 0u; _i < (size_t)_er; _i++) {\n"
+        "            char _ch = _ebuf[_i];\n"
+        "            if (_ch == '\\0') {\n"
+        "                _plen = 0u;\n"
+        "            } else {\n"
+        "                if (_plen < 12u) {\n"
+        "                    _pfx[_plen++] = _ch;\n"
+        "                    if (_plen == 10u &&\n"
+        "                        _pfx[0] == 'L' && _pfx[1] == 'D' && _pfx[2] == '_' &&\n"
+        "                        _pfx[3] == 'A' && _pfx[4] == 'U' && _pfx[5] == 'D' &&\n"
+        "                        _pfx[6] == 'I' && _pfx[7] == 'T' && _pfx[8] == '=') {\n"
+        "                        _clean = 0; break;\n"
+        "                    }\n"
+        "                    if (_plen == 12u &&\n"
+        "                        _pfx[0] == 'L' && _pfx[1] == 'D' && _pfx[2] == '_' &&\n"
+        "                        _pfx[3] == 'P' && _pfx[4] == 'R' && _pfx[5] == 'E' &&\n"
+        "                        _pfx[6] == 'L' && _pfx[7] == 'O' && _pfx[8] == 'A' &&\n"
+        "                        _pfx[9] == 'D' && _pfx[10] == '=') {\n"
+        "                        _clean = 0; break;\n"
+        "                    }\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    (void)fir_raw_close((int)_efd);\n"
+        "    return _clean;\n"
+        "#else\n"
+        "    (void)_allow_eacces;\n"
+        "    return 1;\n"
+        "#endif\n"
+        "}\n"
         "#if defined(__linux__)\n"
         "#if defined(__GNUC__) || defined(__clang__)\n"
         "__attribute__((noinline))\n"
         "#endif\n"
         "static int fir_runtime_ptrace_self_ok(void) {\n"
         "    if (!fir_runtime_tracer_pid_zero()) return 0;\n"
-        "    int _pfd[2];\n"
-        "    if (pipe(_pfd) != 0) return 0;\n"
-        "    pid_t _parent = getpid();\n"
-        "    (void)prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);\n"
-        "    pid_t _cpid = fork();\n"
-        "    if (_cpid < 0) {\n"
-        "        (void)prctl(PR_SET_PTRACER, 0, 0, 0, 0);\n"
-        "        close(_pfd[0]);\n"
-        "        close(_pfd[1]);\n"
+        "    long _parent = fir_raw_getpid();\n"
+        "    if (_parent <= 0L) return 0;\n"
+        "    (void)fir_raw_prctl((long)PR_SET_PTRACER, (long)PR_SET_PTRACER_ANY, 0L, 0L, 0L);\n"
+        "    long _cpid = fir_raw_fork();\n"
+        "    if (_cpid < 0L) {\n"
+        "        (void)fir_raw_prctl((long)PR_SET_PTRACER, 0L, 0L, 0L, 0L);\n"
         "        return 0;\n"
         "    }\n"
-        "    if (_cpid == 0) {\n"
-        "        close(_pfd[0]);\n"
-        "        char _okb = '0';\n"
-        "        long _pr = syscall(SYS_ptrace, (long)PTRACE_ATTACH, (long)_parent, 0L, 0L);\n"
-        "        if (_pr == 0) {\n"
+        "    if (_cpid == 0L) {\n"
+        "        long _pr = fir_raw_ptrace((long)PTRACE_ATTACH, _parent, 0L, 0L);\n"
+        "        if (_pr == 0L) {\n"
         "            int _cst = 0;\n"
-        "            while (waitpid(_parent, &_cst, 0) < 0 && errno == EINTR) {}\n"
-        "            int _dsig = (WIFSTOPPED(_cst) && WSTOPSIG(_cst) != SIGSTOP) ? WSTOPSIG(_cst) : 0;\n"
-        "            (void)syscall(SYS_ptrace, (long)PTRACE_DETACH, (long)_parent, 0L, (long)_dsig);\n"
-        "            _okb = '1';\n"
+        "            while (fir_raw_wait4(_parent, &_cst, 0L, (void *)0) == -4L) {}\n"
+        "            int _dsig = (((_cst & 0x7f) == 0x7f) && (((_cst >> 8) & 0xff) != 19)) ? ((_cst >> 8) & 0xff) : 0;\n"
+        "            (void)fir_raw_ptrace((long)PTRACE_DETACH, _parent, 0L, (long)_dsig);\n"
+        "            fir_raw_exit_group(42);\n"
         "        }\n"
-        "        ssize_t _wr = write(_pfd[1], &_okb, 1u);\n"
-        "        (void)_wr;\n"
-        "        close(_pfd[1]);\n"
-        "        _exit(0);\n"
+        "        fir_raw_exit_group(1);\n"
         "    }\n"
-        "    close(_pfd[1]);\n"
-        "    char _res = '0';\n"
-        "    ssize_t _rr = 0;\n"
-        "    while ((_rr = read(_pfd[0], &_res, 1u)) < 0 && errno == EINTR) {}\n"
-        "    close(_pfd[0]);\n"
         "    int _pst = 0;\n"
-        "    while (waitpid(_cpid, &_pst, 0) < 0 && errno == EINTR) {}\n"
-        "    (void)prctl(PR_SET_PTRACER, 0, 0, 0, 0);\n"
-        "    return (_rr == 1 && _res == '1') ? 1 : 0;\n"
+        "    long _wr = 0L;\n"
+        "    while ((_wr = fir_raw_wait4(_cpid, &_pst, 0L, (void *)0)) == -4L) {}\n"
+        "    (void)fir_raw_prctl((long)PR_SET_PTRACER, 0L, 0L, 0L, 0L);\n"
+        "    return (_wr == _cpid && (_pst & 0x7f) == 0 && ((_pst >> 8) & 0xff) == 42) ? 1 : 0;\n"
         "}\n"
         "#if defined(__GNUC__) || defined(__clang__)\n"
-        "__attribute__((constructor))\n"
+        "__attribute__((constructor, noinline))\n"
         "#endif\n"
         "static void fir_runtime_shield_ctor(void) {\n"
-        "    if (fir_runtime_ptrace_self_ok()) {\n"
+        "    int _ok = fir_runtime_environ_clean(0)\n"
+        "           && fir_runtime_ptrace_self_ok()\n"
+        "           && fir_runtime_code_ok((uintptr_t)&fir_runtime_tracer_pid_zero, 1)\n"
+        "           && fir_runtime_code_ok((uintptr_t)&fir_runtime_environ_clean, 1)\n"
+        "           && fir_runtime_code_ok((uintptr_t)&fir_runtime_ptrace_self_ok, 1)\n"
+        "           && fir_runtime_code_ok((uintptr_t)&fir_runtime_shield_ctor, 0);\n"
+        "    if (_ok) {\n"
         "        g_fir_ok_seal ^= 0x%016llxULL;\n"
         "    }\n"
-        "    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);\n"
-        "    (void)setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});\n"
+        "    (void)fir_raw_prctl((long)PR_SET_DUMPABLE, 0L, 0L, 0L, 0L);\n"
+        "    struct { uint64_t rlim_cur; uint64_t rlim_max; } _rl = { 0ULL, 0ULL };\n"
+        "    (void)fir_raw_setrlimit((long)RLIMIT_CORE, &_rl);\n"
         "}\n"
         "#else\n"
         "#if defined(__GNUC__) || defined(__clang__)\n"
-        "__attribute__((constructor))\n"
+        "__attribute__((constructor, noinline))\n"
         "#endif\n"
         "static void fir_runtime_shield_ctor(void) {\n"
         "    g_fir_ok_seal ^= 0x%016llxULL;\n"
@@ -382,31 +632,26 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "__attribute__((noinline))\n"
         "#endif\n"
         "static int fir_runtime_integrity_ok(uintptr_t entry_addr) {\n"
-        "    const char *_ldp = getenv(\"LD_PRELOAD\");\n"
-        "    if (_ldp && _ldp[0] != '\\0') return 0;\n"
-        "    const char *_lda = getenv(\"LD_AUDIT\");\n"
-        "    if (_lda && _lda[0] != '\\0') return 0;\n"
         "    if (!fir_runtime_tracer_pid_zero()) return 0;\n"
-        "#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)\n"
-        "    if (entry_addr != (uintptr_t)0) {\n"
-        "        const volatile unsigned char *_code = (const volatile unsigned char *)entry_addr;\n"
-        "        unsigned char _bp = (unsigned char)(0x66u << 1);\n"
-        "        if (_code[0] == _bp) return 0;\n"
-        "        if (_code[0] == 0xF3u && _code[1] == 0x0Fu && _code[2] == 0x1Eu && _code[3] == 0xFAu) {\n"
-        "            if (_code[4] == _bp) return 0;\n"
-        "        }\n"
-        "    }\n"
-        "#else\n"
-        "    (void)entry_addr;\n"
+        "    if (!fir_runtime_environ_clean(1)) return 0;\n"
+        "    if (!fir_runtime_code_ok(entry_addr, 0)) return 0;\n"
+        "    if (!fir_runtime_code_ok((uintptr_t)&fir_runtime_shield_ctor, 0)) return 0;\n"
+        "    if (!fir_runtime_code_ok((uintptr_t)&fir_runtime_tracer_pid_zero, 1)) return 0;\n"
+        "#if defined(__linux__)\n"
+        "    if (!fir_runtime_code_ok((uintptr_t)&fir_runtime_ptrace_self_ok, 1)) return 0;\n"
         "#endif\n"
         "    return 1;\n"
         "}\n\n",
+        fir_shield_raw_syscalls_c(),
         (unsigned long long)seed_a,
         (unsigned long long)decoy_val,
+        st_arr, (unsigned)st_mask,
+        ev_arr, (unsigned)ev_mask,
         (unsigned long long)seed_c,
         (unsigned long long)seed_c);
 
-    if (gn < 0 || (size_t)gn >= sizeof(guard_block)) {
+    if (gn < 0 || (size_t)gn >= gb_cap) {
+        free(guard_block);
         free(src);
         return -1;
     }
@@ -430,12 +675,14 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         (unsigned long long)(seed_a ^ seed_c),
         (unsigned long long)seed_b);
     if (ecn < 0 || (size_t)ecn >= sizeof(entry_check)) {
+        free(guard_block);
         free(src);
         return -1;
     }
 
     FILE *out = fopen(c_path, "wb");
     if (!out) {
+        free(guard_block);
         free(src);
         return -1;
     }
@@ -452,6 +699,7 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
     if (ok && tail_len > 0 && fwrite(src + brace_pos + 1u, 1u, tail_len, out) != tail_len) ok = 0;
 
     if (fclose(out) != 0) ok = 0;
+    free(guard_block);
     free(src);
     return ok ? 0 : -1;
 }
@@ -571,13 +819,13 @@ typedef struct {
     uint64_t rng;
     uint64_t ks_seed;
     uint64_t ks_k1;
-    uint64_t ks_k2;
     unsigned ks_rot;
     uint64_t pos_p1;
     uint64_t pos_p2;
     uint64_t pos_p3;
-    uint64_t sk;
-    uint64_t sa;
+    uint64_t aff_a;     /* odd 64-bit multiplier A for homomorphic E(v) = v * A + B */
+    uint64_t aff_a_inv; /* A^{-1} mod 2^64 */
+    uint64_t aff_b;     /* secret additive offset B */
     uint64_t imm_mulA;
     uint64_t imm_addA;
     uint64_t imm_mulB;
@@ -612,12 +860,12 @@ static uint64_t fir_poly_vm_inv64(uint64_t a) {
 }
 
 FIR_SM_MAYBE_UNUSED
-static inline uint8_t fir_poly_vm_v3_ks_byte(uint64_t ks_seed,
-                                             uint64_t ks_k1,
-                                             uint64_t ks_k2,
+static inline uint8_t fir_poly_vm_v4_ks_byte(uint64_t ks0,
+                                             uint64_t ks1,
                                              size_t pos) {
-    uint64_t p = (uint64_t)pos;
-    return (uint8_t)((((p * ks_k1 + ks_seed) ^ ((p * ks_k2) >> 7)) >> 24) & 0xFFu);
+    uint64_t lo = (uint64_t)(pos & 255u);
+    uint64_t hi = (uint64_t)(pos >> 8);
+    return (uint8_t)((((ks0 + lo * ks1) >> 24) ^ (lo * 0x9du)) ^ (hi * 0x6bu));
 }
 
 FIR_SM_MAYBE_UNUSED
@@ -675,7 +923,7 @@ static void fir_poly_vm_v2_ctx_init(FirPolyVmV2Ctx *ctx,
     fir_2fa_sha256_final(&sc, ctx->src_hash);
 
     uint8_t msg[11 + 32];
-    memcpy(msg, "GLOB-VM-V3\0", 11u);
+    memcpy(msg, "GLOB-VM-V4\0", 11u);
     memcpy(msg + 11u, ctx->src_hash, 32u);
     uint8_t glob_key[32];
     fir_2fa_hmac_sha256(ctx->master_seed, 32u, msg, sizeof(msg), glob_key);
@@ -691,7 +939,7 @@ static void fir_poly_vm_fn_ctx_init(FirPolyVmFnCtx *fctx,
     fctx->fn_id = fn_id;
 
     uint8_t msg[9 + 32 + 4];
-    memcpy(msg, "FN-VM-V3\0", 9u);
+    memcpy(msg, "FN-VM-V4\0", 9u);
     memcpy(msg + 9u, gctx->src_hash, 32u);
     msg[41] = (uint8_t)(fn_id & 0xFFu);
     msg[42] = (uint8_t)((fn_id >> 8) & 0xFFu);
@@ -702,13 +950,16 @@ static void fir_poly_vm_fn_ctx_init(FirPolyVmFnCtx *fctx,
     uint64_t st = fir_poly_vm_seed_from_bytes(fctx->fn_key);
     fctx->ks_seed   = fir_poly_splitmix64(&st);
     fctx->ks_k1     = fir_poly_splitmix64(&st) | 1ULL;
-    fctx->ks_k2     = fir_poly_splitmix64(&st) | 1ULL;
     fctx->ks_rot    = 1u + (unsigned)(fir_poly_splitmix64(&st) % 63u);
     fctx->pos_p1    = fir_poly_splitmix64(&st) | 1ULL;
     fctx->pos_p2    = fir_poly_splitmix64(&st);
     fctx->pos_p3    = fir_poly_splitmix64(&st) | 1ULL;
-    fctx->sk        = fir_poly_splitmix64(&st);
-    fctx->sa        = fir_poly_splitmix64(&st);
+    fctx->aff_a     = fir_poly_splitmix64(&st) | 1ULL;
+    if (fctx->aff_a == 1ULL || fctx->aff_a == 0xFFFFFFFFFFFFFFFFULL) {
+        fctx->aff_a ^= 0xA5A5A5A5A5A5A5A4ULL;
+    }
+    fctx->aff_a_inv = fir_poly_vm_inv64(fctx->aff_a);
+    fctx->aff_b     = fir_poly_splitmix64(&st);
     fctx->imm_mulA  = fir_poly_splitmix64(&st) | 1ULL;
     fctx->imm_addA  = fir_poly_splitmix64(&st);
     fctx->imm_mulB  = fir_poly_splitmix64(&st) | 1ULL;
@@ -740,7 +991,7 @@ static void fir_poly_vm_fn_ctx_init(FirPolyVmFnCtx *fctx,
 FIR_SM_MAYBE_UNUSED
 static void fir_poly_vm_fn_crypt(const FirPolyVmFnCtx *fctx, uint8_t *buf, size_t len) {
     for (size_t i = 0; i < len; i++) {
-        buf[i] ^= fir_poly_vm_v3_ks_byte(fctx->ks_seed, fctx->ks_k1, fctx->ks_k2, i);
+        buf[i] ^= fir_poly_vm_v4_ks_byte(fctx->ks_seed, fctx->ks_k1, i);
     }
 }
 

@@ -250,6 +250,18 @@ static void fir_x25519_store_le16(uint8_t out[2], uint16_t v) {
     out[1] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
+FIR_X25519_MAYBE_UNUSED
+static uint64_t fir_x25519_load_le64(const uint8_t in[8]) {
+    return ((uint64_t)in[0])       |
+           ((uint64_t)in[1] << 8)  |
+           ((uint64_t)in[2] << 16) |
+           ((uint64_t)in[3] << 24) |
+           ((uint64_t)in[4] << 32) |
+           ((uint64_t)in[5] << 40) |
+           ((uint64_t)in[6] << 48) |
+           ((uint64_t)in[7] << 56);
+}
+
 static uint32_t fir_x25519_load_le32(const uint8_t in[4]) {
     return ((uint32_t)in[0])       |
            ((uint32_t)in[1] << 8)  |
@@ -1793,20 +1805,27 @@ static int fir_enclave_exec(const FirEnclaveStore *st,
  * ========================================================================= */
 
 #define FIR_STREAM_VERSION       4u
+#define FIR_STREAM_VERSION_V5    5u
 #define FIR_STREAM_HEADER_SIZE   56u
 #define FIR_STREAM_TAG_LEN       32u
 #define FIR_STREAM_MAC_LEN       32u
 #define FIR_STREAM_MAX_PAYLOAD   (16u * 1024u * 1024u)
+#define FIR_STREAM_MAX_META      (64u * 1024u)
+#define FIR_STREAM_MAX_CT        (FIR_STREAM_MAX_PAYLOAD + 4u + FIR_STREAM_MAX_META)
 #define FIR_STREAM_MIN_FILE_SIZE (FIR_STREAM_HEADER_SIZE + FIR_STREAM_TAG_LEN + FIR_STREAM_MAC_LEN)
-#define FIR_STREAM_MAX_FILE_SIZE (FIR_STREAM_HEADER_SIZE + FIR_STREAM_MAX_PAYLOAD + FIR_STREAM_TAG_LEN + FIR_STREAM_MAC_LEN)
+#define FIR_STREAM_MAX_FILE_SIZE (FIR_STREAM_HEADER_SIZE + FIR_STREAM_MAX_CT + FIR_STREAM_TAG_LEN + FIR_STREAM_MAC_LEN)
 
-static const char FIR_STREAM_MAC_DOMAIN[] = "JUDECCA-STREAM-BUNDLE-V4"; /* 25 bytes incl. NUL */
+static const char FIR_STREAM_MAC_DOMAIN[]    = "JUDECCA-STREAM-BUNDLE-V4"; /* 25 bytes incl. NUL */
+static const char FIR_STREAM_MAC_DOMAIN_V5[] = "JUDECCA-STREAM-BUNDLE-V5"; /* 25 bytes incl. NUL */
 _Static_assert(sizeof(FIR_STREAM_MAC_DOMAIN) == 25u, "stream bundle v4 MAC domain must be 25 bytes");
+_Static_assert(sizeof(FIR_STREAM_MAC_DOMAIN_V5) == 25u, "stream bundle v5 MAC domain must be 25 bytes");
 
 typedef struct {
     uint8_t bin_id[32];
     uint8_t *payload; /* decrypted payload in server RAM, wiped on free */
     size_t payload_len;
+    uint8_t *meta;    /* optional decrypted watermark metadata (FBN5/FWM5), wiped on free */
+    size_t meta_len;
 } FirStreamEntry;
 
 typedef struct {
@@ -1815,8 +1834,10 @@ typedef struct {
     size_t cap;
 } FirStreamStore;
 
-static void fir_stream_compute_mac(
+static void fir_stream_compute_mac_domain(
     const uint8_t sign_key[32],
+    const char *domain,
+    size_t domain_len,
     const uint8_t *prefix,
     size_t prefix_len,
     uint8_t out_mac[FIR_STREAM_MAC_LEN]
@@ -1834,7 +1855,7 @@ static void fir_stream_compute_mac(
 
     fir_2fa_sha256_init(&ctx);
     fir_2fa_sha256_update(&ctx, ipad, 64u);
-    fir_2fa_sha256_update(&ctx, (const uint8_t *)FIR_STREAM_MAC_DOMAIN, sizeof(FIR_STREAM_MAC_DOMAIN));
+    fir_2fa_sha256_update(&ctx, (const uint8_t *)domain, domain_len);
     if (prefix_len > 0u) {
         fir_2fa_sha256_update(&ctx, prefix, prefix_len);
     }
@@ -1868,6 +1889,12 @@ static void fir_stream_store_free(FirStreamStore *st) {
             }
             free(st->items[i].payload);
         }
+        if (st->items[i].meta) {
+            if (st->items[i].meta_len > 0u) {
+                fir_2fa_memzero(st->items[i].meta, st->items[i].meta_len);
+            }
+            free(st->items[i].meta);
+        }
         fir_2fa_memzero(st->items[i].bin_id, 32u);
     }
     free(st->items);
@@ -1877,18 +1904,25 @@ static void fir_stream_store_free(FirStreamStore *st) {
 }
 
 FIR_X25519_MAYBE_UNUSED
-static int fir_stream_write_bundle(
+static int fir_stream_write_bundle_ex(
     const char *path,
     const char magic[4],
     const uint8_t bin_id[32],
     const uint8_t k_bin[32],
     const uint8_t sign_key[32],
     const uint8_t *payload,
-    size_t payload_len
+    size_t payload_len,
+    const uint8_t *meta,
+    size_t meta_len
 ) {
     if (!path || !path[0] || !magic || !bin_id || !k_bin || !sign_key) return -1;
     if (payload_len > FIR_STREAM_MAX_PAYLOAD) return -1;
     if (payload_len > 0u && !payload) return -1;
+    if (meta_len > FIR_STREAM_MAX_META) return -1;
+    if (meta_len > 0u && !meta) return -1;
+
+    int is_v5 = (memcmp(magic, "FBN5", 4u) == 0 || memcmp(magic, "FWM5", 4u) == 0);
+    if (!is_v5 && meta_len > 0u) return -1;
 
     uint8_t nonce[12];
     if (fir_2fa_urandom(nonce, sizeof(nonce)) != 0) {
@@ -1896,31 +1930,71 @@ static int fir_stream_write_bundle(
         return -1;
     }
 
-    size_t prefix_len = FIR_STREAM_HEADER_SIZE + payload_len + FIR_STREAM_TAG_LEN;
+    size_t plain_len = is_v5 ? (4u + meta_len + payload_len) : payload_len;
+    uint8_t *v5_plain = NULL;
+    const uint8_t *seal_in = payload;
+    if (is_v5) {
+        v5_plain = (uint8_t *)malloc(plain_len);
+        if (!v5_plain) {
+            fir_2fa_memzero(nonce, sizeof(nonce));
+            return -1;
+        }
+        fir_x25519_store_le32(v5_plain, (uint32_t)meta_len);
+        if (meta_len > 0u) memcpy(v5_plain + 4u, meta, meta_len);
+        if (payload_len > 0u) memcpy(v5_plain + 4u + meta_len, payload, payload_len);
+        seal_in = v5_plain;
+    }
+
+    size_t prefix_len = FIR_STREAM_HEADER_SIZE + plain_len + FIR_STREAM_TAG_LEN;
     size_t total_len = prefix_len + FIR_STREAM_MAC_LEN;
     uint8_t *buf = (uint8_t *)malloc(total_len);
     if (!buf) {
+        if (v5_plain) {
+            fir_2fa_memzero(v5_plain, plain_len);
+            free(v5_plain);
+        }
         fir_2fa_memzero(nonce, sizeof(nonce));
         return -1;
     }
 
     memcpy(buf + 0u, magic, 4u);
-    fir_x25519_store_le32(buf + 4u, FIR_STREAM_VERSION);
+    fir_x25519_store_le32(buf + 4u, is_v5 ? FIR_STREAM_VERSION_V5 : FIR_STREAM_VERSION);
     memcpy(buf + 8u, bin_id, 32u);
     memcpy(buf + 40u, nonce, 12u);
-    fir_x25519_store_le32(buf + 52u, (uint32_t)payload_len);
+    fir_x25519_store_le32(buf + 52u, (uint32_t)plain_len);
 
-    uint8_t *ct_ptr = (payload_len > 0u) ? (buf + FIR_STREAM_HEADER_SIZE) : NULL;
-    uint8_t *tag_ptr = buf + FIR_STREAM_HEADER_SIZE + payload_len;
-    if (fir_aead_seal(k_bin, nonce, bin_id, 32u, payload, payload_len, ct_ptr, tag_ptr) != 0) {
-        fir_2fa_memzero(nonce, sizeof(nonce));
+    uint8_t aad_v5[36];
+    const uint8_t *aad_ptr = bin_id;
+    size_t aad_len = 32u;
+    if (is_v5) {
+        memcpy(aad_v5 + 0u, magic, 4u);
+        memcpy(aad_v5 + 4u, bin_id, 32u);
+        aad_ptr = aad_v5;
+        aad_len = sizeof(aad_v5);
+    }
+
+    uint8_t *ct_ptr = (plain_len > 0u) ? (buf + FIR_STREAM_HEADER_SIZE) : NULL;
+    uint8_t *tag_ptr = buf + FIR_STREAM_HEADER_SIZE + plain_len;
+    int seal_rc = fir_aead_seal(k_bin, nonce, aad_ptr, aad_len, seal_in, plain_len, ct_ptr, tag_ptr);
+    if (v5_plain) {
+        fir_2fa_memzero(v5_plain, plain_len);
+        free(v5_plain);
+    }
+    fir_2fa_memzero(aad_v5, sizeof(aad_v5));
+    fir_2fa_memzero(nonce, sizeof(nonce));
+    if (seal_rc != 0) {
         fir_2fa_memzero(buf, total_len);
         free(buf);
         return -1;
     }
-    fir_2fa_memzero(nonce, sizeof(nonce));
 
-    fir_stream_compute_mac(sign_key, buf, prefix_len, buf + prefix_len);
+    if (is_v5) {
+        fir_stream_compute_mac_domain(sign_key, FIR_STREAM_MAC_DOMAIN_V5, sizeof(FIR_STREAM_MAC_DOMAIN_V5),
+                                      buf, prefix_len, buf + prefix_len);
+    } else {
+        fir_stream_compute_mac_domain(sign_key, FIR_STREAM_MAC_DOMAIN, sizeof(FIR_STREAM_MAC_DOMAIN),
+                                      buf, prefix_len, buf + prefix_len);
+    }
 
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
@@ -1937,6 +2011,19 @@ static int fir_stream_write_bundle(
     fir_2fa_memzero(buf, total_len);
     free(buf);
     return rc;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_stream_write_bundle(
+    const char *path,
+    const char magic[4],
+    const uint8_t bin_id[32],
+    const uint8_t k_bin[32],
+    const uint8_t sign_key[32],
+    const uint8_t *payload,
+    size_t payload_len
+) {
+    return fir_stream_write_bundle_ex(path, magic, bin_id, k_bin, sign_key, payload, payload_len, NULL, 0u);
 }
 
 FIR_X25519_MAYBE_UNUSED
@@ -1980,10 +2067,35 @@ static int fir_stream_load_file(
     }
     close(fd);
 
-    /* Verify bundle_mac BEFORE parsing any header fields */
+    /* Determine accepted magic family (FBN4/FBN5 or FWM4/FWM5) */
+    int file_is_v5 = 0;
+    int magic_ok = 0;
+    if ((memcmp(magic, "FBN4", 4u) == 0 || memcmp(magic, "FBN5", 4u) == 0)) {
+        if (memcmp(raw, "FBN4", 4u) == 0) { magic_ok = 1; file_is_v5 = 0; }
+        else if (memcmp(raw, "FBN5", 4u) == 0) { magic_ok = 1; file_is_v5 = 1; }
+    } else if ((memcmp(magic, "FWM4", 4u) == 0 || memcmp(magic, "FWM5", 4u) == 0)) {
+        if (memcmp(raw, "FWM4", 4u) == 0) { magic_ok = 1; file_is_v5 = 0; }
+        else if (memcmp(raw, "FWM5", 4u) == 0) { magic_ok = 1; file_is_v5 = 1; }
+    } else if (memcmp(raw, magic, 4u) == 0) {
+        magic_ok = 1;
+        file_is_v5 = 0;
+    }
+    if (!magic_ok) {
+        fir_2fa_memzero(raw, file_len);
+        free(raw);
+        return -1;
+    }
+
+    /* Verify bundle_mac BEFORE parsing any other header fields */
     size_t prefix_len = file_len - FIR_STREAM_MAC_LEN;
     uint8_t expected_mac[FIR_STREAM_MAC_LEN];
-    fir_stream_compute_mac(sign_key, raw, prefix_len, expected_mac);
+    if (file_is_v5) {
+        fir_stream_compute_mac_domain(sign_key, FIR_STREAM_MAC_DOMAIN_V5, sizeof(FIR_STREAM_MAC_DOMAIN_V5),
+                                      raw, prefix_len, expected_mac);
+    } else {
+        fir_stream_compute_mac_domain(sign_key, FIR_STREAM_MAC_DOMAIN, sizeof(FIR_STREAM_MAC_DOMAIN),
+                                      raw, prefix_len, expected_mac);
+    }
     int mac_ok = fir_2fa_ct_eq(expected_mac, raw + prefix_len, FIR_STREAM_MAC_LEN);
     fir_2fa_memzero(expected_mac, sizeof(expected_mac));
     if (!mac_ok) {
@@ -1993,27 +2105,28 @@ static int fir_stream_load_file(
         return -1;
     }
 
-    if (memcmp(raw + 0u, magic, 4u) != 0) {
-        fir_2fa_memzero(raw, file_len);
-        free(raw);
-        return -1;
-    }
     uint32_t ver = fir_x25519_load_le32(raw + 4u);
-    if (ver != FIR_STREAM_VERSION) {
+    uint32_t expected_ver = file_is_v5 ? FIR_STREAM_VERSION_V5 : FIR_STREAM_VERSION;
+    if (ver != expected_ver) {
         fir_2fa_memzero(raw, file_len);
         free(raw);
         return -1;
     }
+
     uint32_t ct_len = fir_x25519_load_le32(raw + 52u);
-    if (ct_len > FIR_STREAM_MAX_PAYLOAD ||
+    uint32_t max_ct = file_is_v5 ? FIR_STREAM_MAX_CT : FIR_STREAM_MAX_PAYLOAD;
+    if (ct_len > max_ct ||
+        (file_is_v5 && ct_len < 4u) ||
         (size_t)FIR_STREAM_HEADER_SIZE + (size_t)ct_len + FIR_STREAM_TAG_LEN + FIR_STREAM_MAC_LEN != file_len) {
         fir_2fa_memzero(raw, file_len);
         free(raw);
         return -1;
     }
 
+    uint8_t file_magic[4];
     uint8_t bin_id[32];
     uint8_t nonce[12];
+    memcpy(file_magic, raw + 0u, 4u);
     memcpy(bin_id, raw + 8u, 32u);
     memcpy(nonce, raw + 40u, 12u);
 
@@ -2037,9 +2150,20 @@ static int fir_stream_load_file(
         }
     }
 
+    uint8_t aad_v5[36];
+    const uint8_t *aad_ptr = bin_id;
+    size_t aad_len = 32u;
+    if (file_is_v5) {
+        memcpy(aad_v5 + 0u, file_magic, 4u);
+        memcpy(aad_v5 + 4u, bin_id, 32u);
+        aad_ptr = aad_v5;
+        aad_len = sizeof(aad_v5);
+    }
+
     const uint8_t *ct_ptr = (ct_len > 0u) ? (raw + FIR_STREAM_HEADER_SIZE) : NULL;
     const uint8_t *tag_ptr = raw + FIR_STREAM_HEADER_SIZE + (size_t)ct_len;
-    int open_rc = fir_aead_open(k_bin, nonce, bin_id, 32u, ct_ptr, (size_t)ct_len, tag_ptr, plain);
+    int open_rc = fir_aead_open(k_bin, nonce, aad_ptr, aad_len, ct_ptr, (size_t)ct_len, tag_ptr, plain);
+    fir_2fa_memzero(aad_v5, sizeof(aad_v5));
     fir_2fa_memzero(k_bin, sizeof(k_bin));
     fir_2fa_memzero(nonce, sizeof(nonce));
     fir_2fa_memzero(raw, file_len);
@@ -2054,6 +2178,57 @@ static int fir_stream_load_file(
         return -1;
     }
 
+    uint8_t *out_payload = NULL;
+    size_t out_payload_len = 0u;
+    uint8_t *out_meta = NULL;
+    size_t out_meta_len = 0u;
+
+    if (!file_is_v5) {
+        out_payload = plain;
+        out_payload_len = (size_t)ct_len;
+        plain = NULL;
+    } else {
+        uint32_t mlen = fir_x25519_load_le32(plain);
+        if (mlen > FIR_STREAM_MAX_META || (size_t)mlen > (size_t)ct_len - 4u) {
+            fir_2fa_memzero(plain, (size_t)ct_len);
+            free(plain);
+            return -1;
+        }
+        size_t plen = (size_t)ct_len - 4u - (size_t)mlen;
+        if (plen > FIR_STREAM_MAX_PAYLOAD) {
+            fir_2fa_memzero(plain, (size_t)ct_len);
+            free(plain);
+            return -1;
+        }
+        if (mlen > 0u) {
+            out_meta = (uint8_t *)malloc((size_t)mlen);
+            if (!out_meta) {
+                fir_2fa_memzero(plain, (size_t)ct_len);
+                free(plain);
+                return -1;
+            }
+            memcpy(out_meta, plain + 4u, (size_t)mlen);
+            out_meta_len = (size_t)mlen;
+        }
+        if (plen > 0u) {
+            out_payload = (uint8_t *)malloc(plen);
+            if (!out_payload) {
+                if (out_meta) {
+                    fir_2fa_memzero(out_meta, out_meta_len);
+                    free(out_meta);
+                }
+                fir_2fa_memzero(plain, (size_t)ct_len);
+                free(plain);
+                return -1;
+            }
+            memcpy(out_payload, plain + 4u + (size_t)mlen, plen);
+            out_payload_len = plen;
+        }
+        fir_2fa_memzero(plain, (size_t)ct_len);
+        free(plain);
+        plain = NULL;
+    }
+
     /* Replace existing entry if bin_id already loaded */
     for (size_t i = 0; i < st->count; i++) {
         if (memcmp(st->items[i].bin_id, bin_id, 32u) == 0) {
@@ -2063,8 +2238,16 @@ static int fir_stream_load_file(
                 }
                 free(st->items[i].payload);
             }
-            st->items[i].payload = plain;
-            st->items[i].payload_len = (size_t)ct_len;
+            if (st->items[i].meta) {
+                if (st->items[i].meta_len > 0u) {
+                    fir_2fa_memzero(st->items[i].meta, st->items[i].meta_len);
+                }
+                free(st->items[i].meta);
+            }
+            st->items[i].payload = out_payload;
+            st->items[i].payload_len = out_payload_len;
+            st->items[i].meta = out_meta;
+            st->items[i].meta_len = out_meta_len;
             return 0;
         }
     }
@@ -2073,9 +2256,13 @@ static int fir_stream_load_file(
         size_t ncap = st->cap ? (st->cap * 2u) : 8u;
         FirStreamEntry *nitems = (FirStreamEntry *)realloc(st->items, ncap * sizeof(FirStreamEntry));
         if (!nitems) {
-            if (plain) {
-                fir_2fa_memzero(plain, (size_t)ct_len);
-                free(plain);
+            if (out_payload) {
+                fir_2fa_memzero(out_payload, out_payload_len);
+                free(out_payload);
+            }
+            if (out_meta) {
+                fir_2fa_memzero(out_meta, out_meta_len);
+                free(out_meta);
             }
             return -1;
         }
@@ -2085,8 +2272,10 @@ static int fir_stream_load_file(
 
     FirStreamEntry *dst = &st->items[st->count++];
     memcpy(dst->bin_id, bin_id, 32u);
-    dst->payload = plain;
-    dst->payload_len = (size_t)ct_len;
+    dst->payload = out_payload;
+    dst->payload_len = out_payload_len;
+    dst->meta = out_meta;
+    dst->meta_len = out_meta_len;
     return 0;
 }
 
@@ -2152,6 +2341,339 @@ static const FirStreamEntry *fir_stream_find(const FirStreamStore *st, const uin
         }
     }
     return NULL;
+}
+
+/* =========================================================================
+ * 6. Per-User Forensic Watermarking (Native PIC Poly-VM & WASM SLEB128)
+ * ========================================================================= */
+
+#define FIR_WM_MAX_BC_REGIONS 64u
+#define FIR_WASM_WM_SLOTS     4u
+
+#define FIR_WM_NATIVE_META_MAGIC    0x314D574Eu /* "NWM1" */
+#define FIR_WM_WASM_META_MAGIC      0x314D5757u /* "WWM1" */
+#define FIR_WM_NATIVE_META_MAX_SIZE (16u + 64u + FIR_WM_MAX_BC_REGIONS * 8u)
+#define FIR_WM_WASM_META_MAX_SIZE   (12u + FIR_WASM_WM_SLOTS * 24u)
+
+typedef struct {
+    uint32_t valid;
+    uint32_t wm_hdr_off;
+    uint32_t bc_count;
+    uint32_t bc_off[FIR_WM_MAX_BC_REGIONS];
+    uint32_t bc_len[FIR_WM_MAX_BC_REGIONS];
+    uint64_t base_inv[4];
+    uint64_t slot_pad[4];
+} FirWmMeta;
+
+typedef struct {
+    uint32_t valid;
+    uint32_t slot_count;
+    uint32_t u_off[FIR_WASM_WM_SLOTS];
+    uint32_t v_off[FIR_WASM_WM_SLOTS];
+    uint64_t orig_val[FIR_WASM_WM_SLOTS];
+    uint64_t slot_pad[FIR_WASM_WM_SLOTS];
+} FirWasmWmMeta;
+
+static const char FIR_WM_TAG_DOMAIN[] = "JUDECCA-WM-V1"; /* 14 bytes incl. NUL */
+_Static_assert(sizeof(FIR_WM_TAG_DOMAIN) == 14u, "watermark tag domain must be 14 bytes");
+
+/* wm_tag = HMAC-SHA256(master_key, "JUDECCA-WM-V1\0" || bin_id || identity) */
+FIR_X25519_MAYBE_UNUSED
+static void fir_wm_derive_tag(
+    const uint8_t master_key[32],
+    const uint8_t bin_id[32],
+    const char *identity,
+    size_t id_len,
+    uint8_t wm_tag[32]
+) {
+    if (!master_key || !bin_id || !wm_tag) return;
+    uint8_t ipad[64];
+    uint8_t opad[64];
+    uint8_t inner[32];
+    fir_2fa_sha256_ctx ctx;
+
+    for (size_t i = 0; i < 64u; i++) {
+        uint8_t kb = (i < 32u) ? master_key[i] : 0u;
+        ipad[i] = (uint8_t)(kb ^ 0x36u);
+        opad[i] = (uint8_t)(kb ^ 0x5Cu);
+    }
+
+    fir_2fa_sha256_init(&ctx);
+    fir_2fa_sha256_update(&ctx, ipad, 64u);
+    fir_2fa_sha256_update(&ctx, (const uint8_t *)FIR_WM_TAG_DOMAIN, sizeof(FIR_WM_TAG_DOMAIN));
+    fir_2fa_sha256_update(&ctx, bin_id, 32u);
+    if (identity && id_len > 0u) {
+        fir_2fa_sha256_update(&ctx, (const uint8_t *)identity, id_len);
+    }
+    fir_2fa_sha256_final(&ctx, inner);
+
+    fir_2fa_sha256_init(&ctx);
+    fir_2fa_sha256_update(&ctx, opad, 64u);
+    fir_2fa_sha256_update(&ctx, inner, 32u);
+    fir_2fa_sha256_final(&ctx, wm_tag);
+
+    fir_2fa_memzero(ipad, sizeof(ipad));
+    fir_2fa_memzero(opad, sizeof(opad));
+    fir_2fa_memzero(inner, sizeof(inner));
+}
+
+FIR_X25519_MAYBE_UNUSED
+static size_t fir_wm_encode_native_meta(const FirWmMeta *m, uint8_t *out, size_t cap) {
+    if (!m || !out || m->bc_count > FIR_WM_MAX_BC_REGIONS) return 0u;
+    size_t need = 16u + 64u + (size_t)m->bc_count * 8u;
+    if (cap < need) return 0u;
+
+    size_t p = 0u;
+    fir_x25519_store_le32(out + p, FIR_WM_NATIVE_META_MAGIC); p += 4u;
+    fir_x25519_store_le32(out + p, m->valid); p += 4u;
+    fir_x25519_store_le32(out + p, m->wm_hdr_off); p += 4u;
+    fir_x25519_store_le32(out + p, m->bc_count); p += 4u;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        fir_x25519_store_le64(out + p, m->base_inv[i]); p += 8u;
+    }
+    for (uint32_t i = 0u; i < 4u; i++) {
+        fir_x25519_store_le64(out + p, m->slot_pad[i]); p += 8u;
+    }
+    for (uint32_t r = 0u; r < m->bc_count; r++) {
+        fir_x25519_store_le32(out + p, m->bc_off[r]); p += 4u;
+        fir_x25519_store_le32(out + p, m->bc_len[r]); p += 4u;
+    }
+    return p;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_decode_native_meta(const uint8_t *in, size_t len, FirWmMeta *out) {
+    if (!in || !out || len < 80u) return -1;
+    uint32_t magic = fir_x25519_load_le32(in + 0u);
+    if (magic != FIR_WM_NATIVE_META_MAGIC) return -1;
+    uint32_t valid = fir_x25519_load_le32(in + 4u);
+    uint32_t hdr_off = fir_x25519_load_le32(in + 8u);
+    uint32_t bc_count = fir_x25519_load_le32(in + 12u);
+    if (bc_count > FIR_WM_MAX_BC_REGIONS) return -1;
+    size_t expect = 80u + (size_t)bc_count * 8u;
+    if (len != expect) return -1;
+
+    memset(out, 0, sizeof(*out));
+    out->valid = valid;
+    out->wm_hdr_off = hdr_off;
+    out->bc_count = bc_count;
+    size_t p = 16u;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        out->base_inv[i] = fir_x25519_load_le64(in + p); p += 8u;
+    }
+    for (uint32_t i = 0u; i < 4u; i++) {
+        out->slot_pad[i] = fir_x25519_load_le64(in + p); p += 8u;
+    }
+    for (uint32_t r = 0u; r < bc_count; r++) {
+        out->bc_off[r] = fir_x25519_load_le32(in + p); p += 4u;
+        out->bc_len[r] = fir_x25519_load_le32(in + p); p += 4u;
+    }
+    return 0;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_stamp_native_blob(
+    uint8_t *blob,
+    size_t blob_len,
+    const FirWmMeta *m,
+    const uint8_t wm_tag[32]
+) {
+    if (!blob || !m || !wm_tag || !m->valid) return -1;
+    if (m->bc_count == 0u || m->bc_count > FIR_WM_MAX_BC_REGIONS) return -1;
+    size_t hdr_off = (size_t)m->wm_hdr_off;
+    if (hdr_off > blob_len || blob_len - hdr_off < 80u) return -1;
+
+    for (uint32_t r = 0u; r < m->bc_count; r++) {
+        size_t roff = (size_t)m->bc_off[r];
+        size_t rlen = (size_t)m->bc_len[r];
+        if (roff > blob_len || rlen > blob_len - roff) return -1;
+        /* Reject overlap with 80-byte watermark header */
+        if (rlen > 0u && roff < hdr_off + 80u && hdr_off < roff + rlen) return -1;
+    }
+
+    uint64_t old_mask = fir_x25519_load_le64(blob + hdr_off);
+    uint64_t new_mask = fir_x25519_load_le64(wm_tag);
+    uint64_t delta = old_mask ^ new_mask;
+
+    uint64_t chk = 0xCBF29CE484222325ULL;
+    for (uint32_t r = 0u; r < m->bc_count; r++) {
+        uint8_t *p = blob + m->bc_off[r];
+        uint32_t blen = m->bc_len[r];
+        for (uint32_t j = 0u; j < blen; j++) {
+            uint8_t xm = (uint8_t)((delta >> ((j & 7u) * 8u)) & 0xFFu);
+            p[j] ^= xm;
+            chk ^= (uint64_t)p[j];
+            chk *= 0x100000001B3ULL;
+        }
+    }
+
+    fir_x25519_store_le64(blob + hdr_off + 0u, new_mask);
+    for (uint32_t i = 0u; i < 4u; i++) {
+        uint64_t t_i = fir_x25519_load_le64(wm_tag + (size_t)i * 8u);
+        uint64_t w_a = t_i ^ m->slot_pad[i];
+        uint64_t w_b = w_a ^ m->base_inv[i];
+        fir_x25519_store_le64(blob + hdr_off + (1u + (size_t)i * 2u) * 8u, w_a);
+        fir_x25519_store_le64(blob + hdr_off + (2u + (size_t)i * 2u) * 8u, w_b);
+    }
+    fir_x25519_store_le64(blob + hdr_off + 72u, chk);
+    return 0;
+}
+
+/* Returns 0 if valid & consistent, 1 if partial recovery when partially tampered, -1 on OOB/invalid */
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_extract_native_blob(
+    const uint8_t *leaked,
+    size_t leaked_len,
+    const FirWmMeta *m,
+    uint8_t wm_tag_out[32]
+) {
+    if (!leaked || !m || !wm_tag_out || !m->valid) return -1;
+    size_t hdr_off = (size_t)m->wm_hdr_off;
+    if (hdr_off > leaked_len || leaked_len - hdr_off < 80u) return -1;
+
+    uint64_t hdr_mask = fir_x25519_load_le64(leaked + hdr_off);
+    int all_ok = 1;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        uint64_t w_a = fir_x25519_load_le64(leaked + hdr_off + (1u + (size_t)i * 2u) * 8u);
+        uint64_t w_b = fir_x25519_load_le64(leaked + hdr_off + (2u + (size_t)i * 2u) * 8u);
+        if ((w_a ^ w_b) != m->base_inv[i]) {
+            all_ok = 0;
+        }
+        uint64_t tag_w = w_a ^ m->slot_pad[i];
+        fir_x25519_store_le64(wm_tag_out + (size_t)i * 8u, tag_w);
+    }
+    uint64_t tag0 = fir_x25519_load_le64(wm_tag_out);
+    if (tag0 != hdr_mask) {
+        all_ok = 0;
+        uint64_t w_b0 = fir_x25519_load_le64(leaked + hdr_off + 16u);
+        if (((w_b0 ^ m->base_inv[0]) ^ m->slot_pad[0]) == hdr_mask) {
+            fir_x25519_store_le64(wm_tag_out, hdr_mask);
+        }
+    }
+    return all_ok ? 0 : 1;
+}
+
+/* Fixed 10-byte WebAssembly SLEB128 (i64.const) encoder & decoder */
+FIR_X25519_MAYBE_UNUSED
+static void fir_wasm_encode_sleb64_10(uint64_t v, uint8_t out[10]) {
+    for (unsigned i = 0u; i < 9u; i++) {
+        out[i] = (uint8_t)(((v >> (i * 7u)) & 0x7Fu) | 0x80u);
+    }
+    out[9] = ((v >> 63) != 0ULL) ? 0x7Fu : 0x00u;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_wasm_decode_sleb64_10(const uint8_t in[10], uint64_t *out) {
+    if (!in || !out) return -1;
+    uint64_t v = 0ULL;
+    for (unsigned i = 0u; i < 9u; i++) {
+        if ((in[i] & 0x80u) == 0u) return -1;
+        v |= ((uint64_t)(in[i] & 0x7Fu) << (i * 7u));
+    }
+    if (in[9] == 0x00u) {
+        /* non-negative i64: bit 63 is 0 */
+    } else if (in[9] == 0x7Fu) {
+        v |= (1ULL << 63);
+    } else {
+        return -1;
+    }
+    *out = v;
+    return 0;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static size_t fir_wm_encode_wasm_meta(const FirWasmWmMeta *m, uint8_t *out, size_t cap) {
+    if (!m || !out || m->slot_count > FIR_WASM_WM_SLOTS) return 0u;
+    size_t need = 12u + (size_t)m->slot_count * 24u;
+    if (cap < need) return 0u;
+
+    size_t p = 0u;
+    fir_x25519_store_le32(out + p, FIR_WM_WASM_META_MAGIC); p += 4u;
+    fir_x25519_store_le32(out + p, m->valid); p += 4u;
+    fir_x25519_store_le32(out + p, m->slot_count); p += 4u;
+    for (uint32_t i = 0u; i < m->slot_count; i++) {
+        fir_x25519_store_le32(out + p, m->u_off[i]); p += 4u;
+        fir_x25519_store_le32(out + p, m->v_off[i]); p += 4u;
+        fir_x25519_store_le64(out + p, m->orig_val[i]); p += 8u;
+        fir_x25519_store_le64(out + p, m->slot_pad[i]); p += 8u;
+    }
+    return p;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_decode_wasm_meta(const uint8_t *in, size_t len, FirWasmWmMeta *out) {
+    if (!in || !out || len < 12u) return -1;
+    uint32_t magic = fir_x25519_load_le32(in + 0u);
+    if (magic != FIR_WM_WASM_META_MAGIC) return -1;
+    uint32_t valid = fir_x25519_load_le32(in + 4u);
+    uint32_t slot_count = fir_x25519_load_le32(in + 8u);
+    if (slot_count > FIR_WASM_WM_SLOTS) return -1;
+    size_t expect = 12u + (size_t)slot_count * 24u;
+    if (len != expect) return -1;
+
+    memset(out, 0, sizeof(*out));
+    out->valid = valid;
+    out->slot_count = slot_count;
+    size_t p = 12u;
+    for (uint32_t i = 0u; i < slot_count; i++) {
+        out->u_off[i] = fir_x25519_load_le32(in + p); p += 4u;
+        out->v_off[i] = fir_x25519_load_le32(in + p); p += 4u;
+        out->orig_val[i] = fir_x25519_load_le64(in + p); p += 8u;
+        out->slot_pad[i] = fir_x25519_load_le64(in + p); p += 8u;
+    }
+    return 0;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_stamp_wasm_blob(
+    uint8_t *wasm,
+    size_t wasm_len,
+    const FirWasmWmMeta *m,
+    const uint8_t wm_tag[32]
+) {
+    if (!wasm || !m || !wm_tag || !m->valid) return -1;
+    if (m->slot_count == 0u || m->slot_count > FIR_WASM_WM_SLOTS) return -1;
+
+    for (uint32_t i = 0u; i < m->slot_count; i++) {
+        if ((size_t)m->u_off[i] > wasm_len || wasm_len - (size_t)m->u_off[i] < 10u) return -1;
+        if ((size_t)m->v_off[i] > wasm_len || wasm_len - (size_t)m->v_off[i] < 10u) return -1;
+    }
+
+    for (uint32_t i = 0u; i < m->slot_count; i++) {
+        uint64_t t_i = fir_x25519_load_le64(wm_tag + (size_t)(i % 4u) * 8u);
+        uint64_t u = t_i ^ m->slot_pad[i];
+        uint64_t v = m->orig_val[i] ^ u;
+        fir_wasm_encode_sleb64_10(u, wasm + m->u_off[i]);
+        fir_wasm_encode_sleb64_10(v, wasm + m->v_off[i]);
+    }
+    return 0;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_extract_wasm_blob(
+    const uint8_t *leaked,
+    size_t leaked_len,
+    const FirWasmWmMeta *m,
+    uint8_t wm_tag_out[32]
+) {
+    if (!leaked || !m || !wm_tag_out || !m->valid) return -1;
+    if (m->slot_count == 0u || m->slot_count > FIR_WASM_WM_SLOTS) return -1;
+
+    memset(wm_tag_out, 0, 32u);
+    int all_ok = 1;
+    for (uint32_t i = 0u; i < m->slot_count; i++) {
+        if ((size_t)m->u_off[i] > leaked_len || leaked_len - (size_t)m->u_off[i] < 10u) return -1;
+        if ((size_t)m->v_off[i] > leaked_len || leaked_len - (size_t)m->v_off[i] < 10u) return -1;
+        uint64_t u = 0ULL, v = 0ULL;
+        if (fir_wasm_decode_sleb64_10(leaked + m->u_off[i], &u) != 0) return -1;
+        if (fir_wasm_decode_sleb64_10(leaked + m->v_off[i], &v) != 0) return -1;
+        if ((u ^ v) != m->orig_val[i]) {
+            all_ok = 0;
+        }
+        uint64_t wm_u64 = u ^ m->slot_pad[i];
+        fir_x25519_store_le64(wm_tag_out + (size_t)(i % 4u) * 8u, wm_u64);
+    }
+    return all_ok ? 0 : 1;
 }
 
 #endif /* FIR_X25519_C_INCLUDED */

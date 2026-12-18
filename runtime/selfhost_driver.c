@@ -1751,7 +1751,8 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>]\n"
         "  %s stdlib-table <seed-hex>\n"
         "  %s firl-keygen\n"
-        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32> (restrict RPC to listed fn_id(s), intersection with public exports)] [--lease-bundle <file.firbin>] [--lease-dir <dir>] [--allow-static-key-lease] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] [--max-requests N]\n"
+        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32> (restrict RPC to listed fn_id(s), intersection with public exports)] [--lease-bundle <file.firbin>] [--lease-dir <dir>] [--allow-static-key-lease] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] [--max-requests N] [--rpc-rate-limit N]\n"
+        "  %s firl-trace-watermark --bundle <app.firbin|app.firwasm> --key-hex <64-hex> [--enclave-sign-key-hex <64-hex>] [--tokens-file <path>] [--user <id1,id2,...>] <leaked_file>\n"
         "  %s check <file> [--json]\n"
         "  %s fmt <file> [-w|--write]\n"
         "  %s init <dir>\n"
@@ -1764,7 +1765,7 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s --version\n",
         prog, prog, prog, prog, prog, prog, prog, prog,
         prog, prog, prog, prog, prog, prog, prog, prog,
-        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
@@ -2202,7 +2203,8 @@ int main(int argc, char **argv) {
                 strcmp(argv[i], "--fir-enclave") == 0 || strcmp(argv[i], "--server-pub-hex") == 0 ||
                 strcmp(argv[i], "--enclave-out") == 0 || strcmp(argv[i], "--enclave-export") == 0 ||
                 strcmp(argv[i], "--enclave-sign-key-hex") == 0 || strcmp(argv[i], "--key-out") == 0 ||
-                strcmp(argv[i], "--lease-bundle-out") == 0 || strcmp(argv[i], "--wasm-bundle-out") == 0) {
+                strcmp(argv[i], "--lease-bundle-out") == 0 || strcmp(argv[i], "--wasm-bundle-out") == 0 ||
+                strcmp(argv[i], "--print-key-unsafe") == 0) {
                 is_fir_mode = 1;
                 break;
             }
@@ -2253,6 +2255,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "firl-serve") == 0 && argc >= 2) {
         return cmd_firl_serve(argc, argv);
+    }
+    if (strcmp(argv[1], "firl-trace-watermark") == 0 && argc >= 2) {
+        return cmd_firl_trace_watermark(argc, argv);
     }
     if (strcmp(argv[1], "compile-modules") == 0 && argc >= 5) {
         return cmd_compile_modules(argv[2], argv[3], argc - 4, &argv[4]);

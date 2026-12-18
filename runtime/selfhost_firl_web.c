@@ -108,11 +108,34 @@ typedef struct {
     int hit_count;
 } FirlWebRateBucket;
 
+#define FIRL_WEB_RPC_MAX_DIST    32
+#define FIRL_WEB_RPC_ENUM_THRESH 15
+
+typedef struct {
+    uint64_t h;
+    time_t sec;
+} FirlWebRpcDistEntry;
+
+typedef struct {
+    uint8_t key[32];
+    int in_use;
+    FirlWebHitBin bins[FIRL_WEB_RATE_WINDOW + 2];
+    int bin_count;
+    int hit_count;
+    FirlWebRpcDistEntry dist[FIRL_WEB_RPC_MAX_DIST];
+    int dist_count;
+    time_t last_warn_sec;
+} FirlWebRpcBucket;
+
 typedef struct {
     FirlWebChallenge challenges[FIRL_WEB_MAX_CHALLENGES];
     int chal_head;
     FirlWebRateBucket buckets[FIRL_WEB_MAX_IPS];
     int bucket_next_evict;
+    FirlWebRpcBucket rpc_ip_buckets[FIRL_WEB_MAX_IPS];
+    int rpc_ip_evict;
+    FirlWebRpcBucket rpc_acct_buckets[FIRL_WEB_MAX_IPS];
+    int rpc_acct_evict;
     uint8_t master_key[32];
     FirEnclaveStore enclaves;
     FirStreamStore wasm_store;
@@ -128,6 +151,7 @@ typedef struct {
     int has_proxy_secret;
     int ttl_sec;
     int rate_limit;
+    int rpc_rate_limit;
     uint32_t allow_fns[FIRL_WEB_MAX_ALLOW_FNS];
     size_t allow_fn_count;
 } FirlWebState;
@@ -591,6 +615,162 @@ static int firl_web_check_rate_limit(FirlWebState *st, uint64_t client_key, time
         b->bin_count++;
         b->hit_count++;
     }
+    return 1;
+}
+
+static FirlWebRpcBucket *firl_web_rpc_find_or_alloc(
+    FirlWebRpcBucket *slots, int *evict_idx, const uint8_t key[32], time_t now
+) {
+    FirlWebRpcBucket *b = NULL;
+    for (int i = 0; i < FIRL_WEB_MAX_IPS; i++) {
+        FirlWebRpcBucket *cur = &slots[i];
+        if (!cur->in_use) continue;
+        int kept = 0;
+        int total_hits = 0;
+        for (int j = 0; j < cur->bin_count; j++) {
+            if (now >= cur->bins[j].sec &&
+                (now - cur->bins[j].sec) < FIRL_WEB_RATE_WINDOW &&
+                cur->bins[j].count > 0) {
+                cur->bins[kept++] = cur->bins[j];
+                total_hits += cur->bins[j].count;
+            }
+        }
+        cur->bin_count = kept;
+        cur->hit_count = total_hits;
+
+        int dkept = 0;
+        for (int j = 0; j < cur->dist_count; j++) {
+            if (now >= cur->dist[j].sec &&
+                (now - cur->dist[j].sec) < FIRL_WEB_RATE_WINDOW) {
+                cur->dist[dkept++] = cur->dist[j];
+            }
+        }
+        cur->dist_count = dkept;
+
+        if (kept == 0 && dkept == 0) {
+            cur->in_use = 0;
+            continue;
+        }
+        if (memcmp(cur->key, key, 32u) == 0) {
+            b = cur;
+        }
+    }
+    if (!b) {
+        for (int i = 0; i < FIRL_WEB_MAX_IPS; i++) {
+            if (!slots[i].in_use) {
+                b = &slots[i];
+                break;
+            }
+        }
+        if (!b) {
+            b = &slots[(*evict_idx) % FIRL_WEB_MAX_IPS];
+            *evict_idx = (*evict_idx + 1) % FIRL_WEB_MAX_IPS;
+        }
+        memset(b, 0, sizeof(*b));
+        memcpy(b->key, key, 32u);
+        b->in_use = 1;
+    }
+    return b;
+}
+
+static void firl_web_rpc_record_hit(FirlWebRpcBucket *b, time_t now) {
+    for (int j = 0; j < b->bin_count; j++) {
+        if (b->bins[j].sec == now) {
+            b->bins[j].count++;
+            b->hit_count++;
+            return;
+        }
+    }
+    if (b->bin_count < FIRL_WEB_RATE_WINDOW + 2) {
+        b->bins[b->bin_count].sec = now;
+        b->bins[b->bin_count].count = 1;
+        b->bin_count++;
+        b->hit_count++;
+    }
+}
+
+static int firl_web_check_rpc_rate_limit(
+    FirlWebState *st, uint64_t client_key, const char *user_id,
+    uint32_t fn_id, const uint64_t *args, uint32_t nargs, time_t now
+) {
+    uint8_t ip_key[32];
+    {
+        uint8_t ibuf[11] = { 'i', 'p', ':', 0, 0, 0, 0, 0, 0, 0, 0 };
+        fir_x25519_store_le64(ibuf + 3u, client_key);
+        firl_web_sha256_bytes(ibuf, sizeof(ibuf), ip_key);
+    }
+
+    uint8_t acct_key[32];
+    {
+        const char *uid = (user_id && user_id[0] != '\0') ? user_id : "anonymous";
+        size_t ulen = strlen(uid);
+        uint8_t abuf[128];
+        if (ulen > sizeof(abuf) - 5u) ulen = sizeof(abuf) - 5u;
+        memcpy(abuf, "acct:", 5u);
+        memcpy(abuf + 5u, uid, ulen);
+        firl_web_sha256_bytes(abuf, 5u + ulen, acct_key);
+        fir_2fa_memzero(abuf, sizeof(abuf));
+    }
+
+    FirlWebRpcBucket *ib = firl_web_rpc_find_or_alloc(st->rpc_ip_buckets, &st->rpc_ip_evict, ip_key, now);
+    FirlWebRpcBucket *ab = firl_web_rpc_find_or_alloc(st->rpc_acct_buckets, &st->rpc_acct_evict, acct_key, now);
+
+    uint64_t call_h = 0xCBF29CE484222325ULL;
+    {
+        uint8_t hdr[5];
+        fir_x25519_store_le32(hdr, fn_id);
+        hdr[4] = (uint8_t)(nargs & 0xffu);
+        for (size_t i = 0; i < 5u; i++) {
+            call_h ^= (uint64_t)hdr[i];
+            call_h *= 0x100000001B3ULL;
+        }
+        for (uint32_t a = 0; a < nargs; a++) {
+            uint8_t a8[8];
+            fir_x25519_store_le64(a8, args[a]);
+            for (size_t k = 0; k < 8u; k++) {
+                call_h ^= (uint64_t)a8[k];
+                call_h *= 0x100000001B3ULL;
+            }
+        }
+    }
+
+    int seen = 0;
+    for (int j = 0; j < ab->dist_count; j++) {
+        if (ab->dist[j].h == call_h) {
+            ab->dist[j].sec = now;
+            seen = 1;
+            break;
+        }
+    }
+    if (!seen && ab->dist_count < FIRL_WEB_RPC_MAX_DIST) {
+        ab->dist[ab->dist_count].h = call_h;
+        ab->dist[ab->dist_count].sec = now;
+        ab->dist_count++;
+    }
+
+    int anomaly = (ab->dist_count > FIRL_WEB_RPC_ENUM_THRESH);
+    if (anomaly && (ab->last_warn_sec == 0 || (now - ab->last_warn_sec) >= FIRL_WEB_RATE_WINDOW)) {
+        ab->last_warn_sec = now;
+        fprintf(stderr,
+                "[firl-web-serve] anomaly: rapid distinct RPC enumeration from acct_fp=%02x%02x%02x%02x (distinct=%d in %ds)\n",
+                (unsigned)acct_key[0], (unsigned)acct_key[1],
+                (unsigned)acct_key[2], (unsigned)acct_key[3],
+                ab->dist_count, FIRL_WEB_RATE_WINDOW);
+        fflush(stderr);
+    }
+
+    if (st->rpc_rate_limit > 0) {
+        int eff_acct_lim = st->rpc_rate_limit;
+        if (anomaly) {
+            eff_acct_lim = (st->rpc_rate_limit > 1) ? (st->rpc_rate_limit / 2) : 1;
+        }
+        if (ab->hit_count >= eff_acct_lim || ib->hit_count >= st->rpc_rate_limit) {
+            return 0;
+        }
+    }
+
+    firl_web_rpc_record_hit(ab, now);
+    firl_web_rpc_record_hit(ib, now);
     return 1;
 }
 
@@ -1079,11 +1259,29 @@ static void firl_web_send_json(int fd, int status, const char *reason,
  *   - Consumes single-use challenge nonce (403 on invalid/reused/expired)
  * Returns 0 on success (writing bin_id[32]), -1 after sending the HTTP error response.
  */
+static int firl_web_user_id_valid(const char *u) {
+    if (!u) return 0;
+    size_t len = strlen(u);
+    if (len == 0u || len > 64u) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)u[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                 c == '-' || c == '@' || c == ':';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 static int firl_web_auth_v3(FirlWebState *st, int cfd, const char *cors_allow,
                             const char *origin_hdr, const char *req_body,
                             uint64_t client_key, time_t now,
-                            const char *domain_label, size_t domain_len,
-                            uint8_t out_bin_id[32]) {
+                            const char *domain_v3, size_t domain_v3_len,
+                            const char *domain_v4, size_t domain_v4_len,
+                            uint8_t out_bin_id[32],
+                            char *out_user_id, size_t out_user_cap) {
+    if (out_user_id && out_user_cap > 0u) out_user_id[0] = '\0';
+
     uint64_t nonce = 0;
     if (!firl_web_parse_json_u64(req_body, "nonce", &nonce)) {
         firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL, "{\"error\":\"missing_nonce\"}");
@@ -1099,6 +1297,19 @@ static int firl_web_auth_v3(FirlWebState *st, int cfd, const char *cors_allow,
     }
     if (br < 0 || firl_web_parse_hex32_strict(bin_id_hex, out_bin_id) != 0) {
         firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL, "{\"error\":\"invalid_bin_id\"}");
+        return -1;
+    }
+
+    char user_id[80];
+    memset(user_id, 0, sizeof(user_id));
+    int ur = firl_web_parse_json_str(req_body, "user_id", user_id, sizeof(user_id));
+    if (ur < 0) {
+        firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL, "{\"error\":\"invalid_user_id\"}");
+        return -1;
+    }
+    int has_user = (ur > 0 && user_id[0] != '\0') ? 1 : 0;
+    if (has_user && !firl_web_user_id_valid(user_id)) {
+        firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL, "{\"error\":\"invalid_user_id\"}");
         return -1;
     }
 
@@ -1121,9 +1332,12 @@ static int firl_web_auth_v3(FirlWebState *st, int cfd, const char *cors_allow,
         ? (origin_hdr[0] ? origin_hdr : "*")
         : st->allowed_origin;
     size_t origin_len = strlen(proof_origin);
-    uint8_t msg[640];
-    if (!domain_label || domain_len == 0u || domain_len > 64u ||
-        origin_len > sizeof(msg) - (domain_len + 40u)) {
+    const char *domain_label = has_user ? domain_v4 : domain_v3;
+    size_t domain_len = has_user ? domain_v4_len : domain_v3_len;
+    size_t ulen = has_user ? strlen(user_id) : 0u;
+    size_t msg_len = domain_len + 40u + origin_len + (has_user ? (1u + ulen) : 0u);
+    uint8_t msg[768];
+    if (!domain_label || domain_len == 0u || domain_len > 64u || msg_len > sizeof(msg)) {
         fir_2fa_memzero(req_mac, sizeof(req_mac));
         firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL, "{\"error\":\"invalid_proof\"}");
         return -1;
@@ -1134,9 +1348,13 @@ static int firl_web_auth_v3(FirlWebState *st, int cfd, const char *cors_allow,
     }
     memcpy(msg + domain_len + 8u, out_bin_id, 32u);
     memcpy(msg + domain_len + 40u, proof_origin, origin_len);
+    if (has_user) {
+        msg[domain_len + 40u + origin_len] = 0u;
+        memcpy(msg + domain_len + 40u + origin_len + 1u, user_id, ulen);
+    }
 
     uint8_t expected_mac[32];
-    fir_2fa_hmac_sha256(st->proof_secret, 32u, msg, domain_len + 40u + origin_len, expected_mac);
+    fir_2fa_hmac_sha256(st->proof_secret, 32u, msg, msg_len, expected_mac);
     int proof_ok = fir_2fa_ct_eq(expected_mac, req_mac, 32u);
     fir_2fa_memzero(msg, sizeof(msg));
     fir_2fa_memzero(expected_mac, sizeof(expected_mac));
@@ -1144,6 +1362,9 @@ static int firl_web_auth_v3(FirlWebState *st, int cfd, const char *cors_allow,
     if (!proof_ok) {
         firl_web_send_json(cfd, 403, "Forbidden", cors_allow, NULL, "{\"error\":\"invalid_proof\"}");
         return -1;
+    }
+    if (has_user && out_user_id && out_user_cap > 0u) {
+        snprintf(out_user_id, out_user_cap, "%s", user_id);
     }
 
     int cr = firl_web_consume_challenge(st, nonce, client_key, now);
@@ -1393,50 +1614,141 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
 
     if (strcmp(method, "POST") == 0 && strcmp(path, "/lease") == 0) {
         uint8_t bin_id[32];
+        char user_id[80];
+        memset(user_id, 0, sizeof(user_id));
         if (firl_web_auth_v3(st, cfd, cors_allow, origin_hdr, req_body, client_key, now,
-                             "JUDECCA-WEB-LEASE-V3\0", 21u, bin_id) != 0) {
+                             "JUDECCA-WEB-LEASE-V3\0", 21u,
+                             "JUDECCA-WEB-LEASE-V4\0", 21u,
+                             bin_id, user_id, sizeof(user_id)) != 0) {
             return;
         }
 
         const FirStreamEntry *entry = fir_stream_find(&st->wasm_store, bin_id);
         if (entry != NULL && entry->payload != NULL && entry->payload_len > 0u) {
-            uint8_t session_key[32];
-            uint8_t nonce[12];
-            uint8_t tag[32];
-            memset(session_key, 0, sizeof(session_key));
-            memset(nonce, 0, sizeof(nonce));
-            memset(tag, 0, sizeof(tag));
-
-            if (fir_2fa_urandom(session_key, sizeof(session_key)) != 0 ||
-                fir_2fa_urandom(nonce, sizeof(nonce)) != 0) {
-                fir_2fa_memzero(session_key, sizeof(session_key));
-                fir_2fa_memzero(nonce, sizeof(nonce));
-                firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
-                                   "{\"error\":\"rng_failed\"}");
+            char cpub_hex[80];
+            uint8_t client_pub[32];
+            memset(cpub_hex, 0, sizeof(cpub_hex));
+            memset(client_pub, 0, sizeof(client_pub));
+            int cpr = firl_web_parse_json_str(req_body, "client_pub", cpub_hex, sizeof(cpub_hex));
+            if (cpr == 0) {
+                firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL,
+                                   "{\"error\":\"missing_client_pub\"}");
+                return;
+            }
+            if (cpr < 0 || firl_web_parse_hex32_strict(cpub_hex, client_pub) != 0 ||
+                fir_x25519_is_zero(client_pub)) {
+                firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL,
+                                   "{\"error\":\"invalid_client_pub\"}");
                 return;
             }
 
             size_t plen = entry->payload_len;
             if (plen > (64u << 20)) {
-                fir_2fa_memzero(session_key, sizeof(session_key));
-                fir_2fa_memzero(nonce, sizeof(nonce));
                 firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
                                    "{\"error\":\"bundle_too_large\"}");
                 return;
             }
-            uint8_t *ct = (uint8_t *)malloc(plen);
-            if (!ct) {
-                fir_2fa_memzero(session_key, sizeof(session_key));
-                fir_2fa_memzero(nonce, sizeof(nonce));
+
+            uint8_t *copy = (uint8_t *)malloc(plen);
+            if (!copy) {
                 firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
                                    "{\"error\":\"oom\"}");
                 return;
             }
-            if (fir_aead_seal(session_key, nonce, bin_id, 32u,
-                              entry->payload, plen, ct, tag) != 0) {
+            memcpy(copy, entry->payload, plen);
+
+            if (entry->meta && entry->meta_len > 0u) {
+                FirWasmWmMeta wmeta;
+                uint8_t wm_tag[32];
+                memset(&wmeta, 0, sizeof(wmeta));
+                memset(wm_tag, 0, sizeof(wm_tag));
+                int wm_ok = 0;
+                if (fir_wm_decode_wasm_meta(entry->meta, entry->meta_len, &wmeta) == 0 && wmeta.valid) {
+                    const char *wm_id = (user_id[0] != '\0') ? user_id : "anonymous";
+                    fir_wm_derive_tag(st->master_key, bin_id, wm_id, strlen(wm_id), wm_tag);
+                    if (fir_wm_stamp_wasm_blob(copy, plen, &wmeta, wm_tag) == 0) {
+                        wm_ok = 1;
+                    }
+                }
+                fir_2fa_memzero(wm_tag, sizeof(wm_tag));
+                fir_2fa_memzero(&wmeta, sizeof(wmeta));
+                if (!wm_ok) {
+                    fir_2fa_memzero(copy, plen);
+                    free(copy);
+                    firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                       "{\"error\":\"wm_stamp_failed\"}");
+                    return;
+                }
+            }
+
+            uint8_t srv_e_priv[32];
+            uint8_t srv_e_pub[32];
+            uint8_t shared[32];
+            uint8_t session_key[32];
+            uint8_t nonce[12];
+            uint8_t tag[32];
+            memset(srv_e_priv, 0, sizeof(srv_e_priv));
+            memset(srv_e_pub, 0, sizeof(srv_e_pub));
+            memset(shared, 0, sizeof(shared));
+            memset(session_key, 0, sizeof(session_key));
+            memset(nonce, 0, sizeof(nonce));
+            memset(tag, 0, sizeof(tag));
+
+            if (fir_2fa_urandom(srv_e_priv, sizeof(srv_e_priv)) != 0 ||
+                fir_2fa_urandom(nonce, sizeof(nonce)) != 0) {
+                fir_2fa_memzero(srv_e_priv, sizeof(srv_e_priv));
+                fir_2fa_memzero(nonce, sizeof(nonce));
+                fir_2fa_memzero(copy, plen);
+                free(copy);
+                firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                   "{\"error\":\"rng_failed\"}");
+                return;
+            }
+            fir_x25519_public(srv_e_pub, srv_e_priv);
+            fir_x25519(shared, srv_e_priv, client_pub);
+            fir_2fa_memzero(srv_e_priv, sizeof(srv_e_priv));
+
+            if (fir_x25519_is_zero(shared)) {
+                fir_2fa_memzero(shared, sizeof(shared));
+                fir_2fa_memzero(nonce, sizeof(nonce));
+                fir_2fa_memzero(copy, plen);
+                free(copy);
+                firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL,
+                                   "{\"error\":\"invalid_client_pub\"}");
+                return;
+            }
+
+            {
+                static const uint8_t WEB_X25519_DOM[22] = "JUDECCA-WEB-X25519-V5";
+                uint8_t kdf_msg[22u + 32u + 32u + 32u + 12u];
+                memcpy(kdf_msg + 0u, WEB_X25519_DOM, 22u);
+                memcpy(kdf_msg + 22u, client_pub, 32u);
+                memcpy(kdf_msg + 54u, srv_e_pub, 32u);
+                memcpy(kdf_msg + 86u, bin_id, 32u);
+                memcpy(kdf_msg + 118u, nonce, 12u);
+                fir_2fa_hmac_sha256(shared, 32u, kdf_msg, sizeof(kdf_msg), session_key);
+                fir_2fa_memzero(kdf_msg, sizeof(kdf_msg));
+                fir_2fa_memzero(shared, sizeof(shared));
+            }
+
+            uint8_t *ct = (uint8_t *)malloc(plen);
+            if (!ct) {
+                fir_2fa_memzero(session_key, sizeof(session_key));
+                fir_2fa_memzero(nonce, sizeof(nonce));
+                fir_2fa_memzero(copy, plen);
+                free(copy);
+                firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
+                                   "{\"error\":\"oom\"}");
+                return;
+            }
+            int seal_rc = fir_aead_seal(session_key, nonce, bin_id, 32u,
+                                        copy, plen, ct, tag);
+            fir_2fa_memzero(session_key, sizeof(session_key));
+            fir_2fa_memzero(copy, plen);
+            free(copy);
+            if (seal_rc != 0) {
                 fir_2fa_memzero(ct, plen);
                 free(ct);
-                fir_2fa_memzero(session_key, sizeof(session_key));
                 fir_2fa_memzero(nonce, sizeof(nonce));
                 fir_2fa_memzero(tag, sizeof(tag));
                 firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
@@ -1453,7 +1765,6 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
                 }
                 fir_2fa_memzero(ct, plen);
                 free(ct);
-                fir_2fa_memzero(session_key, sizeof(session_key));
                 fir_2fa_memzero(nonce, sizeof(nonce));
                 fir_2fa_memzero(tag, sizeof(tag));
                 firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
@@ -1463,15 +1774,14 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
             fir_2fa_memzero(ct, plen);
             free(ct);
 
-            char sk_hex[65];
+            char spub_hex[65];
             char nonce_hex[25];
             char tag_hex[65];
             char bin_hex[65];
-            (void)fir_2fa_hex_encode(session_key, 32u, sk_hex, sizeof(sk_hex));
+            (void)fir_2fa_hex_encode(srv_e_pub, 32u, spub_hex, sizeof(spub_hex));
             (void)fir_2fa_hex_encode(nonce, 12u, nonce_hex, sizeof(nonce_hex));
             (void)fir_2fa_hex_encode(tag, 32u, tag_hex, sizeof(tag_hex));
             (void)fir_2fa_hex_encode(bin_id, 32u, bin_hex, sizeof(bin_hex));
-            fir_2fa_memzero(session_key, sizeof(session_key));
             fir_2fa_memzero(nonce, sizeof(nonce));
             fir_2fa_memzero(tag, sizeof(tag));
 
@@ -1479,8 +1789,8 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
             char *body = (char *)malloc(body_cap);
             if (body) {
                 int blen = snprintf(body, body_cap,
-                    "{\"session_key\":\"%s\",\"nonce\":\"%s\",\"ct_b64\":\"%s\",\"tag\":\"%s\",\"bin_id\":\"%s\"}",
-                    sk_hex, nonce_hex, ct_b64, tag_hex, bin_hex);
+                    "{\"server_pub\":\"%s\",\"nonce\":\"%s\",\"ct_b64\":\"%s\",\"tag\":\"%s\",\"bin_id\":\"%s\"}",
+                    spub_hex, nonce_hex, ct_b64, tag_hex, bin_hex);
                 if (blen > 0 && (size_t)blen < body_cap) {
                     firl_web_send_json_len(cfd, 200, "OK", cors_allow, NULL, body, (size_t)blen);
                 } else {
@@ -1493,7 +1803,7 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
                 firl_web_send_json(cfd, 500, "Internal Server Error", cors_allow, NULL,
                                    "{\"error\":\"oom\"}");
             }
-            fir_2fa_memzero(sk_hex, sizeof(sk_hex));
+            fir_2fa_memzero(spub_hex, sizeof(spub_hex));
             fir_2fa_memzero(nonce_hex, sizeof(nonce_hex));
             fir_2fa_memzero(tag_hex, sizeof(tag_hex));
             fir_2fa_memzero(ct_b64, b64_len + 1u);
@@ -1534,8 +1844,12 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
 
     if (strcmp(method, "POST") == 0 && strcmp(path, "/rpc") == 0) {
         uint8_t bin_id[32];
+        char user_id[80];
+        memset(user_id, 0, sizeof(user_id));
         if (firl_web_auth_v3(st, cfd, cors_allow, origin_hdr, req_body, client_key, now,
-                             "JUDECCA-WEB-RPC-V3\0", 19u, bin_id) != 0) {
+                             "JUDECCA-WEB-RPC-V3\0", 19u,
+                             "JUDECCA-WEB-RPC-V4\0", 19u,
+                             bin_id, user_id, sizeof(user_id)) != 0) {
             return;
         }
 
@@ -1559,6 +1873,13 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
         if (ar < 0) {
             firl_web_send_json(cfd, 400, "Bad Request", cors_allow, NULL,
                                "{\"ok\":false,\"error\":\"invalid_args\"}");
+            return;
+        }
+
+        if (!firl_web_check_rpc_rate_limit(st, client_key, user_id, fn_id, args, nargs, now)) {
+            firl_web_send_json(cfd, 429, "Too Many Requests", cors_allow,
+                               "Retry-After: 10\r\n",
+                               "{\"ok\":false,\"error\":\"rpc_rate_limited\"}");
             return;
         }
 
@@ -1618,6 +1939,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     const char *trust_proxy_header = NULL;
     int ttl_sec = 5;
     int rate_limit = 20;
+    int rpc_rate_limit = 20;
     char key_buf[256];
     memset(key_buf, 0, sizeof(key_buf));
     int have_cli_key = 0;
@@ -1659,6 +1981,9 @@ int cmd_firl_web_serve(int argc, char **argv) {
             ttl_sec = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--rate-limit") == 0 && i + 1 < argc) {
             rate_limit = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--rpc-rate-limit") == 0 && i + 1 < argc) {
+            rpc_rate_limit = atoi(argv[++i]);
+            if (rpc_rate_limit < 0) rpc_rate_limit = 0;
         } else if (strcmp(argv[i], "--enclave") == 0 && i + 1 < argc) {
             const char *ef = argv[++i];
             if (num_enclave_files >= 64u) {
@@ -1769,7 +2094,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
             fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             printf("Usage: firl-web-serve [--bind 127.0.0.1] [--port 9460] --origin <https://app.example.com> "
-                   "[--allow-wildcard-origin] [--trust-proxy-header <hdr>] [--ttl 5] [--rate-limit 20] "
+                   "[--allow-wildcard-origin] [--trust-proxy-header <hdr>] [--ttl 5] [--rate-limit 20] [--rpc-rate-limit 20] "
                    "[--key-hex <32-or-64-hex> | --key-file <path>] [--proof-secret <64-hex>] "
                    "[--wasm-bundle <file.firwasm>] [--wasm-dir <dir>] [--allow-static-key-lease] "
                    "[--enclave <file.firsrv>] [--enclave-dir <dir>] "
@@ -2067,6 +2392,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     }
     st->ttl_sec = ttl_sec;
     st->rate_limit = rate_limit;
+    st->rpc_rate_limit = rpc_rate_limit;
     for (size_t i = 0; i < num_allow_fns; i++) {
         st->allow_fns[i] = allow_fns[i];
     }
