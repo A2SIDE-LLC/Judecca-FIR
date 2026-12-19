@@ -1660,16 +1660,21 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
             if (entry->meta && entry->meta_len > 0u) {
                 FirWasmWmMeta wmeta;
                 uint8_t wm_tag[32];
+                uint8_t tardos_bits[16];
                 memset(&wmeta, 0, sizeof(wmeta));
                 memset(wm_tag, 0, sizeof(wm_tag));
+                memset(tardos_bits, 0, sizeof(tardos_bits));
                 int wm_ok = 0;
                 if (fir_wm_decode_wasm_meta(entry->meta, entry->meta_len, &wmeta) == 0 && wmeta.valid) {
                     const char *wm_id = (user_id[0] != '\0') ? user_id : "anonymous";
-                    fir_wm_derive_tag(st->master_key, bin_id, wm_id, strlen(wm_id), wm_tag);
-                    if (fir_wm_stamp_wasm_blob(copy, plen, &wmeta, wm_tag) == 0) {
+                    size_t wm_id_len = strlen(wm_id);
+                    fir_wm_derive_tag(st->master_key, bin_id, wm_id, wm_id_len, wm_tag);
+                    fir_wm_tardos_codeword(st->master_key, bin_id, wm_id, wm_id_len, tardos_bits);
+                    if (fir_wm_stamp_wasm_blob_ex(copy, plen, &wmeta, wm_tag, tardos_bits) == 0) {
                         wm_ok = 1;
                     }
                 }
+                fir_2fa_memzero(tardos_bits, sizeof(tardos_bits));
                 fir_2fa_memzero(wm_tag, sizeof(wm_tag));
                 fir_2fa_memzero(&wmeta, sizeof(wmeta));
                 if (!wm_ok) {

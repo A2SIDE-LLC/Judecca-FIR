@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.4.15"
+#define JUDECCA_SELFHOST_VERSION "1.4.16"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -230,7 +230,7 @@ static void cli_emit_err_diag(
 
 static int cmd_version(void) {
 #if FIR_FORGE_PROFILE_ACTIVE
-    printf("judeccaFIR %s (forge=%s, synth=W%dB6, ks=F%d, mba=F%d, guard=P%d, sop=0x%02x)\n",
+    printf("judeccaFIR %s (forge=%s, synth=W%dH128, ks=F%d, mba=F%d, guard=P%d, sop=0x%02x)\n",
            JUDECCA_SELFHOST_VERSION,
            FIR_FORGE_FP_STR,
            (int)(FIR_SYNTH_WRAP_N),
@@ -786,59 +786,35 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
             }
         }
 
-        int bij_op[6];
-        uint64_t bij_p[6];
-        unsigned bij_s[6];
-        int bij_mul_cnt = 0;
-        int bij_salt_cnt = 0;
-        for (int k = 0; k < 6; k++) {
-            int op = (int)(fir_poly_splitmix64(&synth_st) % 6ULL);
-            if (k > 0 && op == bij_op[k - 1]) {
-                op = (op + 1 + (int)(fir_poly_splitmix64(&synth_st) % 5ULL)) % 6;
-            }
-            bij_op[k] = op;
-            if (op == 0 || op == 3 || op == 5) bij_mul_cnt++;
-            if (op == 0 || op == 4) bij_salt_cnt++;
+        static const uint32_t std_sha_iv[8] = {
+            0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+            0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+        };
+        uint32_t owh_iv[8];
+        uint32_t owh_k[4];
+        for (int k = 0; k < 8; k++) {
+            uint32_t v = (uint32_t)fir_poly_splitmix64(&synth_st);
+            if (v == 0u || v == std_sha_iv[k]) v ^= 0xA55A3C69u;
+            owh_iv[k] = v;
         }
-        /* Ensure final round mixes high bits into low bits (1, 2, 4, or 5) & >= 2 mul rounds */
-        if (bij_op[5] == 0 || bij_op[5] == 3) {
-            bij_op[5] = (bij_op[4] == 5) ? 1 : 5;
+        for (int k = 0; k < 4; k++) {
+            uint32_t v = (uint32_t)fir_poly_splitmix64(&synth_st);
+            if (v == 0u) v = 0x5A3C96A5u ^ (uint32_t)(k * 0x11111111u);
+            owh_k[k] = v;
         }
-        if (bij_mul_cnt < 2) {
-            if (bij_op[0] != 0 && bij_op[0] != 3 && bij_op[0] != 5) {
-                bij_op[0] = (bij_op[1] == 0) ? 5 : 0;
-                bij_mul_cnt++;
+        uint32_t owh_kmask = (uint32_t)fir_poly_splitmix64(&synth_st);
+        for (int tries = 0; tries < 16; tries++) {
+            int bad = (owh_kmask == 0u);
+            for (int r = 0; !bad && r < 64; r++) {
+                uint32_t mk = fir_synth_owh_sha256_k[r] ^ owh_kmask;
+                if (mk == 0x428a2f98u || mk == 0x71374491u || mk == 0x6a09e667u) {
+                    bad = 1;
+                }
             }
-            if (bij_mul_cnt < 2 && bij_op[5] != 5) {
-                if (bij_op[4] == 5) bij_op[4] = (bij_op[3] == 4) ? 2 : 4;
-                bij_op[5] = 5;
-            }
+            if (!bad) break;
+            owh_kmask = (uint32_t)fir_poly_splitmix64(&synth_st) | 1u;
         }
-        if (bij_salt_cnt == 0) {
-            bij_op[2] = (bij_op[1] == 4 || bij_op[3] == 4) ? ((bij_op[1] == 0 || bij_op[3] == 0) ? 4 : 0) : 4;
-        }
-        for (int k = 0; k < 6; k++) {
-            uint64_t r1 = fir_poly_splitmix64(&synth_st);
-            uint64_t r2 = fir_poly_splitmix64(&synth_st);
-            if (bij_op[k] == 0 || bij_op[k] == 3 || bij_op[k] == 5) {
-                uint64_t odd = r1 | 1ULL;
-                if (odd == 1ULL || odd == 0xFFFFFFFFFFFFFFFFULL) odd ^= 0xBF58476D1CE4E5B8ULL;
-                bij_p[k] = odd;
-            } else {
-                bij_p[k] = r1 | 1ULL;
-            }
-            if (bij_op[k] == 1 || bij_op[k] == 3) {
-                bij_s[k] = 13u + (unsigned)(r2 % 23ULL);
-            } else if (bij_op[k] == 2) {
-                bij_s[k] = 7u + (unsigned)(r2 % 51ULL);
-            } else if (bij_op[k] == 5) {
-                unsigned s1 = 13u + (unsigned)((r2 & 0xFFFFFFFFULL) % 23ULL);
-                unsigned s2 = 13u + (unsigned)((r2 >> 32) % 23ULL);
-                bij_s[k] = s1 | (s2 << 8);
-            } else {
-                bij_s[k] = 0u;
-            }
-        }
+        if (owh_kmask == 0u) owh_kmask = 0x9E3779B9u;
 
         int synth_ks_op = (int)(fir_poly_splitmix64(&synth_st) & 3ULL);
         uint64_t synth_ks_c3 = fir_poly_splitmix64(&synth_st) | 0x01010101ULL;
@@ -892,24 +868,19 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
             "#define FIR_SYNTH_WRAP_IP1          0x%016llxULL\n"
             "#define FIR_SYNTH_WRAP_IP2          0x%016llxULL\n"
             "#define FIR_SYNTH_WRAP_IP3          0x%016llxULL\n"
-            "#define FIR_SYNTH_BIJ_OP0           %d\n"
-            "#define FIR_SYNTH_BIJ_OP1           %d\n"
-            "#define FIR_SYNTH_BIJ_OP2           %d\n"
-            "#define FIR_SYNTH_BIJ_OP3           %d\n"
-            "#define FIR_SYNTH_BIJ_OP4           %d\n"
-            "#define FIR_SYNTH_BIJ_OP5           %d\n"
-            "#define FIR_SYNTH_BIJ_P0            0x%016llxULL\n"
-            "#define FIR_SYNTH_BIJ_P1            0x%016llxULL\n"
-            "#define FIR_SYNTH_BIJ_P2            0x%016llxULL\n"
-            "#define FIR_SYNTH_BIJ_P3            0x%016llxULL\n"
-            "#define FIR_SYNTH_BIJ_P4            0x%016llxULL\n"
-            "#define FIR_SYNTH_BIJ_P5            0x%016llxULL\n"
-            "#define FIR_SYNTH_BIJ_S0            0x%xu\n"
-            "#define FIR_SYNTH_BIJ_S1            0x%xu\n"
-            "#define FIR_SYNTH_BIJ_S2            0x%xu\n"
-            "#define FIR_SYNTH_BIJ_S3            0x%xu\n"
-            "#define FIR_SYNTH_BIJ_S4            0x%xu\n"
-            "#define FIR_SYNTH_BIJ_S5            0x%xu\n"
+            "#define FIR_SYNTH_OWH_IV0           0x%08xu\n"
+            "#define FIR_SYNTH_OWH_IV1           0x%08xu\n"
+            "#define FIR_SYNTH_OWH_IV2           0x%08xu\n"
+            "#define FIR_SYNTH_OWH_IV3           0x%08xu\n"
+            "#define FIR_SYNTH_OWH_IV4           0x%08xu\n"
+            "#define FIR_SYNTH_OWH_IV5           0x%08xu\n"
+            "#define FIR_SYNTH_OWH_IV6           0x%08xu\n"
+            "#define FIR_SYNTH_OWH_IV7           0x%08xu\n"
+            "#define FIR_SYNTH_OWH_K0            0x%08xu\n"
+            "#define FIR_SYNTH_OWH_K1            0x%08xu\n"
+            "#define FIR_SYNTH_OWH_K2            0x%08xu\n"
+            "#define FIR_SYNTH_OWH_K3            0x%08xu\n"
+            "#define FIR_SYNTH_OWH_KMASK         0x%08xu\n"
             "#define FIR_SYNTH_KS_OP             %d\n"
             "#define FIR_SYNTH_KS_C3             0x%016llxULL\n"
             "#define FIR_SYNTH_KS_SH             %uu\n"
@@ -937,10 +908,9 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
             (unsigned long long)wrap_p[2], (unsigned long long)wrap_p[3],
             (unsigned long long)wrap_ip[0], (unsigned long long)wrap_ip[1],
             (unsigned long long)wrap_ip[2], (unsigned long long)wrap_ip[3],
-            bij_op[0], bij_op[1], bij_op[2], bij_op[3], bij_op[4], bij_op[5],
-            (unsigned long long)bij_p[0], (unsigned long long)bij_p[1], (unsigned long long)bij_p[2],
-            (unsigned long long)bij_p[3], (unsigned long long)bij_p[4], (unsigned long long)bij_p[5],
-            bij_s[0], bij_s[1], bij_s[2], bij_s[3], bij_s[4], bij_s[5],
+            owh_iv[0], owh_iv[1], owh_iv[2], owh_iv[3],
+            owh_iv[4], owh_iv[5], owh_iv[6], owh_iv[7],
+            owh_k[0], owh_k[1], owh_k[2], owh_k[3], owh_kmask,
             synth_ks_op, (unsigned long long)synth_ks_c3, synth_ks_sh,
             fp_sop_mask, synth_op_swap);
         if (hn <= 0 || (size_t)hn >= sizeof(hdr_buf) ||
@@ -1109,7 +1079,7 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     printf("selfc build-standalone OK: %s (%lluB, B1.o==B2.o=%zuB, B1==B2=%zuB)\n",
            out_bin, bin_bytes, obj_size, exe_size);
     if (use_forge) {
-        printf("forged unique compiler: fp=%s (synth=W4B6, ks=F%d, mba=F%d, seal=F%d, guard=P%d, wasm=F%d, sop=0x%02x)\n",
+        printf("forged unique compiler: fp=%s (synth=W4H128, ks=F%d, mba=F%d, seal=F%d, guard=P%d, wasm=F%d, sop=0x%02x)\n",
                forge_fp_hex, fp_ks_family, fp_mba_family,
                fp_seal_family, fp_guard_order, fp_wasm_family, fp_sop_mask);
         printf("note: keep this forged compiler binary private; it embeds your structural forge profile.\n");

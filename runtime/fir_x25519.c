@@ -2344,16 +2344,21 @@ static const FirStreamEntry *fir_stream_find(const FirStreamStore *st, const uin
 }
 
 /* =========================================================================
- * 6. Per-User Forensic Watermarking (Native PIC Poly-VM & WASM SLEB128)
+ * 6. Per-User Forensic Watermarking & 128-Bit Tardos Collusion Fingerprinting
+ *    (Native PIC Poly-VM & WASM SLEB128)
  * ========================================================================= */
 
 #define FIR_WM_MAX_BC_REGIONS 64u
 #define FIR_WASM_WM_SLOTS     4u
+#define FIR_TARDOS_BITS       128u
 
-#define FIR_WM_NATIVE_META_MAGIC    0x314D574Eu /* "NWM1" */
-#define FIR_WM_WASM_META_MAGIC      0x314D5757u /* "WWM1" */
-#define FIR_WM_NATIVE_META_MAX_SIZE (16u + 64u + FIR_WM_MAX_BC_REGIONS * 8u)
-#define FIR_WM_WASM_META_MAX_SIZE   (12u + FIR_WASM_WM_SLOTS * 24u)
+#define FIR_WM_NATIVE_META_MAGIC    0x314D574Eu /* "NWM1" (legacy v1) */
+#define FIR_WM_NATIVE_META_MAGIC_V2 0x324D574Eu /* "NWM2" (v2 + 128-bit Tardos) */
+#define FIR_WM_WASM_META_MAGIC      0x314D5757u /* "WWM1" (legacy v1) */
+#define FIR_WM_WASM_META_MAGIC_V2   0x324D5757u /* "WWM2" (v2 + 128-bit Tardos) */
+
+#define FIR_WM_NATIVE_META_MAX_SIZE (16u + 64u + FIR_WM_MAX_BC_REGIONS * 8u + 4u + FIR_TARDOS_BITS * 6u)
+#define FIR_WM_WASM_META_MAX_SIZE   (12u + FIR_WASM_WM_SLOTS * 24u + 4u + FIR_TARDOS_BITS * 32u)
 
 typedef struct {
     uint32_t valid;
@@ -2363,6 +2368,10 @@ typedef struct {
     uint32_t bc_len[FIR_WM_MAX_BC_REGIONS];
     uint64_t base_inv[4];
     uint64_t slot_pad[4];
+    uint32_t tardos_count;                   /* 0 or 128 */
+    uint32_t tardos_off[FIR_TARDOS_BITS];    /* offset inside bc_pool[0] (relative to bc_off[0]) */
+    uint8_t  tardos_b0[FIR_TARDOS_BITS];     /* encrypted unmasked bytecode byte for bit=0 */
+    uint8_t  tardos_b1[FIR_TARDOS_BITS];     /* encrypted unmasked bytecode byte for bit=1 */
 } FirWmMeta;
 
 typedef struct {
@@ -2372,10 +2381,48 @@ typedef struct {
     uint32_t v_off[FIR_WASM_WM_SLOTS];
     uint64_t orig_val[FIR_WASM_WM_SLOTS];
     uint64_t slot_pad[FIR_WASM_WM_SLOTS];
+    uint32_t tardos_count;                   /* 0 or 128 */
+    uint32_t tardos_u_off[FIR_TARDOS_BITS];  /* byte offset of 10B SLEB128 u_j in wasm */
+    uint32_t tardos_v_off[FIR_TARDOS_BITS];  /* byte offset of 10B SLEB128 v_j in wasm */
+    uint64_t tardos_u0[FIR_TARDOS_BITS];     /* secret random u for bit=0 */
+    uint64_t tardos_u1[FIR_TARDOS_BITS];     /* secret random u for bit=1 (u1 != u0) */
+    uint64_t tardos_orig[FIR_TARDOS_BITS];   /* u_j ^ v_j == orig_j */
 } FirWasmWmMeta;
 
-static const char FIR_WM_TAG_DOMAIN[] = "JUDECCA-WM-V1"; /* 14 bytes incl. NUL */
+static const char FIR_WM_TAG_DOMAIN[]    = "JUDECCA-WM-V1";     /* 14 bytes incl. NUL */
+static const char FIR_WM_TARDOS_DOMAIN[] = "JUDECCA-TARDOS-V1"; /* 18 bytes incl. NUL */
 _Static_assert(sizeof(FIR_WM_TAG_DOMAIN) == 14u, "watermark tag domain must be 14 bytes");
+_Static_assert(sizeof(FIR_WM_TARDOS_DOMAIN) == 18u, "tardos domain must be 18 bytes");
+
+/* Pure-integer floor(sqrt(n)) so we never introduce a libm dependency. */
+FIR_X25519_MAYBE_UNUSED
+static uint64_t fir_wm_isqrt64(uint64_t n) {
+    uint64_t res = 0ULL;
+    uint64_t bit = 1ULL << 62;
+    while (bit > n) bit >>= 2;
+    while (bit != 0ULL) {
+        if (n >= res + bit) {
+            n -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
+
+/* Compute Z-score * 100 for symmetric p=0.5 Tardos codeword matching:
+ * Z = (2 * matches - valid) / sqrt(valid). */
+FIR_X25519_MAYBE_UNUSED
+static int32_t fir_wm_compute_z_x100(uint32_t matches, uint32_t valid) {
+    if (valid == 0u) return 0;
+    int64_t diff = 2LL * (int64_t)matches - (int64_t)valid;
+    uint64_t denom = fir_wm_isqrt64((uint64_t)valid * 10000ULL);
+    if (denom == 0ULL) return 0;
+    int64_t num = diff * 10000LL;
+    return (int32_t)(num / (int64_t)denom);
+}
 
 /* wm_tag = HMAC-SHA256(master_key, "JUDECCA-WM-V1\0" || bin_id || identity) */
 FIR_X25519_MAYBE_UNUSED
@@ -2415,16 +2462,63 @@ static void fir_wm_derive_tag(
     fir_2fa_memzero(ipad, sizeof(ipad));
     fir_2fa_memzero(opad, sizeof(opad));
     fir_2fa_memzero(inner, sizeof(inner));
+    fir_2fa_memzero(&ctx, sizeof(ctx));
+}
+
+/* bits16 = HMAC-SHA256(master_key, "JUDECCA-TARDOS-V1\0" || bin_id || identity)[0..15] */
+FIR_X25519_MAYBE_UNUSED
+static void fir_wm_tardos_codeword(
+    const uint8_t master_key[32],
+    const uint8_t bin_id[32],
+    const char *identity,
+    size_t id_len,
+    uint8_t bits16[16]
+) {
+    if (!master_key || !bin_id || !bits16) return;
+    uint8_t ipad[64];
+    uint8_t opad[64];
+    uint8_t inner[32];
+    uint8_t full[32];
+    fir_2fa_sha256_ctx ctx;
+
+    for (size_t i = 0; i < 64u; i++) {
+        uint8_t kb = (i < 32u) ? master_key[i] : 0u;
+        ipad[i] = (uint8_t)(kb ^ 0x36u);
+        opad[i] = (uint8_t)(kb ^ 0x5Cu);
+    }
+
+    fir_2fa_sha256_init(&ctx);
+    fir_2fa_sha256_update(&ctx, ipad, 64u);
+    fir_2fa_sha256_update(&ctx, (const uint8_t *)FIR_WM_TARDOS_DOMAIN, sizeof(FIR_WM_TARDOS_DOMAIN));
+    fir_2fa_sha256_update(&ctx, bin_id, 32u);
+    if (identity && id_len > 0u) {
+        fir_2fa_sha256_update(&ctx, (const uint8_t *)identity, id_len);
+    }
+    fir_2fa_sha256_final(&ctx, inner);
+
+    fir_2fa_sha256_init(&ctx);
+    fir_2fa_sha256_update(&ctx, opad, 64u);
+    fir_2fa_sha256_update(&ctx, inner, 32u);
+    fir_2fa_sha256_final(&ctx, full);
+
+    memcpy(bits16, full, 16u);
+    fir_2fa_memzero(ipad, sizeof(ipad));
+    fir_2fa_memzero(opad, sizeof(opad));
+    fir_2fa_memzero(inner, sizeof(inner));
+    fir_2fa_memzero(full, sizeof(full));
+    fir_2fa_memzero(&ctx, sizeof(ctx));
 }
 
 FIR_X25519_MAYBE_UNUSED
 static size_t fir_wm_encode_native_meta(const FirWmMeta *m, uint8_t *out, size_t cap) {
-    if (!m || !out || m->bc_count > FIR_WM_MAX_BC_REGIONS) return 0u;
-    size_t need = 16u + 64u + (size_t)m->bc_count * 8u;
+    if (!m || !out || m->bc_count > FIR_WM_MAX_BC_REGIONS || m->tardos_count > FIR_TARDOS_BITS) return 0u;
+    int use_v2 = (m->tardos_count > 0u);
+    size_t need = 16u + 64u + (size_t)m->bc_count * 8u +
+                  (use_v2 ? (4u + (size_t)m->tardos_count * 6u) : 0u);
     if (cap < need) return 0u;
 
     size_t p = 0u;
-    fir_x25519_store_le32(out + p, FIR_WM_NATIVE_META_MAGIC); p += 4u;
+    fir_x25519_store_le32(out + p, use_v2 ? FIR_WM_NATIVE_META_MAGIC_V2 : FIR_WM_NATIVE_META_MAGIC); p += 4u;
     fir_x25519_store_le32(out + p, m->valid); p += 4u;
     fir_x25519_store_le32(out + p, m->wm_hdr_off); p += 4u;
     fir_x25519_store_le32(out + p, m->bc_count); p += 4u;
@@ -2438,6 +2532,14 @@ static size_t fir_wm_encode_native_meta(const FirWmMeta *m, uint8_t *out, size_t
         fir_x25519_store_le32(out + p, m->bc_off[r]); p += 4u;
         fir_x25519_store_le32(out + p, m->bc_len[r]); p += 4u;
     }
+    if (use_v2) {
+        fir_x25519_store_le32(out + p, m->tardos_count); p += 4u;
+        for (uint32_t t = 0u; t < m->tardos_count; t++) {
+            fir_x25519_store_le32(out + p, m->tardos_off[t]); p += 4u;
+            out[p++] = m->tardos_b0[t];
+            out[p++] = m->tardos_b1[t];
+        }
+    }
     return p;
 }
 
@@ -2445,13 +2547,28 @@ FIR_X25519_MAYBE_UNUSED
 static int fir_wm_decode_native_meta(const uint8_t *in, size_t len, FirWmMeta *out) {
     if (!in || !out || len < 80u) return -1;
     uint32_t magic = fir_x25519_load_le32(in + 0u);
-    if (magic != FIR_WM_NATIVE_META_MAGIC) return -1;
+    int is_v2 = 0;
+    if (magic == FIR_WM_NATIVE_META_MAGIC) {
+        is_v2 = 0;
+    } else if (magic == FIR_WM_NATIVE_META_MAGIC_V2) {
+        is_v2 = 1;
+    } else {
+        return -1;
+    }
     uint32_t valid = fir_x25519_load_le32(in + 4u);
     uint32_t hdr_off = fir_x25519_load_le32(in + 8u);
     uint32_t bc_count = fir_x25519_load_le32(in + 12u);
     if (bc_count > FIR_WM_MAX_BC_REGIONS) return -1;
-    size_t expect = 80u + (size_t)bc_count * 8u;
-    if (len != expect) return -1;
+    size_t base_len = 80u + (size_t)bc_count * 8u;
+    uint32_t tardos_count = 0u;
+    if (is_v2) {
+        if (len < base_len + 4u) return -1;
+        tardos_count = fir_x25519_load_le32(in + base_len);
+        if (tardos_count > FIR_TARDOS_BITS) return -1;
+        if (len != base_len + 4u + (size_t)tardos_count * 6u) return -1;
+    } else {
+        if (len != base_len) return -1;
+    }
 
     memset(out, 0, sizeof(*out));
     out->valid = valid;
@@ -2468,18 +2585,29 @@ static int fir_wm_decode_native_meta(const uint8_t *in, size_t len, FirWmMeta *o
         out->bc_off[r] = fir_x25519_load_le32(in + p); p += 4u;
         out->bc_len[r] = fir_x25519_load_le32(in + p); p += 4u;
     }
+    if (is_v2) {
+        p += 4u; /* tardos_count */
+        out->tardos_count = tardos_count;
+        for (uint32_t t = 0u; t < tardos_count; t++) {
+            out->tardos_off[t] = fir_x25519_load_le32(in + p); p += 4u;
+            out->tardos_b0[t] = in[p++];
+            out->tardos_b1[t] = in[p++];
+        }
+    }
     return 0;
 }
 
 FIR_X25519_MAYBE_UNUSED
-static int fir_wm_stamp_native_blob(
+static int fir_wm_stamp_native_blob_ex(
     uint8_t *blob,
     size_t blob_len,
     const FirWmMeta *m,
-    const uint8_t wm_tag[32]
+    const uint8_t wm_tag[32],
+    const uint8_t *tardos_bits_opt
 ) {
     if (!blob || !m || !wm_tag || !m->valid) return -1;
     if (m->bc_count == 0u || m->bc_count > FIR_WM_MAX_BC_REGIONS) return -1;
+    if (m->tardos_count > FIR_TARDOS_BITS) return -1;
     size_t hdr_off = (size_t)m->wm_hdr_off;
     if (hdr_off > blob_len || blob_len - hdr_off < 80u) return -1;
 
@@ -2490,18 +2618,42 @@ static int fir_wm_stamp_native_blob(
         /* Reject overlap with 80-byte watermark header */
         if (rlen > 0u && roff < hdr_off + 80u && hdr_off < roff + rlen) return -1;
     }
+    if (m->tardos_count > 0u && tardos_bits_opt != NULL) {
+        for (uint32_t t = 0u; t < m->tardos_count; t++) {
+            if (m->tardos_off[t] >= m->bc_len[0]) return -1;
+        }
+    }
 
     uint64_t old_mask = fir_x25519_load_le64(blob + hdr_off);
     uint64_t new_mask = fir_x25519_load_le64(wm_tag);
-    uint64_t delta = old_mask ^ new_mask;
 
+    /* Unmask bytecode regions with old_mask */
+    if (old_mask != 0ULL) {
+        for (uint32_t r = 0u; r < m->bc_count; r++) {
+            uint8_t *p = blob + m->bc_off[r];
+            uint32_t blen = m->bc_len[r];
+            for (uint32_t j = 0u; j < blen; j++) {
+                p[j] ^= (uint8_t)((old_mask >> ((j & 7u) * 8u)) & 0xFFu);
+            }
+        }
+    }
+
+    /* Stamp 128-bit Tardos dual-opcode bytes into unmasked bc_pool[0] */
+    if (m->tardos_count > 0u && tardos_bits_opt != NULL) {
+        uint8_t *bc0 = blob + m->bc_off[0];
+        for (uint32_t t = 0u; t < m->tardos_count; t++) {
+            uint8_t bit = (uint8_t)((tardos_bits_opt[t >> 3] >> (t & 7u)) & 1u);
+            bc0[m->tardos_off[t]] = bit ? m->tardos_b1[t] : m->tardos_b0[t];
+        }
+    }
+
+    /* Re-mask bytecode regions with new_mask and compute FNV-1a-64 checksum */
     uint64_t chk = 0xCBF29CE484222325ULL;
     for (uint32_t r = 0u; r < m->bc_count; r++) {
         uint8_t *p = blob + m->bc_off[r];
         uint32_t blen = m->bc_len[r];
         for (uint32_t j = 0u; j < blen; j++) {
-            uint8_t xm = (uint8_t)((delta >> ((j & 7u) * 8u)) & 0xFFu);
-            p[j] ^= xm;
+            p[j] ^= (uint8_t)((new_mask >> ((j & 7u) * 8u)) & 0xFFu);
             chk ^= (uint64_t)p[j];
             chk *= 0x100000001B3ULL;
         }
@@ -2517,6 +2669,16 @@ static int fir_wm_stamp_native_blob(
     }
     fir_x25519_store_le64(blob + hdr_off + 72u, chk);
     return 0;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_stamp_native_blob(
+    uint8_t *blob,
+    size_t blob_len,
+    const FirWmMeta *m,
+    const uint8_t wm_tag[32]
+) {
+    return fir_wm_stamp_native_blob_ex(blob, blob_len, m, wm_tag, NULL);
 }
 
 /* Returns 0 if valid & consistent, 1 if partial recovery when partially tampered, -1 on OOB/invalid */
@@ -2553,6 +2715,49 @@ static int fir_wm_extract_native_blob(
     return all_ok ? 0 : 1;
 }
 
+/* Score leaked native PIC blob against candidate 128-bit Tardos codeword. */
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_score_native_tardos(
+    const uint8_t *leaked,
+    size_t leaked_len,
+    const FirWmMeta *m,
+    const uint8_t cand_bits[16],
+    uint32_t *out_matches,
+    uint32_t *out_valid,
+    int32_t *out_z_x100
+) {
+    if (!leaked || !m || !cand_bits || !m->valid) return -1;
+    if (m->tardos_count == 0u || m->tardos_count > FIR_TARDOS_BITS) return -1;
+    if (m->bc_count == 0u || m->bc_count > FIR_WM_MAX_BC_REGIONS) return -1;
+    size_t hdr_off = (size_t)m->wm_hdr_off;
+    if (hdr_off > leaked_len || leaked_len - hdr_off < 80u) return -1;
+    size_t bc0_off = (size_t)m->bc_off[0];
+    size_t bc0_len = (size_t)m->bc_len[0];
+    if (bc0_off > leaked_len || bc0_len > leaked_len - bc0_off) return -1;
+
+    uint64_t leaked_mask = fir_x25519_load_le64(leaked + hdr_off);
+    uint32_t matches = 0u;
+    uint32_t valid = 0u;
+    for (uint32_t j = 0u; j < m->tardos_count; j++) {
+        uint32_t toff = m->tardos_off[j];
+        if ((size_t)toff >= bc0_len) return -1;
+        uint8_t raw = leaked[bc0_off + (size_t)toff];
+        uint8_t unmasked = (uint8_t)(raw ^ (uint8_t)((leaked_mask >> ((toff & 7u) * 8u)) & 0xFFu));
+        uint8_t cand_bit = (uint8_t)((cand_bits[j >> 3] >> (j & 7u)) & 1u);
+        if (unmasked == m->tardos_b0[j]) {
+            valid++;
+            if (cand_bit == 0u) matches++;
+        } else if (unmasked == m->tardos_b1[j]) {
+            valid++;
+            if (cand_bit == 1u) matches++;
+        }
+    }
+    if (out_matches) *out_matches = matches;
+    if (out_valid) *out_valid = valid;
+    if (out_z_x100) *out_z_x100 = fir_wm_compute_z_x100(matches, valid);
+    return 0;
+}
+
 /* Fixed 10-byte WebAssembly SLEB128 (i64.const) encoder & decoder */
 FIR_X25519_MAYBE_UNUSED
 static void fir_wasm_encode_sleb64_10(uint64_t v, uint8_t out[10]) {
@@ -2583,12 +2788,14 @@ static int fir_wasm_decode_sleb64_10(const uint8_t in[10], uint64_t *out) {
 
 FIR_X25519_MAYBE_UNUSED
 static size_t fir_wm_encode_wasm_meta(const FirWasmWmMeta *m, uint8_t *out, size_t cap) {
-    if (!m || !out || m->slot_count > FIR_WASM_WM_SLOTS) return 0u;
-    size_t need = 12u + (size_t)m->slot_count * 24u;
+    if (!m || !out || m->slot_count > FIR_WASM_WM_SLOTS || m->tardos_count > FIR_TARDOS_BITS) return 0u;
+    int use_v2 = (m->tardos_count > 0u);
+    size_t need = 12u + (size_t)m->slot_count * 24u +
+                  (use_v2 ? (4u + (size_t)m->tardos_count * 32u) : 0u);
     if (cap < need) return 0u;
 
     size_t p = 0u;
-    fir_x25519_store_le32(out + p, FIR_WM_WASM_META_MAGIC); p += 4u;
+    fir_x25519_store_le32(out + p, use_v2 ? FIR_WM_WASM_META_MAGIC_V2 : FIR_WM_WASM_META_MAGIC); p += 4u;
     fir_x25519_store_le32(out + p, m->valid); p += 4u;
     fir_x25519_store_le32(out + p, m->slot_count); p += 4u;
     for (uint32_t i = 0u; i < m->slot_count; i++) {
@@ -2597,6 +2804,16 @@ static size_t fir_wm_encode_wasm_meta(const FirWasmWmMeta *m, uint8_t *out, size
         fir_x25519_store_le64(out + p, m->orig_val[i]); p += 8u;
         fir_x25519_store_le64(out + p, m->slot_pad[i]); p += 8u;
     }
+    if (use_v2) {
+        fir_x25519_store_le32(out + p, m->tardos_count); p += 4u;
+        for (uint32_t t = 0u; t < m->tardos_count; t++) {
+            fir_x25519_store_le32(out + p, m->tardos_u_off[t]); p += 4u;
+            fir_x25519_store_le32(out + p, m->tardos_v_off[t]); p += 4u;
+            fir_x25519_store_le64(out + p, m->tardos_u0[t]); p += 8u;
+            fir_x25519_store_le64(out + p, m->tardos_u1[t]); p += 8u;
+            fir_x25519_store_le64(out + p, m->tardos_orig[t]); p += 8u;
+        }
+    }
     return p;
 }
 
@@ -2604,12 +2821,27 @@ FIR_X25519_MAYBE_UNUSED
 static int fir_wm_decode_wasm_meta(const uint8_t *in, size_t len, FirWasmWmMeta *out) {
     if (!in || !out || len < 12u) return -1;
     uint32_t magic = fir_x25519_load_le32(in + 0u);
-    if (magic != FIR_WM_WASM_META_MAGIC) return -1;
+    int is_v2 = 0;
+    if (magic == FIR_WM_WASM_META_MAGIC) {
+        is_v2 = 0;
+    } else if (magic == FIR_WM_WASM_META_MAGIC_V2) {
+        is_v2 = 1;
+    } else {
+        return -1;
+    }
     uint32_t valid = fir_x25519_load_le32(in + 4u);
     uint32_t slot_count = fir_x25519_load_le32(in + 8u);
     if (slot_count > FIR_WASM_WM_SLOTS) return -1;
-    size_t expect = 12u + (size_t)slot_count * 24u;
-    if (len != expect) return -1;
+    size_t base_len = 12u + (size_t)slot_count * 24u;
+    uint32_t tardos_count = 0u;
+    if (is_v2) {
+        if (len < base_len + 4u) return -1;
+        tardos_count = fir_x25519_load_le32(in + base_len);
+        if (tardos_count > FIR_TARDOS_BITS) return -1;
+        if (len != base_len + 4u + (size_t)tardos_count * 32u) return -1;
+    } else {
+        if (len != base_len) return -1;
+    }
 
     memset(out, 0, sizeof(*out));
     out->valid = valid;
@@ -2621,6 +2853,59 @@ static int fir_wm_decode_wasm_meta(const uint8_t *in, size_t len, FirWasmWmMeta 
         out->orig_val[i] = fir_x25519_load_le64(in + p); p += 8u;
         out->slot_pad[i] = fir_x25519_load_le64(in + p); p += 8u;
     }
+    if (is_v2) {
+        p += 4u; /* tardos_count */
+        out->tardos_count = tardos_count;
+        for (uint32_t t = 0u; t < tardos_count; t++) {
+            out->tardos_u_off[t] = fir_x25519_load_le32(in + p); p += 4u;
+            out->tardos_v_off[t] = fir_x25519_load_le32(in + p); p += 4u;
+            out->tardos_u0[t] = fir_x25519_load_le64(in + p); p += 8u;
+            out->tardos_u1[t] = fir_x25519_load_le64(in + p); p += 8u;
+            out->tardos_orig[t] = fir_x25519_load_le64(in + p); p += 8u;
+        }
+    }
+    return 0;
+}
+
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_stamp_wasm_blob_ex(
+    uint8_t *wasm,
+    size_t wasm_len,
+    const FirWasmWmMeta *m,
+    const uint8_t wm_tag[32],
+    const uint8_t *tardos_bits_opt
+) {
+    if (!wasm || !m || !wm_tag || !m->valid) return -1;
+    if (m->slot_count == 0u || m->slot_count > FIR_WASM_WM_SLOTS) return -1;
+    if (m->tardos_count > FIR_TARDOS_BITS) return -1;
+
+    for (uint32_t i = 0u; i < m->slot_count; i++) {
+        if ((size_t)m->u_off[i] > wasm_len || wasm_len - (size_t)m->u_off[i] < 10u) return -1;
+        if ((size_t)m->v_off[i] > wasm_len || wasm_len - (size_t)m->v_off[i] < 10u) return -1;
+    }
+    if (m->tardos_count > 0u && tardos_bits_opt != NULL) {
+        for (uint32_t t = 0u; t < m->tardos_count; t++) {
+            if ((size_t)m->tardos_u_off[t] > wasm_len || wasm_len - (size_t)m->tardos_u_off[t] < 10u) return -1;
+            if ((size_t)m->tardos_v_off[t] > wasm_len || wasm_len - (size_t)m->tardos_v_off[t] < 10u) return -1;
+        }
+    }
+
+    for (uint32_t i = 0u; i < m->slot_count; i++) {
+        uint64_t t_i = fir_x25519_load_le64(wm_tag + (size_t)(i % 4u) * 8u);
+        uint64_t u = t_i ^ m->slot_pad[i];
+        uint64_t v = m->orig_val[i] ^ u;
+        fir_wasm_encode_sleb64_10(u, wasm + m->u_off[i]);
+        fir_wasm_encode_sleb64_10(v, wasm + m->v_off[i]);
+    }
+    if (m->tardos_count > 0u && tardos_bits_opt != NULL) {
+        for (uint32_t t = 0u; t < m->tardos_count; t++) {
+            uint8_t bit = (uint8_t)((tardos_bits_opt[t >> 3] >> (t & 7u)) & 1u);
+            uint64_t u = bit ? m->tardos_u1[t] : m->tardos_u0[t];
+            uint64_t v = m->tardos_orig[t] ^ u;
+            fir_wasm_encode_sleb64_10(u, wasm + m->tardos_u_off[t]);
+            fir_wasm_encode_sleb64_10(v, wasm + m->tardos_v_off[t]);
+        }
+    }
     return 0;
 }
 
@@ -2631,22 +2916,7 @@ static int fir_wm_stamp_wasm_blob(
     const FirWasmWmMeta *m,
     const uint8_t wm_tag[32]
 ) {
-    if (!wasm || !m || !wm_tag || !m->valid) return -1;
-    if (m->slot_count == 0u || m->slot_count > FIR_WASM_WM_SLOTS) return -1;
-
-    for (uint32_t i = 0u; i < m->slot_count; i++) {
-        if ((size_t)m->u_off[i] > wasm_len || wasm_len - (size_t)m->u_off[i] < 10u) return -1;
-        if ((size_t)m->v_off[i] > wasm_len || wasm_len - (size_t)m->v_off[i] < 10u) return -1;
-    }
-
-    for (uint32_t i = 0u; i < m->slot_count; i++) {
-        uint64_t t_i = fir_x25519_load_le64(wm_tag + (size_t)(i % 4u) * 8u);
-        uint64_t u = t_i ^ m->slot_pad[i];
-        uint64_t v = m->orig_val[i] ^ u;
-        fir_wasm_encode_sleb64_10(u, wasm + m->u_off[i]);
-        fir_wasm_encode_sleb64_10(v, wasm + m->v_off[i]);
-    }
-    return 0;
+    return fir_wm_stamp_wasm_blob_ex(wasm, wasm_len, m, wm_tag, NULL);
 }
 
 FIR_X25519_MAYBE_UNUSED
@@ -2674,6 +2944,44 @@ static int fir_wm_extract_wasm_blob(
         fir_x25519_store_le64(wm_tag_out + (size_t)(i % 4u) * 8u, wm_u64);
     }
     return all_ok ? 0 : 1;
+}
+
+/* Score leaked WASM binary against candidate 128-bit Tardos codeword. */
+FIR_X25519_MAYBE_UNUSED
+static int fir_wm_score_wasm_tardos(
+    const uint8_t *leaked,
+    size_t leaked_len,
+    const FirWasmWmMeta *m,
+    const uint8_t cand_bits[16],
+    uint32_t *out_matches,
+    uint32_t *out_valid,
+    int32_t *out_z_x100
+) {
+    if (!leaked || !m || !cand_bits || !m->valid) return -1;
+    if (m->tardos_count == 0u || m->tardos_count > FIR_TARDOS_BITS) return -1;
+
+    uint32_t matches = 0u;
+    uint32_t valid = 0u;
+    for (uint32_t j = 0u; j < m->tardos_count; j++) {
+        if ((size_t)m->tardos_u_off[j] > leaked_len || leaked_len - (size_t)m->tardos_u_off[j] < 10u) return -1;
+        if ((size_t)m->tardos_v_off[j] > leaked_len || leaked_len - (size_t)m->tardos_v_off[j] < 10u) return -1;
+        uint64_t u = 0ULL, v = 0ULL;
+        if (fir_wasm_decode_sleb64_10(leaked + m->tardos_u_off[j], &u) != 0) continue;
+        if (fir_wasm_decode_sleb64_10(leaked + m->tardos_v_off[j], &v) != 0) continue;
+        if ((u ^ v) != m->tardos_orig[j]) continue;
+        uint8_t cand_bit = (uint8_t)((cand_bits[j >> 3] >> (j & 7u)) & 1u);
+        if (u == m->tardos_u0[j]) {
+            valid++;
+            if (cand_bit == 0u) matches++;
+        } else if (u == m->tardos_u1[j]) {
+            valid++;
+            if (cand_bit == 1u) matches++;
+        }
+    }
+    if (out_matches) *out_matches = matches;
+    if (out_valid) *out_valid = valid;
+    if (out_z_x100) *out_z_x100 = fir_wm_compute_z_x100(matches, valid);
+    return 0;
 }
 
 #endif /* FIR_X25519_C_INCLUDED */

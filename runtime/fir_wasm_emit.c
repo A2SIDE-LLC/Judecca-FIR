@@ -2098,6 +2098,16 @@ static int fir_compile_to_wasm_v5(const char *src, size_t src_len, int fir_shiel
         uint64_t wm_slot_pad[FIR_WASM_WM_SLOTS] = { 0ULL, 0ULL, 0ULL, 0ULL };
         uint64_t wm_init_u[FIR_WASM_WM_SLOTS] = { 0ULL, 0ULL, 0ULL, 0ULL };
         uint64_t wm_init_v[FIR_WASM_WM_SLOTS] = { 0ULL, 0ULL, 0ULL, 0ULL };
+        size_t rel_tardos_u_off[FIR_TARDOS_BITS];
+        size_t rel_tardos_v_off[FIR_TARDOS_BITS];
+        uint64_t tardos_orig_val[FIR_TARDOS_BITS];
+        uint64_t tardos_u0_val[FIR_TARDOS_BITS];
+        uint64_t tardos_u1_val[FIR_TARDOS_BITS];
+        memset(rel_tardos_u_off, 0, sizeof(rel_tardos_u_off));
+        memset(rel_tardos_v_off, 0, sizeof(rel_tardos_v_off));
+        memset(tardos_orig_val, 0, sizeof(tardos_orig_val));
+        memset(tardos_u0_val, 0, sizeof(tardos_u0_val));
+        memset(tardos_u1_val, 0, sizeof(tardos_u1_val));
         int wm_rng_err = 0;
 
         /* Body 0: $fir_get_domain_hash() -> i64
@@ -2314,17 +2324,32 @@ static int fir_compile_to_wasm_v5(const char *src, size_t src_len, int fir_shiel
             wasm_emit_func_body(&sec, c->funcs[i].extra_locals, &c->funcs[i].code);
         }
 
-        /* Optional live 4-slot 10-byte padded SLEB128 watermark integrity wrapper around main() */
+        /* Optional live 4-slot + 128-bit Tardos 10-byte padded SLEB128 watermark wrapper around main() */
         if (emit_wm) {
             uint8_t rbuf[FIR_WASM_WM_SLOTS * 16u];
-            if (fir_2fa_urandom(rbuf, sizeof(rbuf)) != 0) {
+            uint8_t tbuf[FIR_TARDOS_BITS * 24u];
+            if (fir_2fa_urandom(rbuf, sizeof(rbuf)) != 0 ||
+                fir_2fa_urandom(tbuf, sizeof(tbuf)) != 0) {
+                fir_2fa_memzero(rbuf, sizeof(rbuf));
+                fir_2fa_memzero(tbuf, sizeof(tbuf));
                 wm_rng_err = 1;
             } else {
                 for (uint32_t wi = 0u; wi < FIR_WASM_WM_SLOTS; wi++) {
                     wm_orig_val[wi] = fir_x25519_load_le64(rbuf + (size_t)wi * 16u);
                     wm_slot_pad[wi] = fir_x25519_load_le64(rbuf + (size_t)wi * 16u + 8u);
                 }
+                for (uint32_t ti = 0u; ti < FIR_TARDOS_BITS; ti++) {
+                    tardos_orig_val[ti] = fir_x25519_load_le64(tbuf + (size_t)ti * 24u + 0u);
+                    uint64_t u0 = fir_x25519_load_le64(tbuf + (size_t)ti * 24u + 8u);
+                    uint64_t u1 = fir_x25519_load_le64(tbuf + (size_t)ti * 24u + 16u);
+                    if (u0 == 0ULL) u0 = 0x9E3779B97F4A7C15ULL ^ (uint64_t)(ti + 1u);
+                    if (u1 == 0ULL || u1 == u0) u1 = u0 ^ 0xBF58476D1CE4E5B9ULL;
+                    if (u1 == 0ULL) u1 = 0x517CC1B727220A95ULL;
+                    tardos_u0_val[ti] = u0;
+                    tardos_u1_val[ti] = u1;
+                }
                 fir_2fa_memzero(rbuf, sizeof(rbuf));
+                fir_2fa_memzero(tbuf, sizeof(tbuf));
 
                 WasmBuf b;
                 wasm_buf_init(&b);
@@ -2356,6 +2381,27 @@ static int fir_compile_to_wasm_v5(const char *src, size_t src_len, int fir_shiel
                     if (wi > 0u) {
                         wasm_buf_push(&b, 0x84); /* i64.or */
                     }
+                }
+                /* 128 live Tardos collusion-resistant split pairs folded into main() taint */
+                for (uint32_t ti = 0u; ti < FIR_TARDOS_BITS; ti++) {
+                    uint8_t s10[10];
+                    uint64_t u_init = tardos_u0_val[ti];
+                    uint64_t v_init = tardos_orig_val[ti] ^ u_init;
+
+                    wasm_buf_push(&b, 0x42); /* i64.const u_j (10B padded SLEB128) */
+                    rel_tardos_u_off[ti] = b.len;
+                    fir_wasm_encode_sleb64_10(u_init, s10);
+                    wasm_buf_append(&b, s10, 10u);
+
+                    wasm_buf_push(&b, 0x42); /* i64.const v_j (10B padded SLEB128) */
+                    rel_tardos_v_off[ti] = b.len;
+                    fir_wasm_encode_sleb64_10(v_init, s10);
+                    wasm_buf_append(&b, s10, 10u);
+
+                    wasm_buf_push(&b, 0x85); /* i64.xor => u_j ^ v_j */
+                    wcomp_emit_i64_const(c, &b, tardos_orig_val[ti], 1); /* obfuscated orig_j */
+                    wasm_buf_push(&b, 0x85); /* i64.xor => 0 iff intact */
+                    wasm_buf_push(&b, 0x84); /* i64.or => fold into taint */
                 }
                 wasm_buf_push(&b, 0x85); /* i64.xor: result ^ taint (0 when intact) */
                 wasm_buf_push(&b, 0x0b); /* end func */
@@ -2424,10 +2470,38 @@ static int fir_compile_to_wasm_v5(const char *src, size_t src_len, int fir_shiel
                 wm_out->orig_val[wi] = wm_orig_val[wi];
                 wm_out->slot_pad[wi] = wm_slot_pad[wi];
             }
+            if (slot_ok) {
+                wm_out->tardos_count = FIR_TARDOS_BITS;
+                for (uint32_t ti = 0u; ti < FIR_TARDOS_BITS; ti++) {
+                    size_t abs_u = code_payload_off + wm_body_off_in_sec + rel_tardos_u_off[ti];
+                    size_t abs_v = code_payload_off + wm_body_off_in_sec + rel_tardos_v_off[ti];
+                    uint64_t chk_u = 0ULL, chk_v = 0ULL;
+                    if (abs_u + 10u > out_wasm->len || abs_v + 10u > out_wasm->len ||
+                        abs_u > 0xFFFFFFFFu || abs_v > 0xFFFFFFFFu ||
+                        fir_wasm_decode_sleb64_10(out_wasm->data + abs_u, &chk_u) != 0 ||
+                        fir_wasm_decode_sleb64_10(out_wasm->data + abs_v, &chk_v) != 0 ||
+                        chk_u != tardos_u0_val[ti] ||
+                        chk_v != (tardos_orig_val[ti] ^ tardos_u0_val[ti]) ||
+                        (chk_u ^ chk_v) != tardos_orig_val[ti] ||
+                        tardos_u0_val[ti] == 0ULL || tardos_u1_val[ti] == 0ULL ||
+                        tardos_u0_val[ti] == tardos_u1_val[ti]) {
+                        slot_ok = 0;
+                        break;
+                    }
+                    wm_out->tardos_u_off[ti] = (uint32_t)abs_u;
+                    wm_out->tardos_v_off[ti] = (uint32_t)abs_v;
+                    wm_out->tardos_u0[ti] = tardos_u0_val[ti];
+                    wm_out->tardos_u1[ti] = tardos_u1_val[ti];
+                    wm_out->tardos_orig[ti] = tardos_orig_val[ti];
+                }
+            }
             fir_2fa_memzero(wm_orig_val, sizeof(wm_orig_val));
             fir_2fa_memzero(wm_slot_pad, sizeof(wm_slot_pad));
             fir_2fa_memzero(wm_init_u, sizeof(wm_init_u));
             fir_2fa_memzero(wm_init_v, sizeof(wm_init_v));
+            fir_2fa_memzero(tardos_orig_val, sizeof(tardos_orig_val));
+            fir_2fa_memzero(tardos_u0_val, sizeof(tardos_u0_val));
+            fir_2fa_memzero(tardos_u1_val, sizeof(tardos_u1_val));
             if (!slot_ok) {
                 fir_2fa_memzero(wm_out, sizeof(*wm_out));
                 for (uint32_t i = 0; i < c->num_funcs; i++) wasm_buf_free(&c->funcs[i].code);

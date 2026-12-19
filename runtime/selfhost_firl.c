@@ -1510,19 +1510,24 @@ static int firl_v3_handle_frame(
             if (stream_entry->meta && stream_entry->meta_len > 0u) {
                 FirWmMeta wm_meta;
                 uint8_t wm_tag[32];
+                uint8_t tardos_bits[16];
                 memset(&wm_meta, 0, sizeof(wm_meta));
                 memset(wm_tag, 0, sizeof(wm_tag));
+                memset(tardos_bits, 0, sizeof(tardos_bits));
                 int wm_ok = 0;
                 if (master_key &&
                     fir_wm_decode_native_meta(stream_entry->meta, stream_entry->meta_len, &wm_meta) == 0 &&
                     wm_meta.valid) {
                     fir_wm_derive_tag(master_key, stream_bin_id,
                                       (const char *)matched_tok, matched_tok_len, wm_tag);
-                    if (fir_wm_stamp_native_blob(dyn_pt + 1u, stream_entry->payload_len,
-                                                 &wm_meta, wm_tag) == 0) {
+                    fir_wm_tardos_codeword(master_key, stream_bin_id,
+                                           (const char *)matched_tok, matched_tok_len, tardos_bits);
+                    if (fir_wm_stamp_native_blob_ex(dyn_pt + 1u, stream_entry->payload_len,
+                                                    &wm_meta, wm_tag, tardos_bits) == 0) {
                         wm_ok = 1;
                     }
                 }
+                fir_2fa_memzero(tardos_bits, sizeof(tardos_bits));
                 fir_2fa_memzero(wm_tag, sizeof(wm_tag));
                 fir_2fa_memzero(&wm_meta, sizeof(wm_meta));
                 if (!wm_ok) {
@@ -4439,6 +4444,11 @@ static int cmd_firl_trace_watermark(int argc, char **argv) {
 
     FirStreamStore store;
     fir_stream_store_init(&store);
+    FirWasmWmMeta wmeta;
+    FirWmMeta nmeta;
+    memset(&wmeta, 0, sizeof(wmeta));
+    memset(&nmeta, 0, sizeof(nmeta));
+    uint32_t tardos_count = 0u;
     uint8_t *leaked = NULL;
     size_t leaked_len = 0u;
     int exit_rc = 1;
@@ -4634,123 +4644,196 @@ static int cmd_firl_trace_watermark(int argc, char **argv) {
 
     int ext_rc = -1;
     if (is_wasm) {
-        FirWasmWmMeta wmeta;
-        memset(&wmeta, 0, sizeof(wmeta));
         if (fir_wm_decode_wasm_meta(entry->meta, entry->meta_len, &wmeta) != 0 || !wmeta.valid) {
             fprintf(stderr, "firl-trace-watermark: invalid WASM watermark metadata in bundle\n");
-            fir_2fa_memzero(&wmeta, sizeof(wmeta));
             exit_rc = 1;
             goto cleanup;
         }
+        tardos_count = wmeta.tardos_count;
         ext_rc = fir_wm_extract_wasm_blob(leaked, leaked_len, &wmeta, wm_tag);
-        fir_2fa_memzero(&wmeta, sizeof(wmeta));
     } else {
-        FirWmMeta nmeta;
-        memset(&nmeta, 0, sizeof(nmeta));
         if (fir_wm_decode_native_meta(entry->meta, entry->meta_len, &nmeta) != 0 || !nmeta.valid) {
             fprintf(stderr, "firl-trace-watermark: invalid native watermark metadata in bundle\n");
-            fir_2fa_memzero(&nmeta, sizeof(nmeta));
             exit_rc = 1;
             goto cleanup;
         }
+        tardos_count = nmeta.tardos_count;
         ext_rc = fir_wm_extract_native_blob(leaked, leaked_len, &nmeta, wm_tag);
-        fir_2fa_memzero(&nmeta, sizeof(nmeta));
     }
 
-    if (ext_rc < 0) {
+    if (ext_rc < 0 && tardos_count == 0u) {
         fprintf(stderr, "firl-trace-watermark: failed to extract watermark from '%s' (invalid or unwatermarked)\n",
                 leaked_path);
         exit_rc = 1;
         goto cleanup;
     }
 
-    char wm_hex[65];
-    if (fir_2fa_hex_encode(wm_tag, 32u, wm_hex, sizeof(wm_hex)) != 0) {
-        exit_rc = 1;
-        goto cleanup;
-    }
-    if (ext_rc == 1) {
-        printf("extracted_wm_id=%s (partial: watermark integrity tampered)\n", wm_hex);
+    if (ext_rc >= 0) {
+        char wm_hex[65];
+        if (fir_2fa_hex_encode(wm_tag, 32u, wm_hex, sizeof(wm_hex)) != 0) {
+            exit_rc = 1;
+            goto cleanup;
+        }
+        if (ext_rc == 1) {
+            printf("extracted_wm_id=%s (partial: watermark integrity tampered)\n", wm_hex);
+        } else {
+            printf("extracted_wm_id=%s\n", wm_hex);
+        }
     } else {
-        printf("extracted_wm_id=%s\n", wm_hex);
+        printf("extracted_wm_id=unavailable (legacy header damaged; running Tardos collusion trace)\n");
     }
 
     int had_candidates = 0;
     int matched_any = 0;
 
-    for (size_t tf = 0u; tf < num_tokens_files; tf++) {
-        size_t flen = 0u;
-        uint8_t *fbuf = read_entire_file(tokens_files[tf], &flen);
-        if (!fbuf) {
-            fprintf(stderr, "firl-trace-watermark: failed to read tokens file '%s'\n", tokens_files[tf]);
-            exit_rc = 1;
-            goto cleanup;
-        }
-        FirlUserToken tok_ent;
-        memset(&tok_ent, 0, sizeof(tok_ent));
-        size_t pos = 0u;
-        size_t line_no = 0u;
-        while (pos < flen) {
-            line_no++;
-            size_t ls = pos;
-            while (pos < flen && fbuf[pos] != '\n') pos++;
-            size_t le = pos;
-            if (pos < flen && fbuf[pos] == '\n') pos++;
-            while (ls < le && (fbuf[ls] == ' ' || fbuf[ls] == '\t' || fbuf[ls] == '\r')) ls++;
-            while (le > ls && (fbuf[le - 1u] == ' ' || fbuf[le - 1u] == '\t' || fbuf[le - 1u] == '\r')) le--;
-            size_t llen = le - ls;
-            if (llen == 0u || fbuf[ls] == '#') continue;
+    /* Pass 1: exact 256-bit watermark match; Pass 2: 128-bit Tardos collusion Z-score accuser */
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0 && ext_rc < 0) continue;
+        if (pass == 1 && tardos_count == 0u) break;
 
-            if (firl_auth_parse_entry((const char *)(fbuf + ls), llen, &tok_ent) == 0 && tok_ent.len > 0u) {
-                had_candidates = 1;
-                fir_wm_derive_tag(master_key, entry->bin_id,
-                                  (const char *)tok_ent.bytes, tok_ent.len, cand_tag);
-                if (fir_2fa_ct_eq(cand_tag, wm_tag, 32u)) {
-                    uint8_t thash[32];
-                    fir_2fa_sha256_ctx hctx;
-                    fir_2fa_sha256_init(&hctx);
-                    fir_2fa_sha256_update(&hctx, tok_ent.bytes, tok_ent.len);
-                    fir_2fa_sha256_final(&hctx, thash);
-                    fir_2fa_memzero(&hctx, sizeof(hctx));
-
-                    char fp_hex[17];
-                    snprintf(fp_hex, sizeof(fp_hex), "%02x%02x%02x%02x%02x%02x%02x%02x",
-                             (unsigned)thash[0], (unsigned)thash[1], (unsigned)thash[2], (unsigned)thash[3],
-                             (unsigned)thash[4], (unsigned)thash[5], (unsigned)thash[6], (unsigned)thash[7]);
-                    size_t show = (tok_ent.len > 6u) ? 5u : ((tok_ent.len > 2u) ? (tok_ent.len / 2u) : 1u);
-                    printf("MATCH tokens_file=%s line=%zu token_prefix=%.*s*** sha256_prefix=%s\n",
-                           tokens_files[tf], line_no, (int)show, (const char *)tok_ent.bytes, fp_hex);
-                    fir_2fa_memzero(thash, sizeof(thash));
-                    matched_any = 1;
-                }
-                fir_2fa_memzero(cand_tag, sizeof(cand_tag));
-                fir_2fa_memzero(&tok_ent, sizeof(tok_ent));
+        for (size_t tf = 0u; tf < num_tokens_files; tf++) {
+            size_t flen = 0u;
+            uint8_t *fbuf = read_entire_file(tokens_files[tf], &flen);
+            if (!fbuf) {
+                fprintf(stderr, "firl-trace-watermark: failed to read tokens file '%s'\n", tokens_files[tf]);
+                exit_rc = 1;
+                goto cleanup;
             }
-        }
-        fir_2fa_memzero(fbuf, flen);
-        free(fbuf);
-    }
+            FirlUserToken tok_ent;
+            memset(&tok_ent, 0, sizeof(tok_ent));
+            size_t pos = 0u;
+            size_t line_no = 0u;
+            while (pos < flen) {
+                line_no++;
+                size_t ls = pos;
+                while (pos < flen && fbuf[pos] != '\n') pos++;
+                size_t le = pos;
+                if (pos < flen && fbuf[pos] == '\n') pos++;
+                while (ls < le && (fbuf[ls] == ' ' || fbuf[ls] == '\t' || fbuf[ls] == '\r')) ls++;
+                while (le > ls && (fbuf[le - 1u] == ' ' || fbuf[le - 1u] == '\t' || fbuf[le - 1u] == '\r')) le--;
+                size_t llen = le - ls;
+                if (llen == 0u || fbuf[ls] == '#') continue;
 
-    for (size_t ui = 0u; ui < num_user_csvs; ui++) {
-        const char *p = user_csvs[ui];
-        while (*p) {
-            while (*p == ',' || *p == ' ' || *p == '\t') p++;
-            if (!*p) break;
-            const char *start = p;
-            while (*p && *p != ',') p++;
-            const char *end = p;
-            while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
-            size_t ulen = (size_t)(end - start);
-            if (ulen > 0u) {
-                had_candidates = 1;
-                fir_wm_derive_tag(master_key, entry->bin_id, start, ulen, cand_tag);
-                if (fir_2fa_ct_eq(cand_tag, wm_tag, 32u)) {
-                    printf("MATCH user=%.*s\n", (int)ulen, start);
-                    matched_any = 1;
+                if (firl_auth_parse_entry((const char *)(fbuf + ls), llen, &tok_ent) == 0 && tok_ent.len > 0u) {
+                    had_candidates = 1;
+                    int is_exact = 0;
+                    if (ext_rc >= 0) {
+                        fir_wm_derive_tag(master_key, entry->bin_id,
+                                          (const char *)tok_ent.bytes, tok_ent.len, cand_tag);
+                        is_exact = fir_2fa_ct_eq(cand_tag, wm_tag, 32u);
+                        fir_2fa_memzero(cand_tag, sizeof(cand_tag));
+                    }
+
+                    uint32_t t_matches = 0u, t_valid = 0u;
+                    int32_t t_z = 0;
+                    int t_scored = 0;
+                    if (tardos_count > 0u && ((pass == 0 && is_exact) || (pass == 1 && !is_exact))) {
+                        uint8_t cand_tbits[16];
+                        fir_wm_tardos_codeword(master_key, entry->bin_id,
+                                               (const char *)tok_ent.bytes, tok_ent.len, cand_tbits);
+                        int src_rc = is_wasm
+                            ? fir_wm_score_wasm_tardos(leaked, leaked_len, &wmeta, cand_tbits,
+                                                       &t_matches, &t_valid, &t_z)
+                            : fir_wm_score_native_tardos(leaked, leaked_len, &nmeta, cand_tbits,
+                                                         &t_matches, &t_valid, &t_z);
+                        fir_2fa_memzero(cand_tbits, sizeof(cand_tbits));
+                        if (src_rc == 0) t_scored = 1;
+                    }
+
+                    if ((pass == 0 && is_exact) ||
+                        (pass == 1 && !is_exact && t_scored && t_valid >= 24u && t_z >= 380)) {
+                        uint8_t thash[32];
+                        fir_2fa_sha256_ctx hctx;
+                        fir_2fa_sha256_init(&hctx);
+                        fir_2fa_sha256_update(&hctx, tok_ent.bytes, tok_ent.len);
+                        fir_2fa_sha256_final(&hctx, thash);
+                        fir_2fa_memzero(&hctx, sizeof(hctx));
+
+                        char fp_hex[17];
+                        snprintf(fp_hex, sizeof(fp_hex), "%02x%02x%02x%02x%02x%02x%02x%02x",
+                                 (unsigned)thash[0], (unsigned)thash[1], (unsigned)thash[2], (unsigned)thash[3],
+                                 (unsigned)thash[4], (unsigned)thash[5], (unsigned)thash[6], (unsigned)thash[7]);
+                        size_t show = (tok_ent.len > 6u) ? 5u : ((tok_ent.len > 2u) ? (tok_ent.len / 2u) : 1u);
+                        if (pass == 0) {
+                            if (t_scored && t_valid > 0u) {
+                                const char *zs = (t_z < 0) ? "-" : "+";
+                                int32_t za = (t_z < 0) ? -t_z : t_z;
+                                printf("MATCH tokens_file=%s line=%zu token_prefix=%.*s*** sha256_prefix=%s (tardos=%u/%u z=%s%d.%02d)\n",
+                                       tokens_files[tf], line_no, (int)show, (const char *)tok_ent.bytes, fp_hex,
+                                       (unsigned)t_matches, (unsigned)t_valid, zs, (int)(za / 100), (int)(za % 100));
+                            } else {
+                                printf("MATCH tokens_file=%s line=%zu token_prefix=%.*s*** sha256_prefix=%s\n",
+                                       tokens_files[tf], line_no, (int)show, (const char *)tok_ent.bytes, fp_hex);
+                            }
+                        } else {
+                            printf("COLLUSION MATCH tokens_file=%s line=%zu token_prefix=%.*s*** sha256_prefix=%s score=%u/%u z=+%d.%02d\n",
+                                   tokens_files[tf], line_no, (int)show, (const char *)tok_ent.bytes, fp_hex,
+                                   (unsigned)t_matches, (unsigned)t_valid, (int)(t_z / 100), (int)(t_z % 100));
+                        }
+                        fir_2fa_memzero(thash, sizeof(thash));
+                        matched_any = 1;
+                    }
+                    fir_2fa_memzero(&tok_ent, sizeof(tok_ent));
                 }
-                fir_2fa_memzero(cand_tag, sizeof(cand_tag));
             }
-            if (*p == ',') p++;
+            fir_2fa_memzero(fbuf, flen);
+            free(fbuf);
+        }
+
+        for (size_t ui = 0u; ui < num_user_csvs; ui++) {
+            const char *p = user_csvs[ui];
+            while (*p) {
+                while (*p == ',' || *p == ' ' || *p == '\t') p++;
+                if (!*p) break;
+                const char *start = p;
+                while (*p && *p != ',') p++;
+                const char *end = p;
+                while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+                size_t ulen = (size_t)(end - start);
+                if (ulen > 0u) {
+                    had_candidates = 1;
+                    int is_exact = 0;
+                    if (ext_rc >= 0) {
+                        fir_wm_derive_tag(master_key, entry->bin_id, start, ulen, cand_tag);
+                        is_exact = fir_2fa_ct_eq(cand_tag, wm_tag, 32u);
+                        fir_2fa_memzero(cand_tag, sizeof(cand_tag));
+                    }
+
+                    uint32_t t_matches = 0u, t_valid = 0u;
+                    int32_t t_z = 0;
+                    int t_scored = 0;
+                    if (tardos_count > 0u && ((pass == 0 && is_exact) || (pass == 1 && !is_exact))) {
+                        uint8_t cand_tbits[16];
+                        fir_wm_tardos_codeword(master_key, entry->bin_id, start, ulen, cand_tbits);
+                        int src_rc = is_wasm
+                            ? fir_wm_score_wasm_tardos(leaked, leaked_len, &wmeta, cand_tbits,
+                                                       &t_matches, &t_valid, &t_z)
+                            : fir_wm_score_native_tardos(leaked, leaked_len, &nmeta, cand_tbits,
+                                                         &t_matches, &t_valid, &t_z);
+                        fir_2fa_memzero(cand_tbits, sizeof(cand_tbits));
+                        if (src_rc == 0) t_scored = 1;
+                    }
+
+                    if (pass == 0 && is_exact) {
+                        if (t_scored && t_valid > 0u) {
+                            const char *zs = (t_z < 0) ? "-" : "+";
+                            int32_t za = (t_z < 0) ? -t_z : t_z;
+                            printf("MATCH user=%.*s (tardos=%u/%u z=%s%d.%02d)\n",
+                                   (int)ulen, start, (unsigned)t_matches, (unsigned)t_valid,
+                                   zs, (int)(za / 100), (int)(za % 100));
+                        } else {
+                            printf("MATCH user=%.*s\n", (int)ulen, start);
+                        }
+                        matched_any = 1;
+                    } else if (pass == 1 && !is_exact && t_scored && t_valid >= 24u && t_z >= 380) {
+                        printf("COLLUSION MATCH user=%.*s score=%u/%u z=+%d.%02d\n",
+                               (int)ulen, start, (unsigned)t_matches, (unsigned)t_valid,
+                               (int)(t_z / 100), (int)(t_z % 100));
+                        matched_any = 1;
+                    }
+                }
+                if (*p == ',') p++;
+            }
         }
     }
 
@@ -4762,10 +4845,12 @@ static int cmd_firl_trace_watermark(int argc, char **argv) {
             exit_rc = 0;
         }
     } else {
-        exit_rc = 0;
+        exit_rc = (ext_rc >= 0) ? 0 : 1;
     }
 
 cleanup:
+    fir_2fa_memzero(&wmeta, sizeof(wmeta));
+    fir_2fa_memzero(&nmeta, sizeof(nmeta));
     if (leaked) {
         fir_2fa_memzero(leaked, leaked_len);
         free(leaked);
