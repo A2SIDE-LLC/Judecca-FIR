@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.4.14"
+#define JUDECCA_SELFHOST_VERSION "1.4.15"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -230,13 +230,14 @@ static void cli_emit_err_diag(
 
 static int cmd_version(void) {
 #if FIR_FORGE_PROFILE_ACTIVE
-    printf("judeccaFIR %s (forge=%s, enc=F%d, ks=F%d, mba=F%d, guard=P%d)\n",
+    printf("judeccaFIR %s (forge=%s, synth=W%dB6, ks=F%d, mba=F%d, guard=P%d, sop=0x%02x)\n",
            JUDECCA_SELFHOST_VERSION,
            FIR_FORGE_FP_STR,
-           (int)(FIR_FORGE_ENC_FAMILY),
+           (int)(FIR_SYNTH_WRAP_N),
            (int)(FIR_FORGE_KS_FAMILY),
            (int)(FIR_FORGE_MBA_FAMILY),
-           (int)(FIR_FORGE_GUARD_ORDER));
+           (int)(FIR_FORGE_GUARD_ORDER),
+           (unsigned)(FIR_SYNTH_SUPER_MASK));
 #else
     printf("judeccaFIR %s\n", JUDECCA_SELFHOST_VERSION);
 #endif
@@ -688,17 +689,21 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     memset(forge_fp_hex, 0, sizeof(forge_fp_hex));
     int fp_enc_family = 0, fp_ks_family = 0, fp_mba_family = 0;
     int fp_seal_family = 0, fp_guard_order = 0, fp_wasm_family = 0;
+    unsigned fp_sop_mask = 0xFFu;
 
     if (use_forge) {
         uint8_t salt_bytes[32];
         uint8_t d[32];
         uint8_t fp_bytes[32];
+        uint8_t synth_bytes[32];
         static const uint8_t LBL_SALT[22]   = "JUDECCA-FORGE-SALT-V1";
         static const uint8_t LBL_STRUCT[24] = "JUDECCA-FORGE-STRUCT-V1";
         static const uint8_t LBL_FP[20]     = "JUDECCA-FORGE-FP-V1";
+        static const uint8_t LBL_SYNTH[23]  = "JUDECCA-FORGE-SYNTH-V2";
         fir_2fa_hmac_sha256(forge_seed32, 32u, LBL_SALT, sizeof(LBL_SALT), salt_bytes);
         fir_2fa_hmac_sha256(forge_seed32, 32u, LBL_STRUCT, sizeof(LBL_STRUCT), d);
         fir_2fa_hmac_sha256(forge_seed32, 32u, LBL_FP, sizeof(LBL_FP), fp_bytes);
+        fir_2fa_hmac_sha256(forge_seed32, 32u, LBL_SYNTH, sizeof(LBL_SYNTH), synth_bytes);
         fir_2fa_memzero(forge_seed32, sizeof(forge_seed32));
 
         uint64_t salt0 = fir_poly_vm_read_le64(salt_bytes + 0u);
@@ -721,6 +726,128 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         fp_wasm_family = (int)(d[17] % 3u);
         uint64_t wasm_salt = fir_poly_vm_read_le64(d + 18u);
 
+        /* Procedural Code Synthesis: 4-stage invertible WRAP/UNWRAP + 6-round bijection + KS + SOP */
+        uint64_t synth_st = fir_poly_vm_seed_from_bytes(synth_bytes);
+        int wrap_op[4];
+        uint64_t wrap_p[4];
+        uint64_t wrap_ip[4];
+        int has_xmask_stage = 0;
+        for (int k = 0; k < 4; k++) {
+            int op = (int)(fir_poly_splitmix64(&synth_st) % 6ULL);
+            if (k > 0 && op == wrap_op[k - 1]) {
+                op = (op + 1 + (int)(fir_poly_splitmix64(&synth_st) % 5ULL)) % 6;
+            }
+            wrap_op[k] = op;
+            if (op == 1) has_xmask_stage = 1;
+        }
+        if (!has_xmask_stage) {
+            int slot = (int)(fir_poly_splitmix64(&synth_st) & 3ULL);
+            wrap_op[slot] = 1;
+        }
+        for (int k = 0; k < 4; k++) {
+            uint64_t r = fir_poly_splitmix64(&synth_st);
+            switch (wrap_op[k]) {
+                case 0: {
+                    uint64_t rot = 5ULL + (r % 55ULL);
+                    wrap_p[k] = rot;
+                    wrap_ip[k] = rot;
+                    break;
+                }
+                case 1: {
+                    uint64_t xm = r | 0x0100010001000101ULL;
+                    wrap_p[k] = xm;
+                    wrap_ip[k] = xm;
+                    break;
+                }
+                case 2: {
+                    uint64_t c = r | 1ULL;
+                    wrap_p[k] = c;
+                    wrap_ip[k] = c;
+                    break;
+                }
+                case 3: {
+                    uint64_t sh = 32ULL + (r % 16ULL);
+                    wrap_p[k] = sh;
+                    wrap_ip[k] = sh;
+                    break;
+                }
+                case 4:
+                    wrap_p[k] = 0ULL;
+                    wrap_ip[k] = 0ULL;
+                    break;
+                case 5:
+                default: {
+                    uint64_t odd = r | 1ULL;
+                    if (odd == 1ULL || odd == 0xFFFFFFFFFFFFFFFFULL) odd ^= 0x9E3779B97F4A7C14ULL;
+                    wrap_p[k] = odd;
+                    wrap_ip[k] = fir_poly_vm_inv64(odd);
+                    break;
+                }
+            }
+        }
+
+        int bij_op[6];
+        uint64_t bij_p[6];
+        unsigned bij_s[6];
+        int bij_mul_cnt = 0;
+        int bij_salt_cnt = 0;
+        for (int k = 0; k < 6; k++) {
+            int op = (int)(fir_poly_splitmix64(&synth_st) % 6ULL);
+            if (k > 0 && op == bij_op[k - 1]) {
+                op = (op + 1 + (int)(fir_poly_splitmix64(&synth_st) % 5ULL)) % 6;
+            }
+            bij_op[k] = op;
+            if (op == 0 || op == 3 || op == 5) bij_mul_cnt++;
+            if (op == 0 || op == 4) bij_salt_cnt++;
+        }
+        /* Ensure final round mixes high bits into low bits (1, 2, 4, or 5) & >= 2 mul rounds */
+        if (bij_op[5] == 0 || bij_op[5] == 3) {
+            bij_op[5] = (bij_op[4] == 5) ? 1 : 5;
+        }
+        if (bij_mul_cnt < 2) {
+            if (bij_op[0] != 0 && bij_op[0] != 3 && bij_op[0] != 5) {
+                bij_op[0] = (bij_op[1] == 0) ? 5 : 0;
+                bij_mul_cnt++;
+            }
+            if (bij_mul_cnt < 2 && bij_op[5] != 5) {
+                if (bij_op[4] == 5) bij_op[4] = (bij_op[3] == 4) ? 2 : 4;
+                bij_op[5] = 5;
+            }
+        }
+        if (bij_salt_cnt == 0) {
+            bij_op[2] = (bij_op[1] == 4 || bij_op[3] == 4) ? ((bij_op[1] == 0 || bij_op[3] == 0) ? 4 : 0) : 4;
+        }
+        for (int k = 0; k < 6; k++) {
+            uint64_t r1 = fir_poly_splitmix64(&synth_st);
+            uint64_t r2 = fir_poly_splitmix64(&synth_st);
+            if (bij_op[k] == 0 || bij_op[k] == 3 || bij_op[k] == 5) {
+                uint64_t odd = r1 | 1ULL;
+                if (odd == 1ULL || odd == 0xFFFFFFFFFFFFFFFFULL) odd ^= 0xBF58476D1CE4E5B8ULL;
+                bij_p[k] = odd;
+            } else {
+                bij_p[k] = r1 | 1ULL;
+            }
+            if (bij_op[k] == 1 || bij_op[k] == 3) {
+                bij_s[k] = 13u + (unsigned)(r2 % 23ULL);
+            } else if (bij_op[k] == 2) {
+                bij_s[k] = 7u + (unsigned)(r2 % 51ULL);
+            } else if (bij_op[k] == 5) {
+                unsigned s1 = 13u + (unsigned)((r2 & 0xFFFFFFFFULL) % 23ULL);
+                unsigned s2 = 13u + (unsigned)((r2 >> 32) % 23ULL);
+                bij_s[k] = s1 | (s2 << 8);
+            } else {
+                bij_s[k] = 0u;
+            }
+        }
+
+        int synth_ks_op = (int)(fir_poly_splitmix64(&synth_st) & 3ULL);
+        uint64_t synth_ks_c3 = fir_poly_splitmix64(&synth_st) | 0x01010101ULL;
+        unsigned synth_ks_sh = 1u + (unsigned)(fir_poly_splitmix64(&synth_st) % 5ULL);
+        unsigned sop_low = (unsigned)(fir_poly_splitmix64(&synth_st) & 0x1Fu);
+        if (sop_low == 0u) sop_low = 0x15u;
+        fp_sop_mask = 0x20u | sop_low;
+        unsigned synth_op_swap = (unsigned)(fir_poly_splitmix64(&synth_st) & 0x0Fu);
+
         snprintf(forge_fp_hex, sizeof(forge_fp_hex), "%02x%02x%02x%02x",
                  (unsigned)fp_bytes[0], (unsigned)fp_bytes[1],
                  (unsigned)fp_bytes[2], (unsigned)fp_bytes[3]);
@@ -728,11 +855,12 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         fir_2fa_memzero(salt_bytes, sizeof(salt_bytes));
         fir_2fa_memzero(d, sizeof(d));
         fir_2fa_memzero(fp_bytes, sizeof(fp_bytes));
+        fir_2fa_memzero(synth_bytes, sizeof(synth_bytes));
 
-        char hdr_buf[2048];
+        char hdr_buf[8192];
         int hn = snprintf(
             hdr_buf, sizeof(hdr_buf),
-            "/* Auto-generated ephemeral structural forge profile (0600, wiped after driver.o) */\n"
+            "/* Auto-generated ephemeral procedural forge profile (0600, wiped after driver.o) */\n"
             "#define FIR_FORGE_PROFILE_ACTIVE    1\n"
             "#define FIR_FORGE_FP_STR            \"%s\"\n"
             "#define FIR_FORGE_SALT_0            0x%016llxULL\n"
@@ -750,7 +878,43 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
             "#define FIR_FORGE_SEAL_FAMILY       %d\n"
             "#define FIR_FORGE_GUARD_ORDER       %d\n"
             "#define FIR_FORGE_WASM_SPLIT_FAMILY %d\n"
-            "#define FIR_FORGE_WASM_SALT         0x%016llxULL\n",
+            "#define FIR_FORGE_WASM_SALT         0x%016llxULL\n"
+            "#define FIR_SYNTH_WRAP_N            4\n"
+            "#define FIR_SYNTH_WRAP_OP0          %d\n"
+            "#define FIR_SYNTH_WRAP_OP1          %d\n"
+            "#define FIR_SYNTH_WRAP_OP2          %d\n"
+            "#define FIR_SYNTH_WRAP_OP3          %d\n"
+            "#define FIR_SYNTH_WRAP_P0           0x%016llxULL\n"
+            "#define FIR_SYNTH_WRAP_P1           0x%016llxULL\n"
+            "#define FIR_SYNTH_WRAP_P2           0x%016llxULL\n"
+            "#define FIR_SYNTH_WRAP_P3           0x%016llxULL\n"
+            "#define FIR_SYNTH_WRAP_IP0          0x%016llxULL\n"
+            "#define FIR_SYNTH_WRAP_IP1          0x%016llxULL\n"
+            "#define FIR_SYNTH_WRAP_IP2          0x%016llxULL\n"
+            "#define FIR_SYNTH_WRAP_IP3          0x%016llxULL\n"
+            "#define FIR_SYNTH_BIJ_OP0           %d\n"
+            "#define FIR_SYNTH_BIJ_OP1           %d\n"
+            "#define FIR_SYNTH_BIJ_OP2           %d\n"
+            "#define FIR_SYNTH_BIJ_OP3           %d\n"
+            "#define FIR_SYNTH_BIJ_OP4           %d\n"
+            "#define FIR_SYNTH_BIJ_OP5           %d\n"
+            "#define FIR_SYNTH_BIJ_P0            0x%016llxULL\n"
+            "#define FIR_SYNTH_BIJ_P1            0x%016llxULL\n"
+            "#define FIR_SYNTH_BIJ_P2            0x%016llxULL\n"
+            "#define FIR_SYNTH_BIJ_P3            0x%016llxULL\n"
+            "#define FIR_SYNTH_BIJ_P4            0x%016llxULL\n"
+            "#define FIR_SYNTH_BIJ_P5            0x%016llxULL\n"
+            "#define FIR_SYNTH_BIJ_S0            0x%xu\n"
+            "#define FIR_SYNTH_BIJ_S1            0x%xu\n"
+            "#define FIR_SYNTH_BIJ_S2            0x%xu\n"
+            "#define FIR_SYNTH_BIJ_S3            0x%xu\n"
+            "#define FIR_SYNTH_BIJ_S4            0x%xu\n"
+            "#define FIR_SYNTH_BIJ_S5            0x%xu\n"
+            "#define FIR_SYNTH_KS_OP             %d\n"
+            "#define FIR_SYNTH_KS_C3             0x%016llxULL\n"
+            "#define FIR_SYNTH_KS_SH             %uu\n"
+            "#define FIR_SYNTH_SUPER_MASK        0x%02xu\n"
+            "#define FIR_SYNTH_OP_SWAP           0x%xu\n",
             forge_fp_hex,
             (unsigned long long)salt0,
             (unsigned long long)salt1,
@@ -767,7 +931,18 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
             fp_seal_family,
             fp_guard_order,
             fp_wasm_family,
-            (unsigned long long)wasm_salt);
+            (unsigned long long)wasm_salt,
+            wrap_op[0], wrap_op[1], wrap_op[2], wrap_op[3],
+            (unsigned long long)wrap_p[0], (unsigned long long)wrap_p[1],
+            (unsigned long long)wrap_p[2], (unsigned long long)wrap_p[3],
+            (unsigned long long)wrap_ip[0], (unsigned long long)wrap_ip[1],
+            (unsigned long long)wrap_ip[2], (unsigned long long)wrap_ip[3],
+            bij_op[0], bij_op[1], bij_op[2], bij_op[3], bij_op[4], bij_op[5],
+            (unsigned long long)bij_p[0], (unsigned long long)bij_p[1], (unsigned long long)bij_p[2],
+            (unsigned long long)bij_p[3], (unsigned long long)bij_p[4], (unsigned long long)bij_p[5],
+            bij_s[0], bij_s[1], bij_s[2], bij_s[3], bij_s[4], bij_s[5],
+            synth_ks_op, (unsigned long long)synth_ks_c3, synth_ks_sh,
+            fp_sop_mask, synth_op_swap);
         if (hn <= 0 || (size_t)hn >= sizeof(hdr_buf) ||
             cli_write_file_0600_excl(forge_hdr_path, (const uint8_t *)hdr_buf, (size_t)hn) != 0) {
             fir_2fa_memzero(hdr_buf, sizeof(hdr_buf));
@@ -934,9 +1109,9 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     printf("selfc build-standalone OK: %s (%lluB, B1.o==B2.o=%zuB, B1==B2=%zuB)\n",
            out_bin, bin_bytes, obj_size, exe_size);
     if (use_forge) {
-        printf("forged unique compiler: fp=%s (enc=F%d, ks=F%d, mba=F%d, seal=F%d, guard=P%d, wasm=F%d)\n",
-               forge_fp_hex, fp_enc_family, fp_ks_family, fp_mba_family,
-               fp_seal_family, fp_guard_order, fp_wasm_family);
+        printf("forged unique compiler: fp=%s (synth=W4B6, ks=F%d, mba=F%d, seal=F%d, guard=P%d, wasm=F%d, sop=0x%02x)\n",
+               forge_fp_hex, fp_ks_family, fp_mba_family,
+               fp_seal_family, fp_guard_order, fp_wasm_family, fp_sop_mask);
         printf("note: keep this forged compiler binary private; it embeds your structural forge profile.\n");
     }
 

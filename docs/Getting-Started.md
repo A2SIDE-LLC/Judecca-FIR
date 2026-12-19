@@ -1,4 +1,4 @@
-# Getting Started (`v1.4.14` — No Rust Required)
+# Getting Started (`v1.4.15` — No Rust Required)
 
 ## Prerequisites
 
@@ -8,17 +8,17 @@
 - **Optional**:
   - `libSDL2-2.0.so.0` (Linux) for live 60 FPS GUI windows (`examples/galaga.jds`, falls back automatically to headless PPM mode if absent).
 
-## 1. Download the `v1.4.14` Standalone Compiler (`libc.so.6` only)
+## 1. Download the `v1.4.15` Standalone Compiler (`libc.so.6` only)
 
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.14/judeccaFIR-v1.4.14-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.14/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.15/judeccaFIR-v1.4.15-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.15/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.4.14-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.15-linux-x86_64.tar.gz
 ./judeccaFIR --version
-# -> judeccaFIR 1.4.14
+# -> judeccaFIR 1.4.15
 ```
 
 > **Note:** Need the historical Rust stage-0 bootstrap seed? It is archived intact on the [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) branch.
@@ -44,7 +44,7 @@ JDS
 # Output: 42
 ```
 
-### Compile Across the 3 Honest Security Tiers (`v1.4.14`)
+### Compile Across the 3 Honest Security Tiers (`v1.4.15`)
 ```bash
 # Tier 1 — Offline Hardened Linux ELF64 (64-slot computed-goto Poly-VM v4 + MBA v2)
 ./judeccaFIR build hello.jds --fir -o hello_fir
@@ -80,19 +80,19 @@ make galaga
 make selfhost
 make test
 
-# Optional (v1.4.12+): Forge your own structurally unique private compiler (do NOT publish ./my_judeccaFIR)
+# Optional (v1.4.12+ / procedural synthesis in v1.4.15): Forge your own structurally unique private compiler (do NOT publish ./my_judeccaFIR)
 ./judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed auto --key-out my_forge.seed
 ./my_judeccaFIR --version
-# -> judeccaFIR 1.4.14 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)
+# -> judeccaFIR 1.4.15 (forge=<8-hex>, ...)
 ```
 
-## CLI Command Reference (`judeccaFIR 1.4.14`)
+## CLI Command Reference (`judeccaFIR 1.4.15`)
 
 | Command | Description |
 |---|---|
 | `judeccaFIR` / `judeccaFIR wizard` | Interactive TTY beginner wizard (`L` switches KO/EN/JA; non-TTY prints `Usage:`) |
 | `judeccaFIR gui [--size WxH] [--web [--port N]]` | Built-in Native Compiler Studio (`libc.so.6` only; `dlopen` X11 + Cairo/PangoCairo) |
-| `judeccaFIR --version` | Print compiler version (`judeccaFIR 1.4.14`, plus non-secret public Forge Fingerprint on `--forge-seed` builds) |
+| `judeccaFIR --version` | Print compiler version (`judeccaFIR 1.4.15`, plus non-secret public Forge Fingerprint on `--forge-seed` builds) |
 | `judeccaFIR init <dir>` | Scaffold a new `.jds` starter project |
 | `judeccaFIR check <file> [--json]` | Validate syntax & emit structured JSON diagnostics for IDEs |
 | `judeccaFIR fmt <file> [-w\|--write]` | Canonical `.jds` formatter |

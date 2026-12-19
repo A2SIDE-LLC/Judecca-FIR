@@ -54,6 +54,60 @@
 #define FIR_FORGE_WASM_SALT         0ULL
 #endif
 
+/* v1.4.15 Procedural Code Synthesis defaults (canonical deterministic on official build,
+ * completely unique per --forge-seed in forge_profile.h). */
+#ifndef FIR_SYNTH_WRAP_N
+#define FIR_SYNTH_WRAP_N            0   /* 0=canonical fast F0 affine, 4=4-stage synthesized pipeline */
+#define FIR_SYNTH_WRAP_OP0          0
+#define FIR_SYNTH_WRAP_OP1          1
+#define FIR_SYNTH_WRAP_OP2          2
+#define FIR_SYNTH_WRAP_OP3          3
+#define FIR_SYNTH_WRAP_P0           13ULL
+#define FIR_SYNTH_WRAP_P1           0ULL
+#define FIR_SYNTH_WRAP_P2           0ULL
+#define FIR_SYNTH_WRAP_P3           33ULL
+#define FIR_SYNTH_WRAP_IP0          13ULL
+#define FIR_SYNTH_WRAP_IP1          0ULL
+#define FIR_SYNTH_WRAP_IP2          0ULL
+#define FIR_SYNTH_WRAP_IP3          33ULL
+#endif
+
+#ifndef FIR_SYNTH_BIJ_OP0
+/* Canonical 6-round non-linear bijection (active on BOTH official and forged builds). */
+#define FIR_SYNTH_BIJ_OP0           0
+#define FIR_SYNTH_BIJ_OP1           1
+#define FIR_SYNTH_BIJ_OP2           2
+#define FIR_SYNTH_BIJ_OP3           3
+#define FIR_SYNTH_BIJ_OP4           4
+#define FIR_SYNTH_BIJ_OP5           5
+#define FIR_SYNTH_BIJ_P0            0xBF58476D1CE4E5B9ULL
+#define FIR_SYNTH_BIJ_P1            0x9E3779B97F4A7C15ULL
+#define FIR_SYNTH_BIJ_P2            0xD6E8FEB86659FD93ULL
+#define FIR_SYNTH_BIJ_P3            0x94D049BB133111EBULL
+#define FIR_SYNTH_BIJ_P4            0xA0761D6478BD642FULL
+#define FIR_SYNTH_BIJ_P5            0xE7037ED1A0B428DBULL
+#define FIR_SYNTH_BIJ_S0            0u
+#define FIR_SYNTH_BIJ_S1            27u
+#define FIR_SYNTH_BIJ_S2            29u
+#define FIR_SYNTH_BIJ_S3            17u
+#define FIR_SYNTH_BIJ_S4            0u
+#define FIR_SYNTH_BIJ_S5            ((31u << 8) | 30u)
+#endif
+
+#ifndef FIR_SYNTH_KS_OP
+#define FIR_SYNTH_KS_OP             0
+#define FIR_SYNTH_KS_C3             0ULL
+#define FIR_SYNTH_KS_SH             3u
+#endif
+
+#ifndef FIR_SYNTH_SUPER_MASK
+#define FIR_SYNTH_SUPER_MASK        0xFFu /* bit0:INC, bit1:ADD_IMM, bit2:SUB_IMM, bit3:LE_JZ, bit4:LT_JZ */
+#endif
+
+#ifndef FIR_SYNTH_OP_SWAP
+#define FIR_SYNTH_OP_SWAP           0u    /* bit0:ADD/SUB, bit1:LE_JZ, bit2:LT_JZ, bit3:BIJ_EQ/NE */
+#endif
+
 /* =========================================================================
  * 1. Runtime Anti-Tamper / Breakpoint (0xCC) & Debugger Silent-Decoy Guard
  * ========================================================================= */
@@ -901,21 +955,32 @@ typedef enum {
 
 typedef char fir_poly_vm_op_count_assert[(FPVM_TRAP + 1 == FIR_POLY_VM_OP_COUNT) ? 1 : -1];
 
-/* Extended VM v2 logical opcodes (0..45 match FirPolyVmOp; 46..54 add STR, HOSTCALL & hot-op aliases). */
+/* Extended VM v2 logical opcodes (0..45 match FirPolyVmOp; 46..54 add STR, HOSTCALL & hot-op aliases;
+ * 55..61 add v1.4.15 6-round non-linear bijective constant compares & fused speed super-opcodes). */
 enum {
-    FPVM_STR          = 46, /* u32 LE str_idx */
-    FPVM_HOSTCALL     = 47, /* u16 LE hc_id, u8 nargs */
-    FPVM_ADD_B        = 48, /* alias B: ((a | b) << 1) - (a ^ b) */
-    FPVM_SUB_B        = 49, /* alias B: (a & (~b)) - ((~a) & b) */
-    FPVM_XOR_B        = 50, /* alias B: (a + b) - ((a & b) << 1) */
-    FPVM_MUL_B        = 51, /* alias B: ((a + c) * b) - (c * b) */
-    FPVM_PUSH_U64_B   = 52, /* alias B: u64 LE rotl64(val, imm_rB) ^ imm_kB */
-    FPVM_LOAD_LOC_B   = 53, /* alias B: u8 (idx ^ loc_mB) */
-    FPVM_STORE_LOC_B  = 54, /* alias B: u8 (idx ^ loc_mB) */
-    FPVM_V2_OP_COUNT  = 55
+    FPVM_STR            = 46, /* u32 LE str_idx */
+    FPVM_HOSTCALL       = 47, /* u16 LE hc_id, u8 nargs */
+    FPVM_ADD_B          = 48, /* alias B: ((a | b) << 1) - (a ^ b) */
+    FPVM_SUB_B          = 49, /* alias B: (a & (~b)) - ((~a) & b) */
+    FPVM_XOR_B          = 50, /* alias B: (a + b) - ((a & b) << 1) */
+    FPVM_MUL_B          = 51, /* alias B: ((a + c) * b) - (c * b) */
+    FPVM_PUSH_U64_B     = 52, /* alias B: u64 LE rotl64(val, imm_rB) ^ imm_kB */
+    FPVM_LOAD_LOC_B     = 53, /* alias B: u8 (idx ^ loc_mB) */
+    FPVM_STORE_LOC_B    = 54, /* alias B: u8 (idx ^ loc_mB) */
+    FPVM_BIJ_EQ         = 55, /* 6-round non-linear bijective const ==: [enc_salt, enc_target] */
+    FPVM_BIJ_NE         = 56, /* 6-round non-linear bijective const !=: [enc_salt, enc_target] */
+    FPVM_LOC_INC        = 57, /* fused loc = loc + 1: [masked_loc] */
+    FPVM_LOC_ADD_IMM    = 58, /* fused loc + CONST: [masked_loc, enc_delta] (swappable) */
+    FPVM_LOC_SUB_IMM    = 59, /* fused loc - CONST: [masked_loc, enc_delta] (swappable) */
+    FPVM_LOC_LE_IMM_JZ  = 60, /* fused if loc <= CONST: [masked_loc, enc_const, enc_pc] (swappable) */
+    FPVM_LOC_LT_LOC_JZ  = 61, /* fused if/while a < b: [masked_a, masked_b, enc_pc] (swappable) */
+    FPVM_V2_OP_COUNT    = 62  /* slot 62 = end-of-bytecode sentinel; slot 63 = decoy trap */
 };
 
-typedef char fir_poly_vm_v2_slots_assert[(FPVM_V2_OP_COUNT <= FIR_POLY_VM_V2_SLOTS) ? 1 : -1];
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(FPVM_V2_OP_COUNT < FIR_POLY_VM_V2_SLOTS, "FPVM_V2_OP_COUNT + sentinel must fit in 64 slots");
+#endif
+typedef char fir_poly_vm_v2_slots_assert[(FPVM_V2_OP_COUNT < FIR_POLY_VM_V2_SLOTS) ? 1 : -1];
 
 typedef struct {
     uint8_t master_seed[32];
@@ -992,18 +1057,275 @@ static uint64_t fir_poly_vm_bswap64(uint64_t x) {
 #endif
 }
 
+/* =========================================================================
+ * 2b. Procedural Code Synthesis: 4-Stage Invertible WRAP/UNWRAP & 6-Round Bijection
+ * ========================================================================= */
+
+FIR_SM_MAYBE_UNUSED
+static inline uint64_t fir_synth_wrap_step_fwd(uint64_t u, int op, uint64_t p, uint64_t xm) {
+    switch (op) {
+        case 0: return fir_poly_vm_rotl64(u, (unsigned)(p & 63ULL));
+        case 1: return u ^ (p ^ xm);
+        case 2: return u + p;
+        case 3: return u ^ (u >> (unsigned)(p & 63ULL));
+        case 4: return fir_poly_vm_bswap64(u);
+        case 5: return u * p;
+        default: return u;
+    }
+}
+
+FIR_SM_MAYBE_UNUSED
+static inline uint64_t fir_synth_wrap_step_inv(uint64_t e, int op, uint64_t ip, uint64_t xm) {
+    switch (op) {
+        case 0: return fir_poly_vm_rotr64(e, (unsigned)(ip & 63ULL));
+        case 1: return e ^ (ip ^ xm);
+        case 2: return e - ip;
+        case 3: return e ^ (e >> (unsigned)(ip & 63ULL));
+        case 4: return fir_poly_vm_bswap64(e);
+        case 5: return e * ip;
+        default: return e;
+    }
+}
+
+FIR_SM_MAYBE_UNUSED
+static uint64_t fir_synth_wrap_u64(uint64_t u, uint64_t xmask) {
+#if FIR_SYNTH_WRAP_N > 0
+    static const int ops[4] = {
+        FIR_SYNTH_WRAP_OP0, FIR_SYNTH_WRAP_OP1, FIR_SYNTH_WRAP_OP2, FIR_SYNTH_WRAP_OP3
+    };
+    static const uint64_t ps[4] = {
+        (uint64_t)FIR_SYNTH_WRAP_P0, (uint64_t)FIR_SYNTH_WRAP_P1,
+        (uint64_t)FIR_SYNTH_WRAP_P2, (uint64_t)FIR_SYNTH_WRAP_P3
+    };
+    int n = (FIR_SYNTH_WRAP_N < 4) ? FIR_SYNTH_WRAP_N : 4;
+    for (int k = 0; k < n; k++) {
+        u = fir_synth_wrap_step_fwd(u, ops[k], ps[k], xmask);
+    }
+    return u;
+#else
+    (void)xmask;
+    return u;
+#endif
+}
+
+FIR_SM_MAYBE_UNUSED
+static uint64_t fir_synth_unwrap_u64(uint64_t e, uint64_t xmask) {
+#if FIR_SYNTH_WRAP_N > 0
+    static const int ops[4] = {
+        FIR_SYNTH_WRAP_OP0, FIR_SYNTH_WRAP_OP1, FIR_SYNTH_WRAP_OP2, FIR_SYNTH_WRAP_OP3
+    };
+    static const uint64_t ips[4] = {
+        (uint64_t)FIR_SYNTH_WRAP_IP0, (uint64_t)FIR_SYNTH_WRAP_IP1,
+        (uint64_t)FIR_SYNTH_WRAP_IP2, (uint64_t)FIR_SYNTH_WRAP_IP3
+    };
+    int n = (FIR_SYNTH_WRAP_N < 4) ? FIR_SYNTH_WRAP_N : 4;
+    for (int k = n - 1; k >= 0; k--) {
+        e = fir_synth_wrap_step_inv(e, ops[k], ips[k], xmask);
+    }
+    return e;
+#else
+    (void)xmask;
+    return e;
+#endif
+}
+
+FIR_SM_MAYBE_UNUSED
+static int fir_synth_format_wrap_c(char *buf, size_t cap) {
+    size_t pos = 0u;
+    int n;
+    n = snprintf(buf + pos, cap - pos,
+        "_FV_UNUSED static inline uint64_t _fv_wrap(uint64_t u, uint64_t xm) {\n"
+        "    (void)xm;\n");
+    if (n < 0 || (size_t)n >= cap - pos) return -1;
+    pos += (size_t)n;
+#if FIR_SYNTH_WRAP_N > 0
+    {
+        static const int ops[4] = {
+            FIR_SYNTH_WRAP_OP0, FIR_SYNTH_WRAP_OP1, FIR_SYNTH_WRAP_OP2, FIR_SYNTH_WRAP_OP3
+        };
+        static const uint64_t ps[4] = {
+            (uint64_t)FIR_SYNTH_WRAP_P0, (uint64_t)FIR_SYNTH_WRAP_P1,
+            (uint64_t)FIR_SYNTH_WRAP_P2, (uint64_t)FIR_SYNTH_WRAP_P3
+        };
+        int wn = (FIR_SYNTH_WRAP_N < 4) ? FIR_SYNTH_WRAP_N : 4;
+        for (int k = 0; k < wn; k++) {
+            switch (ops[k]) {
+                case 0: n = snprintf(buf + pos, cap - pos, "    u = _fv_rotl(u, %uu);\n", (unsigned)(ps[k] & 63ULL)); break;
+                case 1: n = snprintf(buf + pos, cap - pos, "    u ^= (0x%016llxULL ^ xm);\n", (unsigned long long)ps[k]); break;
+                case 2: n = snprintf(buf + pos, cap - pos, "    u += 0x%016llxULL;\n", (unsigned long long)ps[k]); break;
+                case 3: n = snprintf(buf + pos, cap - pos, "    u ^= (u >> %uu);\n", (unsigned)(ps[k] & 63ULL)); break;
+                case 4: n = snprintf(buf + pos, cap - pos, "    u = _fv_bswap64(u);\n"); break;
+                case 5: n = snprintf(buf + pos, cap - pos, "    u *= 0x%016llxULL;\n", (unsigned long long)ps[k]); break;
+                default: n = 0; break;
+            }
+            if (n < 0 || (size_t)n >= cap - pos) return -1;
+            pos += (size_t)n;
+        }
+    }
+#endif
+    n = snprintf(buf + pos, cap - pos,
+        "    return u;\n"
+        "}\n"
+        "_FV_UNUSED static inline uint64_t _fv_unwrap(uint64_t e, uint64_t xm) {\n"
+        "    (void)xm;\n");
+    if (n < 0 || (size_t)n >= cap - pos) return -1;
+    pos += (size_t)n;
+#if FIR_SYNTH_WRAP_N > 0
+    {
+        static const int ops[4] = {
+            FIR_SYNTH_WRAP_OP0, FIR_SYNTH_WRAP_OP1, FIR_SYNTH_WRAP_OP2, FIR_SYNTH_WRAP_OP3
+        };
+        static const uint64_t ips[4] = {
+            (uint64_t)FIR_SYNTH_WRAP_IP0, (uint64_t)FIR_SYNTH_WRAP_IP1,
+            (uint64_t)FIR_SYNTH_WRAP_IP2, (uint64_t)FIR_SYNTH_WRAP_IP3
+        };
+        int wn = (FIR_SYNTH_WRAP_N < 4) ? FIR_SYNTH_WRAP_N : 4;
+        for (int k = wn - 1; k >= 0; k--) {
+            switch (ops[k]) {
+                case 0: n = snprintf(buf + pos, cap - pos, "    e = _fv_rotr(e, %uu);\n", (unsigned)(ips[k] & 63ULL)); break;
+                case 1: n = snprintf(buf + pos, cap - pos, "    e ^= (0x%016llxULL ^ xm);\n", (unsigned long long)ips[k]); break;
+                case 2: n = snprintf(buf + pos, cap - pos, "    e -= 0x%016llxULL;\n", (unsigned long long)ips[k]); break;
+                case 3: n = snprintf(buf + pos, cap - pos, "    e ^= (e >> %uu);\n", (unsigned)(ips[k] & 63ULL)); break;
+                case 4: n = snprintf(buf + pos, cap - pos, "    e = _fv_bswap64(e);\n"); break;
+                case 5: n = snprintf(buf + pos, cap - pos, "    e *= 0x%016llxULL;\n", (unsigned long long)ips[k]); break;
+                default: n = 0; break;
+            }
+            if (n < 0 || (size_t)n >= cap - pos) return -1;
+            pos += (size_t)n;
+        }
+    }
+#endif
+    n = snprintf(buf + pos, cap - pos,
+        "    return e;\n"
+        "}\n");
+    if (n < 0 || (size_t)n >= cap - pos) return -1;
+    pos += (size_t)n;
+    return (int)pos;
+}
+
+FIR_SM_MAYBE_UNUSED
+static inline uint64_t fir_synth_bij_step(uint64_t x, uint64_t salt, int op, uint64_t p, unsigned s) {
+    switch (op) {
+        case 0: x ^= salt; x *= p; return x;
+        case 1: x += p; x ^= (x >> (s & 63u)); return x;
+        case 2: return fir_poly_vm_rotl64(x, s & 63u) ^ p;
+        case 3: x ^= (x << (s & 63u)); x *= p; return x;
+        case 4: return fir_poly_vm_bswap64(x + p) ^ salt;
+        case 5: {
+            unsigned s1 = s & 0xFFu;
+            unsigned s2 = (s >> 8) & 0xFFu;
+            if (s1 == 0u || s1 >= 64u) s1 = 30u;
+            if (s2 == 0u || s2 >= 64u) s2 = 27u;
+            x ^= (x >> s1);
+            x *= p;
+            x ^= (x >> s2);
+            return x;
+        }
+        default: return x;
+    }
+}
+
+FIR_SM_MAYBE_UNUSED
+static uint64_t fir_synth_bij_u64(uint64_t x, uint64_t salt) {
+    static const int ops[6] = {
+        FIR_SYNTH_BIJ_OP0, FIR_SYNTH_BIJ_OP1, FIR_SYNTH_BIJ_OP2,
+        FIR_SYNTH_BIJ_OP3, FIR_SYNTH_BIJ_OP4, FIR_SYNTH_BIJ_OP5
+    };
+    static const uint64_t ps[6] = {
+        (uint64_t)FIR_SYNTH_BIJ_P0, (uint64_t)FIR_SYNTH_BIJ_P1, (uint64_t)FIR_SYNTH_BIJ_P2,
+        (uint64_t)FIR_SYNTH_BIJ_P3, (uint64_t)FIR_SYNTH_BIJ_P4, (uint64_t)FIR_SYNTH_BIJ_P5
+    };
+    static const unsigned ss[6] = {
+        (unsigned)FIR_SYNTH_BIJ_S0, (unsigned)FIR_SYNTH_BIJ_S1, (unsigned)FIR_SYNTH_BIJ_S2,
+        (unsigned)FIR_SYNTH_BIJ_S3, (unsigned)FIR_SYNTH_BIJ_S4, (unsigned)FIR_SYNTH_BIJ_S5
+    };
+    x += salt;
+    for (int k = 0; k < 6; k++) {
+        x = fir_synth_bij_step(x, salt, ops[k], ps[k], ss[k]);
+    }
+    return x;
+}
+
+FIR_SM_MAYBE_UNUSED
+static int fir_synth_format_bij_c(char *buf, size_t cap) {
+    static const int ops[6] = {
+        FIR_SYNTH_BIJ_OP0, FIR_SYNTH_BIJ_OP1, FIR_SYNTH_BIJ_OP2,
+        FIR_SYNTH_BIJ_OP3, FIR_SYNTH_BIJ_OP4, FIR_SYNTH_BIJ_OP5
+    };
+    static const uint64_t ps[6] = {
+        (uint64_t)FIR_SYNTH_BIJ_P0, (uint64_t)FIR_SYNTH_BIJ_P1, (uint64_t)FIR_SYNTH_BIJ_P2,
+        (uint64_t)FIR_SYNTH_BIJ_P3, (uint64_t)FIR_SYNTH_BIJ_P4, (uint64_t)FIR_SYNTH_BIJ_P5
+    };
+    static const unsigned ss[6] = {
+        (unsigned)FIR_SYNTH_BIJ_S0, (unsigned)FIR_SYNTH_BIJ_S1, (unsigned)FIR_SYNTH_BIJ_S2,
+        (unsigned)FIR_SYNTH_BIJ_S3, (unsigned)FIR_SYNTH_BIJ_S4, (unsigned)FIR_SYNTH_BIJ_S5
+    };
+    size_t pos = 0u;
+    int n = snprintf(buf + pos, cap - pos,
+        "_FV_UNUSED static inline uint64_t _fv_bij(uint64_t x, uint64_t salt) {\n"
+        "    x += salt;\n");
+    if (n < 0 || (size_t)n >= cap - pos) return -1;
+    pos += (size_t)n;
+    for (int k = 0; k < 6; k++) {
+        switch (ops[k]) {
+            case 0:
+                n = snprintf(buf + pos, cap - pos,
+                    "    x ^= salt; x *= 0x%016llxULL;\n", (unsigned long long)ps[k]);
+                break;
+            case 1:
+                n = snprintf(buf + pos, cap - pos,
+                    "    x += 0x%016llxULL; x ^= (x >> %uu);\n",
+                    (unsigned long long)ps[k], (unsigned)(ss[k] & 63u));
+                break;
+            case 2:
+                n = snprintf(buf + pos, cap - pos,
+                    "    x = _fv_rotl(x, %uu) ^ 0x%016llxULL;\n",
+                    (unsigned)(ss[k] & 63u), (unsigned long long)ps[k]);
+                break;
+            case 3:
+                n = snprintf(buf + pos, cap - pos,
+                    "    x ^= (x << %uu); x *= 0x%016llxULL;\n",
+                    (unsigned)(ss[k] & 63u), (unsigned long long)ps[k]);
+                break;
+            case 4:
+                n = snprintf(buf + pos, cap - pos,
+                    "    x = _fv_bswap64(x + 0x%016llxULL) ^ salt;\n",
+                    (unsigned long long)ps[k]);
+                break;
+            case 5: {
+                unsigned s1 = ss[k] & 0xFFu;
+                unsigned s2 = (ss[k] >> 8) & 0xFFu;
+                if (s1 == 0u || s1 >= 64u) s1 = 30u;
+                if (s2 == 0u || s2 >= 64u) s2 = 27u;
+                n = snprintf(buf + pos, cap - pos,
+                    "    x ^= (x >> %uu); x *= 0x%016llxULL; x ^= (x >> %uu);\n",
+                    s1, (unsigned long long)ps[k], s2);
+                break;
+            }
+            default:
+                n = 0;
+                break;
+        }
+        if (n < 0 || (size_t)n >= cap - pos) return -1;
+        pos += (size_t)n;
+    }
+    n = snprintf(buf + pos, cap - pos,
+        "    return x;\n"
+        "}\n");
+    if (n < 0 || (size_t)n >= cap - pos) return -1;
+    pos += (size_t)n;
+    return (int)pos;
+}
+
 FIR_SM_MAYBE_UNUSED
 static uint64_t fir_poly_vm_enc_u64(const FirPolyVmFnCtx *fctx, uint64_t v) {
     uint64_t u = v * fctx->aff_a + fctx->aff_b;
-#if FIR_FORGE_ENC_FAMILY == 1
-    return fir_poly_vm_rotl64(u, (unsigned)(FIR_FORGE_ENC_ROT));
-#elif FIR_FORGE_ENC_FAMILY == 2
-    return u ^ fctx->enc_xmask;
-#elif FIR_FORGE_ENC_FAMILY == 3
-    return fir_poly_vm_bswap64(u) ^ fctx->enc_xmask;
-#else
-    return u;
-#endif
+    return fir_synth_wrap_u64(u, fctx->enc_xmask);
+}
+
+FIR_SM_MAYBE_UNUSED
+static uint64_t fir_poly_vm_dec_u64(const FirPolyVmFnCtx *fctx, uint64_t e) {
+    return (fir_synth_unwrap_u64(e, fctx->enc_xmask) - fctx->aff_b) * fctx->aff_a_inv;
 }
 
 FIR_SM_MAYBE_UNUSED
@@ -1015,20 +1337,29 @@ static inline uint8_t fir_poly_vm_v4_ks_byte(uint64_t ks0,
 #if FIR_FORGE_KS_FAMILY == 1
     uint8_t kp = (uint8_t)((fir_poly_vm_rotr64(ks0 ^ (lo * ks1), (unsigned)(FIR_FORGE_KS_ROT)) >> 16) + (lo * (uint64_t)(FIR_FORGE_KS_C1)));
     uint8_t pg = (uint8_t)((hi * (uint64_t)(FIR_FORGE_KS_C2)) ^ (hi >> 3));
-    return (uint8_t)(kp ^ pg);
 #elif FIR_FORGE_KS_FAMILY == 2
     uint8_t kp = (uint8_t)((fir_poly_vm_rotl64(ks0 - (lo * ks1), (unsigned)(FIR_FORGE_KS_ROT)) >> 24) ^ ((lo * (uint64_t)(FIR_FORGE_KS_C1)) + (lo >> 2)));
     uint8_t pg = (uint8_t)((hi * (uint64_t)(FIR_FORGE_KS_C2)) + ((hi & 15ULL) * 3ULL));
-    return (uint8_t)(kp ^ pg);
 #elif FIR_FORGE_KS_FAMILY == 3
     uint8_t kp = (uint8_t)((((ks0 ^ (lo * (uint64_t)(FIR_FORGE_KS_C1))) * ks1 + (lo * 0x101ULL)) >> 32) ^ (lo * (uint64_t)(FIR_FORGE_KS_C2)));
     uint8_t pg = (uint8_t)((hi * (uint64_t)(FIR_FORGE_KS_C1)) ^ (hi * hi));
-    return (uint8_t)(kp ^ pg);
 #else
     uint8_t kp = (uint8_t)((((ks0 + lo * ks1) >> 24) ^ (lo * (uint64_t)(FIR_FORGE_KS_C1))));
     uint8_t pg = (uint8_t)(hi * (uint64_t)(FIR_FORGE_KS_C2));
-    return (uint8_t)(kp ^ pg);
 #endif
+#if FIR_FORGE_PROFILE_ACTIVE
+#if FIR_SYNTH_KS_OP == 1
+    kp = (uint8_t)((kp + (uint8_t)((uint64_t)(FIR_SYNTH_KS_C3) & 0xFFu)) ^ (uint8_t)((lo * ((uint64_t)(FIR_SYNTH_KS_C3) >> 8)) >> (unsigned)(FIR_SYNTH_KS_SH)));
+#elif FIR_SYNTH_KS_OP == 2
+    kp = (uint8_t)((uint8_t)((kp << (unsigned)(FIR_SYNTH_KS_SH)) | (kp >> (8u - (unsigned)(FIR_SYNTH_KS_SH)))) ^ (uint8_t)((uint64_t)(FIR_SYNTH_KS_C3) & 0xFFu));
+#elif FIR_SYNTH_KS_OP == 3
+    kp = (uint8_t)((kp * (uint8_t)(((uint64_t)(FIR_SYNTH_KS_C3) & 0xFEu) | 1u)) ^ (uint8_t)(((uint64_t)(FIR_SYNTH_KS_C3) >> 8) & 0xFFu));
+#else
+    kp = (uint8_t)((kp ^ (uint8_t)((uint64_t)(FIR_SYNTH_KS_C3) & 0xFFu)) + (uint8_t)((lo * ((uint64_t)(FIR_SYNTH_KS_C3) >> 8)) >> (unsigned)(FIR_SYNTH_KS_SH)));
+#endif
+    pg = (uint8_t)(pg ^ (uint8_t)((hi * (((uint64_t)(FIR_SYNTH_KS_C3) >> 16) | 1ULL)) >> (unsigned)(FIR_SYNTH_KS_SH)));
+#endif
+    return (uint8_t)(kp ^ pg);
 }
 
 FIR_SM_MAYBE_UNUSED
@@ -1091,13 +1422,17 @@ static void fir_poly_vm_v2_ctx_init(FirPolyVmV2Ctx *ctx,
                 forge_salt[i * 8 + b] = (uint8_t)((fs[i] >> (b * 8)) & 0xFFu);
             }
         }
-        uint8_t mmsg[20 + 32];
-        memcpy(mmsg, "FORGE-VM-MASTER-V1\0", 19u);
+        uint8_t mmsg[24 + 32];
+        memcpy(mmsg, "FORGE-VM-MASTER-V2\0", 19u);
         mmsg[19] = (uint8_t)(((FIR_FORGE_ENC_FAMILY & 3) << 6) |
                              ((FIR_FORGE_KS_FAMILY & 3) << 4) |
                              ((FIR_FORGE_MBA_FAMILY & 3) << 2) |
                              (FIR_FORGE_SEAL_FAMILY & 3));
-        memcpy(mmsg + 20u, seed32, 32u);
+        mmsg[20] = (uint8_t)(((FIR_SYNTH_WRAP_OP0 & 7) << 5) | ((FIR_SYNTH_WRAP_OP1 & 7) << 2) | (FIR_SYNTH_WRAP_OP2 & 3));
+        mmsg[21] = (uint8_t)(((FIR_SYNTH_WRAP_OP3 & 7) << 5) | ((FIR_SYNTH_BIJ_OP0 & 7) << 2) | (FIR_SYNTH_BIJ_OP5 & 3));
+        mmsg[22] = (uint8_t)(FIR_SYNTH_SUPER_MASK & 0xFFu);
+        mmsg[23] = (uint8_t)(((FIR_SYNTH_OP_SWAP & 0x0Fu) << 4) | ((FIR_SYNTH_KS_OP & 3u) << 2) | (FIR_SYNTH_KS_SH & 3u));
+        memcpy(mmsg + 24u, seed32, 32u);
         fir_2fa_hmac_sha256(forge_salt, 32u, mmsg, sizeof(mmsg), ctx->master_seed);
         fir_2fa_memzero(forge_salt, sizeof(forge_salt));
         fir_2fa_memzero(mmsg, sizeof(mmsg));
