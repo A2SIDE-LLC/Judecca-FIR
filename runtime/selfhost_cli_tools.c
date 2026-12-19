@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.5.0"
+#define JUDECCA_SELFHOST_VERSION "1.5.1"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -906,7 +906,7 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         unsigned synth_ks_sh = 1u + (unsigned)(fir_poly_splitmix64(&synth_st) % 5ULL);
         unsigned sop_low = (unsigned)(fir_poly_splitmix64(&synth_st) & 0x1Fu);
         if (sop_low == 0u) sop_low = 0x15u;
-        fp_sop_mask = 0x20u | sop_low;
+        fp_sop_mask = 0xE0u | sop_low;
         unsigned synth_op_swap = (unsigned)(fir_poly_splitmix64(&synth_st) & 0x0Fu);
 
         snprintf(forge_fp_hex, sizeof(forge_fp_hex), "%02x%02x%02x%02x",

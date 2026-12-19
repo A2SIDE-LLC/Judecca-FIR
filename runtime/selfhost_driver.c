@@ -1949,9 +1949,9 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s forge-bind <in> <out> --seed <64-hex> [--standard-domain]\n"
         "  %s forge-unbind <in> <out> --seed <64-hex> [--standard-domain]\n"
         "  %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n"
-        "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] -o <out>\n"
-        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--external-key [--key-out <path>]] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex> [--lease-bundle-out <path.firbin>]] [--fir-enclave [<host:port>] [--server-pub-hex <64-hex>] --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>] [--enclave-sign-key-hex <64-hex>] [--key-out <path>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--wasm-bundle-out <path.firwasm>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
-        "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>]\n"
+        "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] [--vm-fast] [--wrap-every-op] [--fir-only <fn1,fn2,...> | --fir-exclude <fn1,fn2,...>] -o <out>\n"
+        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--vm-fast] [--wrap-every-op] [--fir-only <fn1,fn2,...> | --fir-exclude <fn1,fn2,...>] [--external-key [--key-out <path>]] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex> [--lease-bundle-out <path.firbin>]] [--fir-enclave [<host:port>] [--server-pub-hex <64-hex>] --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>] [--enclave-sign-key-hex <64-hex>] [--key-out <path>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--wasm-bundle-out <path.firwasm>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
+        "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--shield=max] [--vm-fast] [--wrap-every-op] [--fir-only <fn,...> | --fir-exclude <fn,...>]\n"
         "  %s stdlib-table <seed-hex>\n"
         "  %s firl-keygen\n"
         "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32> (restrict RPC to listed fn_id(s), intersection with public exports)] [--lease-bundle <file.firbin>] [--lease-dir <dir>] [--allow-static-key-lease] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] [--max-requests N] [--rpc-rate-limit N]\n"
@@ -2232,6 +2232,32 @@ int main(int argc, char **argv) {
             } else if (strcmp(argv[i], "--shield=max") == 0 || strcmp(argv[i], "--shield=stealth") == 0) {
                 g_fir_enc_strings_on = 1;
                 g_fir_shield_guard_on = 1;
+            } else if (strcmp(argv[i], "--vm-fast") == 0) {
+                g_fir_vm_fast_on = 1;
+            } else if (strcmp(argv[i], "--wrap-every-op") == 0) {
+                g_fir_wrap_every_op_on = 1;
+            } else if (strcmp(argv[i], "--fir-only") == 0 || strncmp(argv[i], "--fir-only=", 11) == 0) {
+                const char *val = (argv[i][10] == '=') ? (argv[i] + 11) : ((i + 1 < argc) ? argv[++i] : NULL);
+                if (!val || val[0] == '\0') {
+                    fprintf(stderr, "error: --fir-only requires a comma-separated function list\n");
+                    return 2;
+                }
+                if (g_fir_only_csv) {
+                    fprintf(stderr, "error: duplicate --fir-only\n");
+                    return 2;
+                }
+                g_fir_only_csv = val;
+            } else if (strcmp(argv[i], "--fir-exclude") == 0 || strncmp(argv[i], "--fir-exclude=", 14) == 0) {
+                const char *val = (argv[i][13] == '=') ? (argv[i] + 14) : ((i + 1 < argc) ? argv[++i] : NULL);
+                if (!val || val[0] == '\0') {
+                    fprintf(stderr, "error: --fir-exclude requires a comma-separated function list\n");
+                    return 2;
+                }
+                if (g_fir_exclude_csv) {
+                    fprintf(stderr, "error: duplicate --fir-exclude\n");
+                    return 2;
+                }
+                g_fir_exclude_csv = val;
             } else if (strcmp(argv[i], "--2fa-local") == 0 && i + 1 < argc) {
                 tfa_vault = argv[++i];
             } else if (strcmp(argv[i], "--pin") == 0 && i + 1 < argc) {
@@ -2537,6 +2563,12 @@ int main(int argc, char **argv) {
         filtered_argv[fa] = NULL;
         argc = fa;
         argv = filtered_argv;
+        if (g_fir_only_csv && g_fir_exclude_csv) {
+            fprintf(stderr, "error: --fir-only and --fir-exclude are mutually exclusive\n");
+            fir_cleanup_tmp_file_and_dir(fbind_tmp);
+            fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
+            return 2;
+        }
     }
     if (strcmp(argv[1], "build") == 0 && argc >= 4) {
         int is_fir_mode = 0;
@@ -2562,6 +2594,10 @@ int main(int argc, char **argv) {
             fir_2fa_memzero(g_fir_wasm_forge_seed, sizeof(g_fir_wasm_forge_seed));
             fir_2fa_memzero(g_fir_shield_seed, sizeof(g_fir_shield_seed));
             g_fir_shield_seed_set = 0;
+            g_fir_vm_fast_on = 0;
+            g_fir_wrap_every_op_on = 0;
+            g_fir_only_csv = NULL;
+            g_fir_exclude_csv = NULL;
             fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
             fir_2fa_memzero(cli_enclave_sign_key_buf, sizeof(cli_enclave_sign_key_buf));
             if (frc == 0 && (embed_note_text || embed_note_file)) {
@@ -2849,6 +2885,13 @@ int main(int argc, char **argv) {
             explicit_seed = resolved_isa_seed;
             has_explicit_seed = 1;
         }
+        if ((g_fir_only_csv || g_fir_exclude_csv) && !g_fir_shield_guard_on) {
+            fprintf(stderr, "error: %s requires --fir or --shield=max\n",
+                    g_fir_only_csv ? "--fir-only" : "--fir-exclude");
+            fir_cleanup_tmp_file_and_dir(fbind_tmp);
+            fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
+            return 2;
+        }
         if (!in_path || (!do_run && !out_path)) {
             fprintf(stderr, "build/run requires input path (and -o <out> for build)\n");
             fir_cleanup_tmp_file_and_dir(fbind_tmp);
@@ -2874,6 +2917,10 @@ int main(int argc, char **argv) {
         int brc = cmd_build_or_run(do_run, in_path, out_path, with_stdlib, entry_fn, print_result, explicit_seed, has_explicit_seed);
         fir_2fa_memzero(g_fir_shield_seed, sizeof(g_fir_shield_seed));
         g_fir_shield_seed_set = 0;
+        g_fir_vm_fast_on = 0;
+        g_fir_wrap_every_op_on = 0;
+        g_fir_only_csv = NULL;
+        g_fir_exclude_csv = NULL;
         if (brc == 0 && !do_run && out_path && (embed_note_text || embed_note_file)) {
             int erc = embed_note_file
                 ? fir_embed_note_from_file(out_path, embed_note_file)

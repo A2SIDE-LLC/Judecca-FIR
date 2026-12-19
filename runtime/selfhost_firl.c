@@ -3504,6 +3504,12 @@ static int cmd_build_fir(int argc, char **argv) {
                               strcmp(target, "wasm32-unknown-unknown") == 0 ||
                               strcmp(target, "wasm") == 0);
         if (is_wasm_target) {
+            if (g_fir_only_csv || g_fir_exclude_csv) {
+                fprintf(stderr, "error: %s is only supported for native --fir / --shield=max builds\n",
+                        g_fir_only_csv ? "--fir-only" : "--fir-exclude");
+                exit_rc = 2;
+                goto cleanup;
+            }
             if (fir_enclave_mode) {
                 if (fir_shield) {
                     fprintf(stderr, "error: --fir-enclave and --fir-shield are mutually exclusive\n");
@@ -3725,6 +3731,14 @@ static int cmd_build_fir(int argc, char **argv) {
     int mode_count = (external_key ? 1 : 0) + (lease_spec ? 1 : 0) + (fir_enclave_mode ? 1 : 0);
     if (mode_count > 1) {
         fprintf(stderr, "error: --external-key, --fir-lease, and --fir-enclave are mutually exclusive\n");
+        exit_rc = 2;
+        goto cleanup;
+    }
+
+    if ((g_fir_only_csv || g_fir_exclude_csv) &&
+        (target_kind != TARGET_LINUX_X86_64 || mode_count != 0 || (!fir_mode && !g_fir_shield_guard_on))) {
+        fprintf(stderr, "error: %s requires native --fir or --shield=max\n",
+                g_fir_only_csv ? "--fir-only" : "--fir-exclude");
         exit_rc = 2;
         goto cleanup;
     }

@@ -1348,8 +1348,8 @@ static int fir_var_write_profile_h(const char *hdr_path, const FirVariantBluepri
     int synth_ks_op = (int)(fir_poly_splitmix64(&synth_st) & 3ULL);
     uint64_t synth_ks_c3 = fir_poly_splitmix64(&synth_st) | 0x01010101ULL;
     unsigned synth_ks_sh = 1u + (unsigned)(fir_poly_splitmix64(&synth_st) % 5ULL);
-    /* Preserve all 5 hot fused super-opcodes (INC/ADD_IMM/SUB_IMM/LE_JZ/LT_JZ) while randomizing operand order */
-    unsigned sop_mask = 0x3Fu;
+    /* Preserve all 8 hot fused super-opcodes (INC/ADD_IMM/SUB_IMM/LE_JZ/LT_JZ/MUL_IMM/ADD_IMM_S/MOD_IMM) while randomizing operand order */
+    unsigned sop_mask = 0xFFu;
     unsigned synth_op_swap = (unsigned)(fir_poly_splitmix64(&synth_st) & 0x0Fu);
 
     /* Bytecode framing parameters */

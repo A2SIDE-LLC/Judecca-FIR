@@ -28,7 +28,7 @@
 
 #define FIR_SHIELD_MAX_FILE_BYTES (8u * 1024u * 1024u)
 #define FIR_POLY_VM_OP_COUNT      46
-#define FIR_POLY_VM_V2_SLOTS      64
+#define FIR_POLY_VM_V2_SLOTS      128
 #define FIR_BINDGEN_MAX_FUNCS     512
 #define FIR_BINDGEN_NAME_LEN      96
 #define FIR_BINDGEN_TYPE_LEN      128
@@ -154,7 +154,7 @@
 #endif
 
 #ifndef FIR_SYNTH_SUPER_MASK
-#define FIR_SYNTH_SUPER_MASK        0xFFu /* bit0:INC, bit1:ADD_IMM, bit2:SUB_IMM, bit3:LE_JZ, bit4:LT_JZ */
+#define FIR_SYNTH_SUPER_MASK        0xFFu /* bit0:INC, bit1:ADD_IMM, bit2:SUB_IMM, bit3:LE_JZ, bit4:LT_JZ, bit5:MUL_IMM, bit6:ADD_IMM_S, bit7:MOD_IMM */
 #endif
 
 #ifndef FIR_SYNTH_OP_SWAP
@@ -1039,11 +1039,14 @@ enum {
     FPVM_LOC_SUB_IMM    = 59, /* fused loc - CONST: [masked_loc, enc_delta] (swappable) */
     FPVM_LOC_LE_IMM_JZ  = 60, /* fused if loc <= CONST: [masked_loc, enc_const, enc_pc] (swappable) */
     FPVM_LOC_LT_LOC_JZ  = 61, /* fused if/while a < b: [masked_a, masked_b, enc_pc] (swappable) */
-    FPVM_V2_OP_COUNT    = 62  /* slot 62 = end-of-bytecode sentinel; slot 63 = decoy trap */
+    FPVM_MUL_IMM        = 62, /* fused TOS * CONST: [enc_const] (swappable encA/encB) */
+    FPVM_ADD_IMM_S      = 63, /* fused TOS + CONST: [enc_delta] homomorphic (swappable encA/encB) */
+    FPVM_MOD_IMM        = 64, /* fused TOS % CONST (CONST != 0): [enc_const] (swappable encA/encB) */
+    FPVM_V2_OP_COUNT    = 65  /* slot 65 = end-of-bytecode sentinel; slots 66..127 = decoy traps */
 };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(FPVM_V2_OP_COUNT < FIR_POLY_VM_V2_SLOTS, "FPVM_V2_OP_COUNT + sentinel must fit in 64 slots");
+_Static_assert(FPVM_V2_OP_COUNT < FIR_POLY_VM_V2_SLOTS, "FPVM_V2_OP_COUNT + sentinel must fit in 128 slots");
 #endif
 typedef char fir_poly_vm_v2_slots_assert[(FPVM_V2_OP_COUNT < FIR_POLY_VM_V2_SLOTS) ? 1 : -1];
 
