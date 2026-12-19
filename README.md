@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.13"><img alt="Release v1.4.13" src="https://img.shields.io/badge/release-v1.4.13-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.14"><img alt="Release v1.4.14" src="https://img.shields.io/badge/release-v1.4.14-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.13">v1.4.13 スタンドアロン・バイナリ</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.14">v1.4.14 スタンドアロン・バイナリ</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -63,7 +63,7 @@
 - [内蔵ネイティブ・コンパイラ Studio（`judeccaFIR gui`）](#内蔵ネイティブコンパイラ-studiojudeccafir-gui)
 - [初心者向け対話型 TUI ウィザード（`judeccaFIR` / `judeccaFIR wizard`）](#初心者向け対話型-tui-ウィザードjudeccafir--judeccafir-wizard)
 - [実用グラフィックス・スタック（Vulkan 3D / OpenGL 3D パリティ / WASM 2D）](#実用グラフィックススタックvulkan-3d--opengl-3d-パリティ--wasm-2d)
-- [セキュリティ強化（`v1.4.0`–`v1.4.13`）](#セキュリティ強化v140v1413)
+- [セキュリティ強化（`v1.4.0`–`v1.4.14`）](#セキュリティ強化v140v1414)
 - [1つの IR、5つの相互変換可能な構文ティア](#1つの-ir5つの相互変換可能な構文ティア)
 - [コンパイラの仕組み（Rust 0% パイプライン）](#コンパイラの仕組みrust-0-パイプライン)
 - [再現可能な検証手順（Rust 不要）](#再現可能な検証手順rust-不要)
@@ -77,7 +77,7 @@
 
 ## Judecca FIR とは
 
-**Judecca FIR** は、シード分離ビルド・ユーザー別の構造固有コンパイラ鍛造（`--forge-seed`）・5 ティア構文・3 段階の正直なセキュリティ層を中心に設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.4.13`、**コンパイラコアは Rust 0%・LLVM 不使用**）です。*（注：ネイティブ Linux の `--fir` および `--with-stdlib` ビルドでは、コードを一時 C ファイル（`0600`）へローワリングし、システムの `cc`（GCC や Clang など）でコンパイル・リンクします。）*
+**Judecca FIR** は、シード分離ビルド・ユーザー別の構造固有コンパイラ鍛造（`--forge-seed`）・5 ティア構文・3 段階の正直なセキュリティ層を中心に設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.4.14`、**コンパイラコアは Rust 0%・LLVM 不使用**）です。*（注：ネイティブ Linux の `--fir` および `--with-stdlib` ビルドでは、コードを一時 C ファイル（`0600`）へローワリングし、システムの `cc`（GCC や Clang など）でコンパイル・リンクします。）*
 
 > **作者にとっては快適かつ高速 — 脅威モデルに合わせて 3 層を選択できます：Tier 1 オフライン Poly-VM v4 + MBA v2、Tier 2 透かし入りエフェメラル・ストリーミング V5（`FBN5` Poly-VM PIC / `FWM5` X25519 WASM、`firl-trace-watermark`）＆ `FIR3`、Tier 3 ネイティブ／WASM サーバー側 `--fir-enclave` RPC。**
 
@@ -87,7 +87,7 @@
 |---|---|---|---|
 | **通常のコンパイラ**（C / Rust / Go） | 快適 | ネイティブ基準 | ソースのコピーも直接の逆アセンブルも容易 |
 | **外部パッカー・難読化ツール** | 煩雑 | 低速・肥大化 | 固定スタブや同一パターンが全ユーザーのバイナリに共通する |
-| **Judecca FIR (`v1.4.13`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **Tier 1 Poly-VM v4 高速ストリーム復号（`~4–6×`）＆ループ認識型再帰高速パス／`233 B` WASM デコイ** | **`--forge-seed` 構造固有プライベートコンパイラ + シード別 `.j9` デコイ + 正直な 3 層：Tier 1 オフライン 64 スロット Poly-VM v4 + MBA v2（`--fir`）、Tier 2 鍵ゼロ `FIR3`/透かし入りストリーミング V5（`FBN5`/`FWM5`、X25519＋ライブ透かし）、Tier 3 ネイティブ＆WASM `--fir-enclave`（クライアント内機密コード `0 B`）** |
+| **Judecca FIR (`v1.4.14`)** | **Rust 風 `.jds` または AI 向け `.jai`** | **Tier 1 Poly-VM v4 高速ストリーム復号（`~4–6×`）・ループ認識高速パス・VM 内部符号化済み自己再帰／`233 B` WASM デコイ** | **`--forge-seed` 構造固有プライベートコンパイラ + シード別 `.j9` デコイ + 正直な 3 層：Tier 1 オフライン 64 スロット Poly-VM v4 + MBA v2（`--fir`）、Tier 2 鍵ゼロ `FIR3`/透かし入りストリーミング V5（`FBN5`/`FWM5`、X25519＋ライブ透かし）、Tier 3 ネイティブ＆WASM `--fir-enclave`（クライアント内機密コード `0 B`）** |
 
 ---
 
@@ -113,11 +113,11 @@
 
 1. **F — Forge（`FIRF1`, Personal Forge & `--forge-seed` 構造固有コンパイラ）**
    - **再現可能な公式リリース**：`--forge-seed` なしでビルドされた公式リリースバイナリは、誰もが公開 SHA-256 を検証できるよう **全ユーザーで 100% ビット同一（`B1 == B2`）** を維持します。
-   - **構造固有プライベートコンパイラ（`v1.4.12` `--forge-seed`）**：`judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]` で自分専用の `my_judeccaFIR` を鍛造すると、コンパイル時の構造プロファイルがバイナリ本体へ直接焼き込まれます（ご自身のシードに対する `B1 == B2` 不動点再現性もそのまま検証します）。焼き込まれる構造は **4 種の全単射 VM スタック符号化ファミリ**（`F0`–`F3`）、**4 種のバイトコードストリーム復号式**（`F0`–`F3`）、**4 種の MBA 代数恒等式ファミリ**（`F0`–`F3`）、**4 種の `g_fir_ok_seal` 導出式＋6 種の直接システムコール・アンチデバッグ検査順列**（`P0`–`P5`）、**3 種の WASM 定数分割ファミリ**（`F0`–`F2`）、および **`.j9` / `forge-bind` のコンパイラ・ドメイン結合**（`my_judeccaFIR` で封印した `.j9` は `.j9` と `--seed` の両方が漏洩しても `my_judeccaFIR` 以外では静かにデコイを実行；`--standard-domain` で解除可）です。`--version` には非秘密の公開 Forge フィンガープリント（`judeccaFIR 1.4.13 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)`）が表示されます。鍛造した `my_judeccaFIR` は構造定数を内包するため、**非公開ビルドツール**として扱い公開しないでください。
+   - **構造固有プライベートコンパイラ（`v1.4.12` `--forge-seed`）**：`judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]` で自分専用の `my_judeccaFIR` を鍛造すると、コンパイル時の構造プロファイルがバイナリ本体へ直接焼き込まれます（ご自身のシードに対する `B1 == B2` 不動点再現性もそのまま検証します）。焼き込まれる構造は **4 種の全単射 VM スタック符号化ファミリ**（`F0`–`F3`）、**4 種のバイトコードストリーム復号式**（`F0`–`F3`）、**4 種の MBA 代数恒等式ファミリ**（`F0`–`F3`）、**4 種の `g_fir_ok_seal` 導出式＋6 種の直接システムコール・アンチデバッグ検査順列**（`P0`–`P5`）、**3 種の WASM 定数分割ファミリ**（`F0`–`F2`）、および **`.j9` / `forge-bind` のコンパイラ・ドメイン結合**（`my_judeccaFIR` で封印した `.j9` は `.j9` と `--seed` の両方が漏洩しても `my_judeccaFIR` 以外では静かにデコイを実行；`--standard-domain` で解除可）です。`--version` には非秘密の公開 Forge フィンガープリント（`judeccaFIR 1.4.14 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)`）が表示されます。鍛造した `my_judeccaFIR` は構造定数を内包するため、**非公開ビルドツール**として扱い公開しないでください。
    - `forge-seal`（`v1.4.3` では FNV-1a に代わり **鍵付き HMAC-SHA256** のナンスを使用）でソースコードを封印すると、本来のロジックは **Speck128-CTR + 64-bit MAC** で暗号化されて不可視の Unicode 異体字セレクタ（`U+FE00..U+FE0F`）内に格納され、表面には完全に有効で実行可能な**デコイプログラム**が平文で配置されます。
    - **正しいシード（およびドメイン結合時は同一の鍛造コンパイラ）がある場合**、`build` と `run` は `.j9` を自動で開封し、MAC を検証して静かに本来のコード（`77`）を実行します。**シードやコンパイラが不一致の場合**はクラッシュや警告を出さず、静かにデコイ（`13`）をビルド・実行します。
 2. **I — Isolated（3 段階・正直なセキュリティ層）**
-   - **Tier 1 — オフライン強化（`--fir` / `--fir --shield=max` / `--with-stdlib --fir`）**：**強化ポリモーフィック VM v4 + MBA v2**（`v1.4.11` で強化、`v1.4.13` で再帰高速パス追加）を採用しています。関数ごとの独立鍵 `HMAC-SHA256(seed, src_hash || fn_id)`（グローバルな `_fv_m` / `vm_seed` を廃止）、**ループ認識型の暗号化 `.rodata` ストリーム復号**（ループ関数では高速な `~4–6×` キャッシュ復号、ループを持たない直線・再帰関数 `!has_loop` では呼び出しごとの 264 B `_kp` 再構築・消去や未使用 `_lrem` スタックフレームなしのオンザフライ復号）、**直接インライン x86-64 システムコール**（`syscall`/`getenv`/`prctl`/`setrlimit` への `LD_PRELOAD` libc フック耐性）、**準同型アフィン・スタック符号化** `E(v) = (v * A + B) mod 2^64`（`PUSH_U64`/`EQ`/`ADD`/`SUB` 中に定数を平文で実体化しない）、オフセット結合の非線形即値＋`_ret_ok` センチネル検証、非ゼロ整合シール `g_fir_ok_seal`＋アウトオブラインのコールドガード（`_fv_guard_*`、呼び出し `#0` で無条件実行し以降は `4,096` 回ごとに直接システムコール `TracerPid`＋`FNV-1a-64` バイトコード整合性検証）、二重 MBA エイリアス、`FPVM_STR` & `FPVM_HOSTCALL`（`galaga.jds` 全 7/7 関数対応）を備えます。*正直な脅威モデル：*外部シークレットなしでローカル実行される自己完結オフラインバイナリである以上、専用のカーネル・動的・シンボリック解析ツールを用いる熟練解析者なら最終的に解析可能です。Tier 1 は「破られないオフライン DRM」ではなく、静的・自動リバースコストを引き上げるための層です。
+   - **Tier 1 — オフライン強化（`--fir` / `--fir --shield=max` / `--with-stdlib --fir`）**：**強化ポリモーフィック VM v4 + MBA v2**（`v1.4.11` で強化、`v1.4.13` で再帰高速パス追加、`v1.4.14` で VM 内部符号化済み自己再帰を追加）を採用しています。関数ごとの独立鍵 `HMAC-SHA256(seed, src_hash || fn_id)`（グローバルな `_fv_m` / `vm_seed` を廃止）、**ループ認識型の暗号化 `.rodata` ストリーム復号**（ループ関数では高速な `~4–6×` キャッシュ復号、ループを持たない直線・再帰関数 `!has_loop` では呼び出しごとの 264 B `_kp` 再構築・消去や未使用 `_lrem` スタックフレームなしのオンザフライ復号）、**VM 内部の符号化済み自己再帰**（自己再帰関数を深さ `64` まで準同型符号化済み内部フレーム `_fr_pc`/`_fr_loc`/`_fr_lp` で VM 内直接実行し、C-ABI 再突入・呼び出しごとの鍵再構築・再帰境界での引数／戻り値平文復号を排除して端から端まで `E(v)` 形式を維持；内部呼び出し `16,384` 回ごとに `_fv_guard_*` を実行して `g_fir_ok_seal` と稼働中 `_A`/`_B` の双方を汚染し、終了時にフレームを消去、深さ `>= 64` で通常の C コールスタックへ透過的にフォールバック）、**直接インライン x86-64 システムコール**（`syscall`/`getenv`/`prctl`/`setrlimit` への `LD_PRELOAD` libc フック耐性）、**準同型アフィン・スタック符号化** `E(v) = (v * A + B) mod 2^64`（`PUSH_U64`/`EQ`/`ADD`/`SUB` 中に定数を平文で実体化しない）、オフセット結合の非線形即値＋`_ret_ok` センチネル検証、非ゼロ整合シール `g_fir_ok_seal`＋アウトオブラインのコールドガード（`_fv_guard_*`、呼び出し `#0` で無条件実行し以降は `4,096` 回ごとに直接システムコール `TracerPid`＋`FNV-1a-64` バイトコード整合性検証）、二重 MBA エイリアス、`FPVM_STR` & `FPVM_HOSTCALL`（`galaga.jds` 全 7/7 関数対応）を備えます。*正直な脅威モデル：*外部シークレットなしでローカル実行される自己完結オフラインバイナリである以上、専用のカーネル・動的・シンボリック解析ツールを用いる熟練解析者なら最終的に解析可能です。Tier 1 は「破られないオフライン DRM」ではなく、静的・自動リバースコストを引き上げるための層です。
    - **Tier 2 — 外部鍵 & 透かし入りエフェメラル・ストリーミング V5（`--fir --external-key`、`--fir --fir-lease`、WASM `--fir-shield`）**：**クライアントバイナリおよびブラウザ配信ファイル内に復号鍵バイトを 1 バイトも含めず、静的鍵 `K_bin` はサーバー外へ一切出ません。`v1.4.11` のストリーミング V5 では顧客ごとのライブ透かし（`firl-trace-watermark`）も埋め込みます。**
      - ネイティブ `--external-key` は **`FIR3` AEAD**（SHA-256 CTR + Encrypt-then-MAC `HMAC-SHA256`）を使用し、バイナリ固有の導出鍵 `FIR_EXEC_KEY` = `K_ext = HMAC-SHA256(key, "JUDECCA-EXT-KEY-V3\0" || bin_id)` のみを出力・要求します。`v1.4.11` より **`--key-out <path>`（`0600`）が既定で必須**となりました（`--print-key-unsafe` を明示しない限り秘密鍵を `stderr` へ出力しません）。
      - ネイティブ `--fir-lease` + `firl-serve` V5 はサーバー側ホストの署名付き `.firbin` バンドル（`FBN5`）を生成し、配信ペイロードは平文 x86-64 ではなく独立 PIC **Poly-VM v4** バイナリになりました。ランナーは直接インライン・システムコール（`mmap`/`mprotect`/`munmap`＋アンチデバッグ）で実行し（`op=0x03`、`F4` フレーミング；静的鍵リース `op=0x01` は `--allow-static-key-lease` 未指定時は既定で無効）、`firl-serve` が顧客ストリームごとに **ライブ透かし**（`wm_bc_mask` バイトコード再マスク＋分割定数シェア）を刻印して `firl-trace-watermark` で漏洩元を特定できます。`--user-tokens-file` の `bin_id` 拘束トークン（`<user>:<token>@<bin_id>` / `@*` / `--allow-unbound-tokens`）による即時失効と `firl-keygen` も継続提供します。
@@ -151,8 +151,8 @@ Judecca FIR は、3つの技術的な問いから生まれました。
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.13/judeccaFIR-v1.4.13-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.4.13-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.14/judeccaFIR-v1.4.14-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.14-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -227,7 +227,7 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
 
 ---
 
-## セキュリティ強化（`v1.4.0`–`v1.4.13`）
+## セキュリティ強化（`v1.4.0`–`v1.4.14`）
 
 - **ローカル GUI 専用の 2FA 承認**: 承認はネイティブ Studio のローカルボタン操作のみに限定され、HTTP `/approve` と `/deny` は無効化（`403`）されています。
 - **リクエスト & CSRF 保護**: ローカル Studio エンドポイントで厳格な `Host` / `Origin` 検証、`Sec-Fetch-Site` 拒否、CSRF 対策を適用します。
@@ -286,6 +286,10 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
   - **アウトオブラインのコールドガード（`_fv_guard_*`）**：関数ごとの直接システムコール `TracerPid` 検査および `FNV-1a-64` バイトコード整合性検証をアウトオブラインのコールドガード（`_fv_guard_*`）へ分離し、呼び出し `#0` で無条件実行したうえで以降は `4,096` 回ごとにサンプリング実行します（検知時は `g_fir_ok_seal` を恒久的に汚染）。
   - **ループ認識型キーストリーム評価**：ループを持たない直線・再帰関数（`!has_loop`）では、呼び出しごとの 264 B `_kp` 再構築・消去や未使用 `_lrem` スタックフレームなしでオンザフライ復号します。
   - **再帰システムコール・ボトルネックの解消**：`--fir --shield=max` 下での `fib(34)` が数分から数ミリ秒で完了するようになり、ループスループットの劣化ゼロのまま呼び出し `#0`＋定期的なアンチデバッグ／整合性保護を維持します。
+- **`v1.4.14` VM 内部の符号化済み自己再帰**:
+  - **準同型符号化済みの内部コールフレーム・スタック（`_fr_pc`、`_fr_loc`、`_fr_lp`）**：自己再帰する Poly-VM v4 関数を深さ `64` まで VM 内部で直接実行し、再帰境界をまたぐ C-ABI 呼び出し／再突入オーバーヘッド、呼び出しごとの鍵再構築、および引数・戻り値の平文復号を排除しました（再帰引数と中間戻り値を端から端まで準同型 `E(v)` 形式のまま維持）。
+  - **VM 内ガードサンプリング & フレーム消去**：内部呼び出し `16,384` 回ごとに `_fv_guard_*` を定期実行し（検知時は `g_fir_ok_seal` と稼働中の `_A`/`_B` の双方を汚染）、終了時に内部コールフレームを消去します。
+  - **シームレスな C スタック・フォールバック**：再帰の深さが `>= 64` に達した場合は、関数の意味論を変えることなく通常の C コールスタックへ透過的にフォールバックします。
 
 ---
 
@@ -312,7 +316,7 @@ flowchart LR
   F -->|"不一致シード"| D["表面デコイを実行<br/>(エラー無し)"]
   S --> B1["Linux ELF64<br/>object.jud"]
   S --> B2["Windows PE32+ .exe<br/>fir_pe_self.jud (実験的)"]
-  S --> B3["3 層セキュリティ (v1.4.13)<br/>Poly-VM v4 · Stream V5 · Enclave"]
+  S --> B3["3 層セキュリティ (v1.4.14)<br/>Poly-VM v4 · Stream V5 · Enclave"]
   S --> B4["Stdlib 24 Hostcalls<br/>f64 · FS · TCP · GUI"]
 ```
 
@@ -320,15 +324,15 @@ flowchart LR
 
 ## 再現可能な検証手順（Rust 不要）
 
-### 1. `v1.4.13` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
+### 1. `v1.4.14` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.13/judeccaFIR-v1.4.13-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.13/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.14/judeccaFIR-v1.4.14-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.14/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.4.13-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.4.13
+tar -xzf judeccaFIR-v1.4.14-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.14
 ```
 
 ### 2. 構造固有プライベートコンパイラ鍛造（`--forge-seed`）& Personal Forge 分離を実証
@@ -336,7 +340,7 @@ tar -xzf judeccaFIR-v1.4.13-linux-x86_64.tar.gz
 # 任意 (v1.4.12+): 自分専用の構造固有コンパイラを鍛造（※ ./my_judeccaFIR は公開しないこと）
 ./judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed auto --key-out my_forge.seed
 ./my_judeccaFIR --version
-# -> judeccaFIR 1.4.13 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)
+# -> judeccaFIR 1.4.14 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)
 
 printf '%%u8;\n:main<> -> word { 77; };\n' > /tmp/real.jud
 printf '%%u8;\n:main<> -> word { 13; };\n' > /tmp/decoy.jud
@@ -383,7 +387,7 @@ FIR_USER_TOKEN="<user-token>" ./app_leased
 ```bash
 make selfhost   # compiler-self/*.jud から ./judeccaFIR を再ビルド (B1 == B2)
 sha256sum ./judeccaFIR
-# -> 5c749c6d4ebe8b4bcf5a9d525365ab30aa2fa7c55e937d3d4bcfaf00482ae3a0
+# -> 811737f44d59110a86b35666df74eb46b2b70dc257b44c41e7826cb22fd950eb
 make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 ```
 
@@ -407,21 +411,21 @@ make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 | **JUDECCA CLI（`run` + 二層 `.j9` 復号）** | — | `1.193 ms` | 復号オーバーヘッド `+0.018 ms`（18 µs） |
 | **Python 3** | — | `20.256 ms` | ベースライン |
 
-> **注記:** `v1.4.7` のオフライン Linux `--fir` ビルドでは従来の自己鍵付き `FIR2` 素 x86 ラッパーは使われず、Tier 1 の 64 スロット computed-goto 強化ポリモーフィック VM + MBA v2（20M mod-LCG ループで `v1.4.3` の `24×` から `5.7×` へ高速化）へコンパイルされます。`v1.4.13` では、関数ごとの直接システムコール `TracerPid`＋`FNV-1a-64` 整合性検証をアウトオブラインのコールドガード（`_fv_guard_*`、呼び出し `#0`＋`4,096` 回ごと）へ分離し、ループ認識型のオンザフライ・キーストリーム評価（`!has_loop`）を導入したことで、ループスループットの劣化ゼロのまま再帰呼び出し時のシステムコール・ボトルネックを解消しました（`--fir --shield=max` 下での `fib(34)` が数分から数ミリ秒で完了）。クライアント内の鍵埋め込みゼロや機密コードゼロが必要な場合は Tier 2（`--external-key` / `--fir-lease` / WASM `--fir-shield`）または Tier 3（`--fir-enclave`）を選択してください。
+> **注記:** `v1.4.7` のオフライン Linux `--fir` ビルドでは従来の自己鍵付き `FIR2` 素 x86 ラッパーは使われず、Tier 1 の 64 スロット computed-goto 強化ポリモーフィック VM + MBA v2（20M mod-LCG ループで `v1.4.3` の `24×` から `5.7×` へ高速化）へコンパイルされます。`v1.4.13` では、関数ごとの直接システムコール `TracerPid`＋`FNV-1a-64` 整合性検証をアウトオブラインのコールドガード（`_fv_guard_*`、呼び出し `#0`＋`4,096` 回ごと）へ分離し、ループ認識型のオンザフライ・キーストリーム評価（`!has_loop`）を導入したことで、ループスループットの劣化ゼロのまま再帰呼び出し時のシステムコール・ボトルネックを解消しました（`--fir --shield=max` 下での `fib(34)` が数分から数ミリ秒で完了）。さらに `v1.4.14` では、VM 内部の符号化済み自己再帰により、自己再帰する Poly-VM v4 関数を深さ `64` まで準同型符号化済みの内部フレーム（`_fr_pc`、`_fr_loc`、`_fr_lp`）で VM 内直接実行し、再帰境界での C-ABI 呼び出し／再突入オーバーヘッド、呼び出しごとの鍵再構築、および引数・戻り値の平文復号を排除しました（再帰引数と中間戻り値を端から端まで `E(v)` 形式のまま維持、内部呼び出し `16,384` 回ごとに `_fv_guard_*` を実行して `g_fir_ok_seal` と稼働中 `_A`/`_B` を汚染、終了時のフレーム消去、深さ `>= 64` で C コールスタックへ透過的にフォールバック）。クライアント内の鍵埋め込みゼロや機密コードゼロが必要な場合は Tier 2（`--external-key` / `--fir-lease` / WASM `--fir-shield`）または Tier 3（`--fir-enclave`）を選択してください。
 
 ---
 
 ## よくある質問（FAQ）
 
 ### Q. `judeccaFIR` は本当に Rust 0% ですか？
-**はい。** 公式 `v1.4.13` の `judeccaFIR` スタンドアロン・バイナリ（`--forge-seed` なし・公開再現検証のため全ユーザーで 100% ビット同一；`--forge-seed` ビルドでもシード別 `B1 == B2` を検証）に対するフォレンジック検証結果は以下の通りです。
+**はい。** 公式 `v1.4.14` の `judeccaFIR` スタンドアロン・バイナリ（`--forge-seed` なし・公開再現検証のため全ユーザーで 100% ビット同一；`--forge-seed` ビルドでもシード別 `B1 == B2` を検証）に対するフォレンジック検証結果は以下の通りです。
 
 | 検証項目 | 結果 |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` のみ |
 | `nm -C` による Rust シンボル検出（`std::`, `core::`, `alloc::`, `panicking`） | **0**（純粋な `judecca_fn_*` 関数 `865` 個） |
 | `strings` による Rust 痕跡検出（`rustc`, `library/std`, `cargo`, `.rs:`） | **0** |
-| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `5c749c6d4ebe8b4bcf5a9d525365ab30aa2fa7c55e937d3d4bcfaf00482ae3a0` |
+| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `811737f44d59110a86b35666df74eb46b2b70dc257b44c41e7826cb22fd950eb` |
 | トラップテスト（`rustc` / `cargo` を `exit 99` スタブに置換） | **呼び出し 0 回 — 全ビルド成功** |
 
 外部ホストへの依存はシステムの C コンパイラ／リンカ（GCC や Clang などの `cc` + `libc`）です。ネイティブ Linux の `--fir` および `--with-stdlib` ビルドではコードを一時 C ファイル（`0600`）へローワリングして `cc` でコンパイル・リンクします（`--fir` では `-fno-ident -Wl,--build-id=none` を付与）。セルフホスト再ビルドでは薄い OS 境界ドライバ（`runtime/*.c`）をリンクします。歴史的な Rust ステージ 0 シードは出自証明のため [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) ブランチにアーカイブされています。

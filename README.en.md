@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.13"><img alt="Release v1.4.13" src="https://img.shields.io/badge/release-v1.4.13-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.14"><img alt="Release v1.4.14" src="https://img.shields.io/badge/release-v1.4.14-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.13">v1.4.13 Standalone Binary</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.4.14">v1.4.14 Standalone Binary</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Home-en">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Personal-Forge.md">Personal Forge</a> ·
@@ -63,7 +63,7 @@
 - [Built-In Native Compiler Studio (`judeccaFIR gui`)](#built-in-native-compiler-studio-judeccafir-gui)
 - [Interactive Beginner TUI Wizard (`judeccaFIR` / `judeccaFIR wizard`)](#interactive-beginner-tui-wizard-judeccafir--judeccafir-wizard)
 - [Production Graphics Stack (Vulkan 3D / OpenGL 3D Parity / WASM 2D)](#production-graphics-stack-vulkan-3d--opengl-3d-parity--wasm-2d)
-- [Security Hardening (`v1.4.0`–`v1.4.13`)](#security-hardening-v140v1413)
+- [Security Hardening (`v1.4.0`–`v1.4.14`)](#security-hardening-v140v1414)
 - [One IR, Five Syntax Tiers](#one-ir-five-interchangeable-syntax-tiers)
 - [How the Compiler Works (0% Rust Pipeline)](#how-the-compiler-works-0-rust-pipeline)
 - [Try It Yourself — Reproducible Proofs](#try-it-yourself--reproducible-proofs-no-rust-required)
@@ -77,7 +77,7 @@
 
 ## What is Judecca FIR?
 
-**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.4.13`, **0% Rust and 0 LLVM in the compiler core**) built around seed-isolated builds, structurally unique per-user compiler forging (`--forge-seed`), tiered syntax, and three explicit, honest security tiers. *(Note: native Linux `--fir` and `--with-stdlib` builds lower code to temporary C files (`0600`) and compile/link them with the system `cc`, such as GCC or Clang.)*
+**Judecca FIR** is a standalone, self-hosting systems programming language (`v1.4.14`, **0% Rust and 0 LLVM in the compiler core**) built around seed-isolated builds, structurally unique per-user compiler forging (`--forge-seed`), tiered syntax, and three explicit, honest security tiers. *(Note: native Linux `--fir` and `--with-stdlib` builds lower code to temporary C files (`0600`) and compile/link them with the system `cc`, such as GCC or Clang.)*
 
 > **Clean and fast for the author — choose the exact security tier your threat model needs: Tier 1 offline Poly-VM v4 + MBA v2, Tier 2 Watermarked Ephemeral Streaming V5 (`FBN5` Poly-VM PIC / `FWM5` X25519 WASM, `firl-trace-watermark`) & `FIR3`, or Tier 3 native/WASM server-side `--fir-enclave` RPC.**
 
@@ -87,7 +87,7 @@ Most toolchains force you to pick one side of a painful trade-off:
 |---|---|---|---|
 | **Ordinary Compiler** (C / Rust / Go) | Great | Native baseline | Anyone can copy source or disassemble directly |
 | **Third-Party Packer / Obfuscator** | Painful | Slow & bloated | One fixed stub or pattern applies to every user's binary |
-| **Judecca FIR (`v1.4.13`)** | **Rust-like `.jds` or AI `.jai`** | **Tier 1 Poly-VM v4 fast stream decryption (`~4–6×`) & loop-aware recursive fast path; `233 B` WASM decoy** | **`--forge-seed` structurally unique private compiler + per-seed `.j9` decoy + 3 honest tiers: Tier 1 offline 64-slot Poly-VM v4 + MBA v2 (`--fir`), Tier 2 zero-key `FIR3` / Watermarked Streaming V5 (`FBN5`/`FWM5`, X25519 + live watermarking), Tier 3 native & WASM `--fir-enclave` (`0 B` secret logic in client)** |
+| **Judecca FIR (`v1.4.14`)** | **Rust-like `.jds` or AI `.jai`** | **Tier 1 Poly-VM v4 fast stream decryption (`~4–6×`), loop-aware fast path & VM-internal encoded self-recursion; `233 B` WASM decoy** | **`--forge-seed` structurally unique private compiler + per-seed `.j9` decoy + 3 honest tiers: Tier 1 offline 64-slot Poly-VM v4 + MBA v2 (`--fir`), Tier 2 zero-key `FIR3` / Watermarked Streaming V5 (`FBN5`/`FWM5`, X25519 + live watermarking), Tier 3 native & WASM `--fir-enclave` (`0 B` secret logic in client)** |
 
 ---
 
@@ -113,11 +113,11 @@ Every word in the official name maps directly to a concrete layer in the compile
 
 1. **F — Forge (`FIRF1`, Personal Forge & `--forge-seed` Structurally Unique Compiler)**
    - **Reproducible public release**: The official published release binary (built without `--forge-seed`) remains **100% bit-identical (`B1 == B2`)** for all users so anyone can verify its public SHA-256 digest.
-   - **Structurally unique private compiler (`v1.4.12` `--forge-seed`)**: Run `judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]` to bake a compile-time structural profile directly into your own `my_judeccaFIR` binary (while still verifying `B1 == B2` fixed-point reproducibility for your seed!). It selects from **4 bijective VM stack encoding families** (`F0`–`F3`), **4 bytecode stream decryption formulas** (`F0`–`F3`), **4 MBA algebraic identity families** (`F0`–`F3`), **4 `g_fir_ok_seal` formulas + 6 raw-syscall anti-debug permutations** (`P0`–`P5`), **3 WASM constant-splitting families** (`F0`–`F2`), and **baked-in compiler domain binding** for `.j9` / `forge-bind` (a `.j9` sealed by `my_judeccaFIR` only unlocks on `my_judeccaFIR` even if both `.j9` and `--seed` leak; pass `--standard-domain` to opt out). `--version` prints a non-secret public Forge Fingerprint (`judeccaFIR 1.4.13 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)`). Treat `my_judeccaFIR` as a **private build tool** (do not publish it, since it embeds your structural forge constants).
+   - **Structurally unique private compiler (`v1.4.12` `--forge-seed`)**: Run `judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]` to bake a compile-time structural profile directly into your own `my_judeccaFIR` binary (while still verifying `B1 == B2` fixed-point reproducibility for your seed!). It selects from **4 bijective VM stack encoding families** (`F0`–`F3`), **4 bytecode stream decryption formulas** (`F0`–`F3`), **4 MBA algebraic identity families** (`F0`–`F3`), **4 `g_fir_ok_seal` formulas + 6 raw-syscall anti-debug permutations** (`P0`–`P5`), **3 WASM constant-splitting families** (`F0`–`F2`), and **baked-in compiler domain binding** for `.j9` / `forge-bind` (a `.j9` sealed by `my_judeccaFIR` only unlocks on `my_judeccaFIR` even if both `.j9` and `--seed` leak; pass `--standard-domain` to opt out). `--version` prints a non-secret public Forge Fingerprint (`judeccaFIR 1.4.14 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)`). Treat `my_judeccaFIR` as a **private build tool** (do not publish it, since it embeds your structural forge constants).
    - When you seal source code with `forge-seal` (using a **keyed HMAC-SHA256** nonce as of `v1.4.3`, replacing FNV-1a), your real logic is encrypted with **Speck128-CTR + 64-bit MAC** inside invisible Unicode Variation Selectors (`U+FE00..U+FE0F`), while a completely valid, runnable **decoy program** sits in plain sight on the surface.
    - **With your seed (and matching forged compiler when domain-bound)**, `build` and `run` automatically unseal `.j9`, verify the MAC, and silently execute the real code (`77`). **Without the seed or with a wrong seed/compiler**, MAC verification fails silently — no crash, no warning — and the compiler builds and runs the decoy (`13`).
 2. **I — Isolated (3 Honest Security Tiers)**
-   - **Tier 1 — Offline Hardened (`--fir` / `--fir --shield=max` / `--with-stdlib --fir`)**: Uses **Hardened Polymorphic VM v4 + MBA v2** (upgraded in `v1.4.11`, recursive fast path in `v1.4.13`): per-function `HMAC-SHA256(seed, src_hash || fn_id)` independent keys (no global `_fv_m` / `vm_seed`), 64-slot computed-goto runners with **loop-aware encrypted `.rodata` stream decryption** (fast `~4–6×` cached keystream for loop functions; on-the-fly decryption for `!has_loop` straight-line/recursive functions without per-call 264 B `_kp` rebuild/scrub or unused `_lrem` stack frame), **raw inline x86-64 syscalls** (immune to `LD_PRELOAD` libc hooks on `syscall`/`getenv`/`prctl`/`setrlimit`), **homomorphic affine stack encoding** `E(v) = (v * A + B) mod 2^64` (constants are never materialized in plaintext during `PUSH_U64`/`EQ`/`ADD`/`SUB`), offset-bound non-linear immediates + `_ret_ok` sentinel guard, non-zero intact seal `g_fir_ok_seal` + out-of-line cold guard (`_fv_guard_*`) running raw-syscall `TracerPid` + `FNV-1a-64` bytecode integrity verification unconditionally on call `#0` and every `4,096` calls thereafter, dual MBA aliases, and `FPVM_STR` / `FPVM_HOSTCALL` (`galaga.jds` 7/7 functions). *Honest threat model:* because an offline self-contained binary runs locally without external secrets, determined analysts using custom kernel/dynamic/symbolic tooling can still eventually reverse it; Tier 1 raises static/automated reversing cost rather than providing unbreakable offline DRM.
+   - **Tier 1 — Offline Hardened (`--fir` / `--fir --shield=max` / `--with-stdlib --fir`)**: Uses **Hardened Polymorphic VM v4 + MBA v2** (upgraded in `v1.4.11`, recursive fast path in `v1.4.13`, VM-internal encoded self-recursion in `v1.4.14`): per-function `HMAC-SHA256(seed, src_hash || fn_id)` independent keys (no global `_fv_m` / `vm_seed`), 64-slot computed-goto runners with **loop-aware encrypted `.rodata` stream decryption** (fast `~4–6×` cached keystream for loop functions; on-the-fly decryption for `!has_loop` straight-line/recursive functions without per-call 264 B `_kp` rebuild/scrub or unused `_lrem` stack frame), **VM-internal encoded self-recursion** (self-recursive functions execute up to depth `64` inside the VM via homomorphically encoded call frames `_fr_pc`/`_fr_loc`/`_fr_lp`, keeping recursive arguments and intermediate returns in `E(v)` end-to-end without C-ABI re-entry or per-call key reconstruction, scrubbing frames on exit, sampling `_fv_guard_*` every `16,384` internal calls to poison both `g_fir_ok_seal` and active `_A`/`_B`, and falling back seamlessly to the C call stack at depth `>= 64`), **raw inline x86-64 syscalls** (immune to `LD_PRELOAD` libc hooks on `syscall`/`getenv`/`prctl`/`setrlimit`), **homomorphic affine stack encoding** `E(v) = (v * A + B) mod 2^64` (constants are never materialized in plaintext during `PUSH_U64`/`EQ`/`ADD`/`SUB`), offset-bound non-linear immediates + `_ret_ok` sentinel guard, non-zero intact seal `g_fir_ok_seal` + out-of-line cold guard (`_fv_guard_*`) running raw-syscall `TracerPid` + `FNV-1a-64` bytecode integrity verification unconditionally on call `#0` and every `4,096` calls thereafter, dual MBA aliases, and `FPVM_STR` / `FPVM_HOSTCALL` (`galaga.jds` 7/7 functions). *Honest threat model:* because an offline self-contained binary runs locally without external secrets, determined analysts using custom kernel/dynamic/symbolic tooling can still eventually reverse it; Tier 1 raises static/automated reversing cost rather than providing unbreakable offline DRM.
    - **Tier 2 — External-Key & Watermarked Ephemeral Streaming V5 (`--fir --external-key`, `--fir --fir-lease`, WASM `--fir-shield`)**: **Zero decryption key bytes inside the client binary or browser files — static `K_bin` never leaves the server, and in Streaming V5 (`v1.4.11`) every customer stream carries a live forensic watermark (`firl-trace-watermark`).**
      - Native `--external-key` uses **`FIR3` AEAD** (SHA-256 CTR + Encrypt-then-MAC `HMAC-SHA256`) and outputs/expects the derived per-binary `FIR_EXEC_KEY` = `K_ext = HMAC-SHA256(key, "JUDECCA-EXT-KEY-V3\0" || bin_id)`. As of `v1.4.11`, **`--key-out <path>` (`0600`) is required by default** (refusing to print secrets to `stderr` unless `--print-key-unsafe` is explicitly passed).
      - Native `--fir-lease` + `firl-serve` V5 emits a server-hosted signed `.firbin` bundle (`FBN5`) whose streamed payload is a freestanding PIC **Poly-VM v4** binary (no longer plaintext x86-64), executed by a raw inline-syscall runner (`mmap`/`mprotect`/`munmap` + anti-debug) over ephemeral X25519 (`op=0x03`, `F4` framing; legacy static key lease `op=0x01` disabled unless `--allow-static-key-lease`). `firl-serve` stamps a **per-customer live watermark** (`wm_bc_mask` bytecode re-masking + split-constant shares) into every customer's stream, traceable via `firl-trace-watermark`. Tokens in `--user-tokens-file` remain revocable and `bin_id`-bound (`<user>:<token>@<bin_id>`, explicit `@*`, or `--allow-unbound-tokens`); use `firl-keygen` for X25519 server keypairs.
@@ -151,8 +151,8 @@ Judecca FIR grew out of three stubborn engineering questions:
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.13/judeccaFIR-v1.4.13-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.4.13-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.14/judeccaFIR-v1.4.14-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.4.14-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -227,7 +227,7 @@ See the [Dynamic FFI, OpenGL 3D & Vulkan Wiki](https://github.com/A2SIDE-LLC/Jud
 
 ---
 
-## Security Hardening (`v1.4.0`–`v1.4.13`)
+## Security Hardening (`v1.4.0`–`v1.4.14`)
 
 - **Local GUI-only 2FA approvals**: approvals happen strictly via local Native Studio button clicks; HTTP `/approve` and `/deny` endpoints are disabled (`403`).
 - **Request & CSRF guards**: strict `Host` / `Origin` allowlist, `Sec-Fetch-Site` rejection, and CSRF protection on local Studio endpoints.
@@ -286,6 +286,10 @@ See the [Dynamic FFI, OpenGL 3D & Vulkan Wiki](https://github.com/A2SIDE-LLC/Jud
   - **Out-of-line cold guard (`_fv_guard_*`)**: Moved per-function raw-syscall `TracerPid` + `FNV-1a-64` bytecode integrity verification into an out-of-line cold guard (`_fv_guard_*`) invoked unconditionally on call `#0` and sampled every `4,096` calls thereafter (permanently poisoning `g_fir_ok_seal` on detection).
   - **Loop-aware keystream evaluation**: Straight-line and recursive functions (`!has_loop`) now decrypt on the fly without per-call 264 B `_kp` rebuild/scrub or unused `_lrem` stack frame overhead.
   - **Eliminated recursive syscall bottleneck**: `fib(34)` under `--fir --shield=max` now finishes in milliseconds instead of minutes, with zero regression on loop throughput and full call-`#0` + periodic anti-debug/integrity protection.
+- **`v1.4.14` VM-Internal Encoded Self-Recursion**:
+  - **Internal homomorphically encoded call frame stack (`_fr_pc`, `_fr_loc`, `_fr_lp`)**: Self-recursive Poly-VM v4 functions execute up to depth `64` directly inside the VM, eliminating C-ABI call/re-entry overhead, per-call key reconstruction, and plaintext argument/return decoding across recursive boundaries (keeping recursive arguments and intermediate return values in homomorphic `E(v)` form end-to-end).
+  - **In-VM guard sampling & frame scrubbing**: Invokes `_fv_guard_*` periodically every `16,384` internal calls (poisoning both `g_fir_ok_seal` and active `_A`/`_B` on detection) and scrubs internal call frames on exit.
+  - **Seamless C-stack fallback**: Recursion depth `>= 64` transparently falls back to the C call stack without changing function semantics.
 
 ---
 
@@ -312,7 +316,7 @@ flowchart LR
   F -->|"Other Seed"| D["Silent Decoy Execution<br/>(Zero Errors)"]
   S --> B1["Linux ELF64<br/>object.jud"]
   S --> B2["Windows PE32+ .exe<br/>fir_pe_self.jud (experimental)"]
-  S --> B3["3-Tier Shield (v1.4.13)<br/>Poly-VM v4 · Stream V5 · Enclave"]
+  S --> B3["3-Tier Shield (v1.4.14)<br/>Poly-VM v4 · Stream V5 · Enclave"]
   S --> B4["Stdlib 24 Hostcalls<br/>f64 · FS · TCP · GUI"]
 ```
 
@@ -320,15 +324,15 @@ flowchart LR
 
 ## Try It Yourself — Reproducible Proofs (No Rust Required)
 
-### 1. Download the `v1.4.13` Standalone Compiler (`libc.so.6` only)
+### 1. Download the `v1.4.14` Standalone Compiler (`libc.so.6` only)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.13/judeccaFIR-v1.4.13-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.13/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.14/judeccaFIR-v1.4.14-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.4.14/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.4.13-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.4.13
+tar -xzf judeccaFIR-v1.4.14-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.4.14
 ```
 
 ### 2. Forge a Structurally Unique Private Compiler (`--forge-seed`) & Prove Personal Forge Isolation
@@ -336,7 +340,7 @@ tar -xzf judeccaFIR-v1.4.13-linux-x86_64.tar.gz
 # Optional (v1.4.12+): Forge your own structurally unique private compiler (do NOT publish ./my_judeccaFIR)
 ./judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed auto --key-out my_forge.seed
 ./my_judeccaFIR --version
-# -> judeccaFIR 1.4.13 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)
+# -> judeccaFIR 1.4.14 (forge=<8-hex>, enc=F<n>, ks=F<n>, mba=F<n>, guard=P<n>)
 
 printf '%%u8;\n:main<> -> word { 77; };\n' > /tmp/real.jud
 printf '%%u8;\n:main<> -> word { 13; };\n' > /tmp/decoy.jud
@@ -383,7 +387,7 @@ FIR_USER_TOKEN="<user-token>" ./app_leased
 ```bash
 make selfhost   # rebuilds ./judeccaFIR from compiler-self/*.jud (B1 == B2)
 sha256sum ./judeccaFIR
-# -> 5c749c6d4ebe8b4bcf5a9d525365ab30aa2fa7c55e937d3d4bcfaf00482ae3a0
+# -> 811737f44d59110a86b35666df74eb46b2b70dc257b44c41e7826cb22fd950eb
 make test       # runs the end-to-end test suite with 0 calls to rustc/cargo
 ```
 
@@ -407,21 +411,21 @@ make test       # runs the end-to-end test suite with 0 calls to rustc/cargo
 | **JUDECCA CLI (`run` + dual `.j9` unseal)** | — | `1.193 ms` | `+0.018 ms` (18 µs) unseal overhead |
 | **Python 3** | — | `20.256 ms` | Baseline |
 
-> **Note:** In `v1.4.7`, offline Linux `--fir` builds no longer use the legacy self-keyed `FIR2` plain-x86 wrapper; they compile into the Tier 1 64-slot computed-goto Hardened Polymorphic VM + MBA v2 (`5.7×` vs `24×` in `v1.4.3` on the 20M mod-LCG loop). In `v1.4.13`, moving per-function raw-syscall `TracerPid` + `FNV-1a-64` integrity verification into an out-of-line cold guard (`_fv_guard_*`, call `#0` + every `4,096` calls) and adding loop-aware on-the-fly keystream evaluation (`!has_loop`) eliminates the recursive syscall bottleneck (`fib(34)` under `--fir --shield=max` finishes in milliseconds instead of minutes) with zero regression on loop throughput. For zero embedded key bytes or zero client-side secret code, use Tier 2 (`--external-key` / `--fir-lease` / WASM `--fir-shield`) or Tier 3 (`--fir-enclave`).
+> **Note:** In `v1.4.7`, offline Linux `--fir` builds no longer use the legacy self-keyed `FIR2` plain-x86 wrapper; they compile into the Tier 1 64-slot computed-goto Hardened Polymorphic VM + MBA v2 (`5.7×` vs `24×` in `v1.4.3` on the 20M mod-LCG loop). In `v1.4.13`, moving per-function raw-syscall `TracerPid` + `FNV-1a-64` integrity verification into an out-of-line cold guard (`_fv_guard_*`, call `#0` + every `4,096` calls) and adding loop-aware on-the-fly keystream evaluation (`!has_loop`) eliminates the recursive syscall bottleneck (`fib(34)` under `--fir --shield=max` finishes in milliseconds instead of minutes) with zero regression on loop throughput. In `v1.4.14`, VM-internal encoded self-recursion executes self-recursive Poly-VM v4 functions up to depth `64` directly inside the VM via homomorphically encoded frames (`_fr_pc`, `_fr_loc`, `_fr_lp`), eliminating C-ABI call/re-entry overhead, per-call key reconstruction, and plaintext argument/return decoding across recursive boundaries (keeping recursive arguments and intermediate returns in `E(v)` end-to-end, sampling `_fv_guard_*` every `16,384` internal calls to poison both `g_fir_ok_seal` and active `_A`/`_B`, scrubbing frames on exit, and falling back seamlessly to the C call stack at depth `>= 64`). For zero embedded key bytes or zero client-side secret code, use Tier 2 (`--external-key` / `--fir-lease` / WASM `--fir-shield`) or Tier 3 (`--fir-enclave`).
 
 ---
 
 ## FAQ — The Questions Everyone Asks
 
 ### Q. Is `judeccaFIR` really 0% Rust?
-**Yes.** Forensic inspection of the official `v1.4.13` `judeccaFIR` standalone binary (built without `--forge-seed` — 100% bit-identical for all users for public reproducible verification; `--forge-seed` builds also verify `B1 == B2` for their seed):
+**Yes.** Forensic inspection of the official `v1.4.14` `judeccaFIR` standalone binary (built without `--forge-seed` — 100% bit-identical for all users for public reproducible verification; `--forge-seed` builds also verify `B1 == B2` for their seed):
 
 | Check | Result |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` only |
 | `nm -C` Rust symbols (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`865` pure `judecca_fn_*` functions) |
 | `strings` Rust artifacts (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
-| Self-rebuild fixed point (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `5c749c6d4ebe8b4bcf5a9d525365ab30aa2fa7c55e937d3d4bcfaf00482ae3a0` |
+| Self-rebuild fixed point (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `811737f44d59110a86b35666df74eb46b2b70dc257b44c41e7826cb22fd950eb` |
 | Trap test (`rustc` & `cargo` replaced with `exit 99` stubs) | **0 invocations — all builds pass** |
 
 The external host dependency is the system C compiler/linker (`cc`, e.g., GCC or Clang, + `libc`): native Linux `--fir` and `--with-stdlib` builds lower code to temporary C files (`0600`) and compile/link them with `cc` (invoked with `-fno-ident -Wl,--build-id=none` for `--fir`), while self-hosting links the thin OS-boundary driver (`runtime/*.c`). The historical Rust stage-0 seed is archived on [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) for provenance.
