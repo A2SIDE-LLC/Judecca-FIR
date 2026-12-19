@@ -2349,8 +2349,11 @@ int cmd_firl_web_serve(int argc, char **argv) {
     }
     {
         static const char WASM_KBIN_DOM[20] = "JUDECCA-WASM-BIN-V3";
+        char _web_fwm_m[4];
+        fir_var_magic_fwm(_web_fwm_m);
+        const char *_web_fwm_arg = FIR_VARIANT_ACTIVE ? _web_fwm_m : "FWM4";
         for (size_t i = 0; i < num_wasm_bundles; i++) {
-            if (fir_stream_load_file(&st->wasm_store, wasm_bundles[i], "FWM4",
+            if (fir_stream_load_file(&st->wasm_store, wasm_bundles[i], _web_fwm_arg,
                                      st->master_key, WASM_KBIN_DOM, sizeof(WASM_KBIN_DOM),
                                      enclave_verify_key) != 0) {
                 fprintf(stderr, "firl-web-serve: failed to load wasm bundle '%s'\n", wasm_bundles[i]);
@@ -2363,7 +2366,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
             }
         }
         for (size_t i = 0; i < num_wasm_dirs; i++) {
-            if (fir_stream_load_dir(&st->wasm_store, wasm_dirs[i], ".firwasm", "FWM4",
+            if (fir_stream_load_dir(&st->wasm_store, wasm_dirs[i], ".firwasm", _web_fwm_arg,
                                     st->master_key, WASM_KBIN_DOM, sizeof(WASM_KBIN_DOM),
                                     enclave_verify_key) < 0) {
                 fprintf(stderr, "firl-web-serve: failed to load wasm dir '%s'\n", wasm_dirs[i]);

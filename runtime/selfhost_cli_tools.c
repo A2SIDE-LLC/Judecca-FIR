@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.4.16"
+#define JUDECCA_SELFHOST_VERSION "1.5.0"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -229,7 +229,20 @@ static void cli_emit_err_diag(
 }
 
 static int cmd_version(void) {
-#if FIR_FORGE_PROFILE_ACTIVE
+#if FIR_VARIANT_ACTIVE
+    printf("%s %s (variant=%s, ext=%s, T%d/H%d/BC%d/HP%d, wrap=W%d, mix=M%d, dialect=%s)\n",
+           FIR_VAR_NAME,
+           JUDECCA_SELFHOST_VERSION,
+           FIR_VAR_FP_STR,
+           FIR_VAR_EXT,
+           (int)(FIR_VAR_VM_TOPOLOGY),
+           (int)(FIR_VAR_HASH_FAMILY),
+           (int)(FIR_VAR_BC_FRAMING),
+           (int)(FIR_VAR_HDR_PERM),
+           (int)(FIR_SYNTH_WRAP_N),
+           (int)(FIR_VAR_MIX_N),
+           FIR_VAR_DIALECT_ACTIVE ? (FIR_VAR_STRICT_DIALECT ? "custom/strict" : "custom/compat") : "none");
+#elif FIR_FORGE_PROFILE_ACTIVE
     printf("judeccaFIR %s (forge=%s, synth=W%dH128, ks=F%d, mba=F%d, guard=P%d, sop=0x%02x)\n",
            JUDECCA_SELFHOST_VERSION,
            FIR_FORGE_FP_STR,
@@ -250,6 +263,21 @@ static int cmd_check(const char *in_path, int json_mode) {
     if (!orig) {
         cli_emit_err_diag(in_path, json_mode, "E4001", 1, 1, "failed to read source file");
         return 1;
+    }
+
+    {
+        uint8_t *vsrc = NULL;
+        size_t vlen = 0u;
+        if (fir_variant_preprocess_surface(in_path, orig, orig_len, &vsrc, &vlen) != 0) {
+            free(orig);
+            cli_emit_err_diag(in_path, json_mode, "E2001", 1, 1, "variant dialect check failed");
+            return 1;
+        }
+        if (vsrc) {
+            free(orig);
+            orig = vsrc;
+            orig_len = vlen;
+        }
     }
 
     uint8_t *jud = NULL;
@@ -305,7 +333,7 @@ static int cmd_check(const char *in_path, int json_mode) {
         sb_init(&c99_check);
         uint16_t dummy_hc[24];
         memset(dummy_hc, 0, sizeof(dummy_hc));
-        if (jud_compile_to_c99((const char *)jud, jud_len, 1, 0ULL, dummy_hc, "", NULL, 0, &c99_check) == 0 &&
+        if (jud_compile_to_c99((const char *)jud, jud_len, 0, 0ULL, dummy_hc, "", NULL, 0, &c99_check) == 0 &&
             c99_check.len > 0) {
             digest_val = cli_fnv1a_64((const uint8_t *)c99_check.data, c99_check.len);
             free(c99_check.data);
@@ -385,6 +413,22 @@ static int cmd_fmt(const char *in_path, int write_in_place) {
     uint8_t *src = read_entire_file(in_path, &src_len);
     if (!src) return 1;
 
+    int did_dialect = 0;
+    {
+        uint8_t *vsrc = NULL;
+        size_t vlen = 0u;
+        if (fir_variant_preprocess_surface(in_path, src, src_len, &vsrc, &vlen) != 0) {
+            free(src);
+            return 1;
+        }
+        if (vsrc) {
+            free(src);
+            src = vsrc;
+            src_len = vlen;
+            did_dialect = 1;
+        }
+    }
+
     uint8_t *formatted = NULL;
     size_t fmt_len = 0;
     int rc = compile_source_bytes(
@@ -395,6 +439,15 @@ static int cmd_fmt(const char *in_path, int write_in_place) {
     if (rc != 0) {
         fprintf(stderr, "fmt failed for %s\n", in_path);
         return 1;
+    }
+    if (did_dialect) {
+        uint8_t *dfmt = NULL;
+        size_t dlen = 0u;
+        if (fir_variant_postprocess_to_dialect(in_path, formatted, fmt_len, &dfmt, &dlen) == 0 && dfmt) {
+            free(formatted);
+            formatted = dfmt;
+            fmt_len = dlen;
+        }
     }
 
     int status = 0;
@@ -538,6 +591,7 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     const char *driver_c = "runtime/selfhost_driver.c";
     const char *work_dir_arg = NULL;
     const char *key_out_path = NULL;
+    const char *variant_jvar_path = NULL;
     int print_key_unsafe = 0;
     char forge_seed_arg[128];
     int have_forge_arg = 0;
@@ -567,6 +621,9 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         } else if (strcmp(argv[i], "--key-out") == 0) {
             key_out_path = argv[i + 1];
             i += 2;
+        } else if (strcmp(argv[i], "--variant") == 0) {
+            variant_jvar_path = argv[i + 1];
+            i += 2;
         } else if (strcmp(argv[i], "--forge-seed") == 0) {
             char *sarg = argv[i + 1];
             size_t slen = strlen(sarg);
@@ -593,8 +650,28 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
         return 2;
     }
 
-    const char *forge_seed_src = have_forge_arg ? forge_seed_arg : NULL;
-    if (!forge_seed_src || !forge_seed_src[0]) {
+    if (variant_jvar_path && have_forge_arg) {
+        fir_2fa_memzero(forge_seed_arg, sizeof(forge_seed_arg));
+        fprintf(stderr, "error: --variant and --forge-seed are mutually exclusive\n");
+        return 2;
+    }
+
+    FirVariantBlueprint var_bp;
+    memset(&var_bp, 0, sizeof(var_bp));
+    int use_variant = 0;
+    if (variant_jvar_path && variant_jvar_path[0]) {
+        char verr[256];
+        verr[0] = '\0';
+        if (fir_var_load_jvar(variant_jvar_path, &var_bp, verr, sizeof(verr)) != 0) {
+            fir_2fa_memzero(forge_seed_arg, sizeof(forge_seed_arg));
+            fprintf(stderr, "error: invalid --variant blueprint '%s': %s\n", variant_jvar_path, verr);
+            return 2;
+        }
+        use_variant = 1;
+    }
+
+    const char *forge_seed_src = (!use_variant && have_forge_arg) ? forge_seed_arg : NULL;
+    if (!use_variant && (!forge_seed_src || !forge_seed_src[0])) {
         const char *env_fs = getenv("JUDECCA_FORGE_COMPILER_SEED");
         if (env_fs && env_fs[0]) {
             forge_seed_src = env_fs;
@@ -675,7 +752,7 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     char ext_o[4200];
 
     snprintf(driver_o, sizeof(driver_o), "%s/driver.o", work);
-    snprintf(forge_hdr_path, sizeof(forge_hdr_path), "%s/forge_profile.h", work);
+    snprintf(forge_hdr_path, sizeof(forge_hdr_path), "%s/%s", work, use_variant ? "variant_profile.h" : "forge_profile.h");
     snprintf(b1_dir, sizeof(b1_dir), "%s/b1", work);
     snprintf(b1_o, sizeof(b1_o), "%s/b1/compiler.o", work);
     snprintf(b1_exe, sizeof(b1_exe), "%s/B1", work);
@@ -691,7 +768,15 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     int fp_seal_family = 0, fp_guard_order = 0, fp_wasm_family = 0;
     unsigned fp_sop_mask = 0xFFu;
 
-    if (use_forge) {
+    if (use_variant) {
+        if (fir_var_write_profile_h(forge_hdr_path, &var_bp, 0, forge_fp_hex) != 0) {
+            fir_2fa_memzero(&var_bp, sizeof(var_bp));
+            cli_wipe_and_unlink(forge_hdr_path);
+            if (owned_temp) cli_rm_rf(work);
+            fprintf(stderr, "failed to write ephemeral variant_profile.h\n");
+            return 1;
+        }
+    } else if (use_forge) {
         uint8_t salt_bytes[32];
         uint8_t d[32];
         uint8_t fp_bytes[32];
@@ -929,21 +1014,24 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     {
         char *cc_argv[12];
         int ci = 0;
-        cc_argv[ci++] = "cc";
-        cc_argv[ci++] = "-O2";
-        cc_argv[ci++] = "-Wall";
-        cc_argv[ci++] = "-Wextra";
-        if (use_forge) {
-            cc_argv[ci++] = "-include";
-            cc_argv[ci++] = forge_hdr_path;
+        char *cc_argv_ex[14];
+        cc_argv_ex[ci++] = "cc";
+        cc_argv_ex[ci++] = "-std=c11";
+        cc_argv_ex[ci++] = "-O2";
+        cc_argv_ex[ci++] = "-Wall";
+        cc_argv_ex[ci++] = "-Wextra";
+        if (use_forge || use_variant) {
+            cc_argv_ex[ci++] = "-include";
+            cc_argv_ex[ci++] = forge_hdr_path;
         }
-        cc_argv[ci++] = "-c";
-        cc_argv[ci++] = (char *)driver_c;
-        cc_argv[ci++] = "-o";
-        cc_argv[ci++] = driver_o;
-        cc_argv[ci] = NULL;
-        int cc_rc = run_process(cc_argv);
-        if (use_forge) {
+        cc_argv_ex[ci++] = "-c";
+        cc_argv_ex[ci++] = (char *)driver_c;
+        cc_argv_ex[ci++] = "-o";
+        cc_argv_ex[ci++] = driver_o;
+        cc_argv_ex[ci] = NULL;
+        (void)cc_argv;
+        int cc_rc = run_process(cc_argv_ex);
+        if (use_forge || use_variant) {
             cli_wipe_and_unlink(forge_hdr_path);
         }
         if (cc_rc != 0) {
@@ -1078,7 +1166,14 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     }
     printf("selfc build-standalone OK: %s (%lluB, B1.o==B2.o=%zuB, B1==B2=%zuB)\n",
            out_bin, bin_bytes, obj_size, exe_size);
-    if (use_forge) {
+    if (use_variant) {
+        printf("variant compiler built: name=%s fp=%s (ext=%s, T%d/H%d/BC%d/HP%d, wrap=W%d, mix=M%d, dialect=%s)\n",
+               var_bp.name, forge_fp_hex, var_bp.ext,
+               var_bp.vm_topology, var_bp.hash_family, var_bp.bc_framing, var_bp.hdr_perm,
+               var_bp.wrap_n, var_bp.mix_n,
+               var_bp.dialect_custom ? (var_bp.strict_dialect ? "custom/strict" : "custom/compat") : "none");
+        fir_2fa_memzero(&var_bp, sizeof(var_bp));
+    } else if (use_forge) {
         printf("forged unique compiler: fp=%s (synth=W4H128, ks=F%d, mba=F%d, seal=F%d, guard=P%d, wasm=F%d, sop=0x%02x)\n",
                forge_fp_hex, fp_ks_family, fp_mba_family,
                fp_seal_family, fp_guard_order, fp_wasm_family, fp_sop_mask);
@@ -1086,6 +1181,221 @@ static int cmd_selfc_build_standalone(int argc, char **argv) {
     }
 
     if (owned_temp) cli_rm_rf(work);
+    return 0;
+}
+
+static int cmd_spawn_variant(int argc, char **argv) {
+    const char *out_dir = NULL;
+    const char *variant_path = NULL;
+    const char *name = NULL;
+    const char *ext = NULL;
+    const char *wasm_ext = NULL;
+    const char *seal_ext = NULL;
+    const char *self_dir = "compiler-self";
+    const char *driver_c = "runtime/selfhost_driver.c";
+    int dialect_custom = 1;
+    int compat_jds = 0;
+    int topology_opt = -1;
+    int hash_opt = -1;
+    int framing_opt = -1;
+    int hdr_perm_opt = -1;
+    int wrap_steps = 6;
+    int mix_rounds = 4;
+    int no_source_export = 0;
+    char seed_hex[128];
+    int has_seed = 0;
+    memset(seed_hex, 0, sizeof(seed_hex));
+
+    for (int i = 0; i < argc; ) {
+        if (strcmp(argv[i], "--compat-jds") == 0) {
+            compat_jds = 1; i++; continue;
+        }
+        if (strcmp(argv[i], "--no-source-export") == 0) {
+            no_source_export = 1; i++; continue;
+        }
+        if (i + 1 >= argc) {
+            fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+            fprintf(stderr, "spawn-variant: missing value for %s\n", argv[i]);
+            return 2;
+        }
+        const char *opt = argv[i];
+        char *val = argv[i + 1];
+        i += 2;
+        if (strcmp(opt, "--out-dir") == 0) out_dir = val;
+        else if (strcmp(opt, "--variant") == 0) variant_path = val;
+        else if (strcmp(opt, "--name") == 0) name = val;
+        else if (strcmp(opt, "--ext") == 0) ext = val;
+        else if (strcmp(opt, "--wasm-ext") == 0) wasm_ext = val;
+        else if (strcmp(opt, "--seal-ext") == 0) seal_ext = val;
+        else if (strcmp(opt, "--self-dir") == 0) self_dir = val;
+        else if (strcmp(opt, "--driver-c") == 0) driver_c = val;
+        else if (strcmp(opt, "--dialect") == 0) {
+            if (strcmp(val, "auto") == 0) dialect_custom = 1;
+            else if (strcmp(val, "none") == 0) dialect_custom = 0;
+            else {
+                fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+                fprintf(stderr, "spawn-variant: --dialect must be 'auto' or 'none'\n");
+                return 2;
+            }
+        } else if (strcmp(opt, "--topology") == 0) {
+            if (strcmp(val, "auto") == 0) topology_opt = -1;
+            else if (fir_var_parse_int_range(val, 0, 3, &topology_opt) != 0) {
+                fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+                fprintf(stderr, "spawn-variant: --topology must be 0..3 or 'auto'\n");
+                return 2;
+            }
+        } else if (strcmp(opt, "--hash") == 0) {
+            if (strcmp(val, "auto") == 0) hash_opt = -1;
+            else if (fir_var_parse_int_range(val, 0, 2, &hash_opt) != 0) {
+                fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+                fprintf(stderr, "spawn-variant: --hash must be 0..2 or 'auto'\n");
+                return 2;
+            }
+        } else if (strcmp(opt, "--bc-framing") == 0) {
+            if (strcmp(val, "auto") == 0) framing_opt = -1;
+            else if (fir_var_parse_int_range(val, 0, 3, &framing_opt) != 0) {
+                fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+                fprintf(stderr, "spawn-variant: --bc-framing must be 0..3 or 'auto'\n");
+                return 2;
+            }
+        } else if (strcmp(opt, "--hdr-perm") == 0) {
+            if (strcmp(val, "auto") == 0) hdr_perm_opt = -1;
+            else if (fir_var_parse_int_range(val, 0, 5, &hdr_perm_opt) != 0) {
+                fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+                fprintf(stderr, "spawn-variant: --hdr-perm must be 0..5 or 'auto'\n");
+                return 2;
+            }
+        } else if (strcmp(opt, "--wrap-steps") == 0) {
+            if (fir_var_parse_int_range(val, 4, 8, &wrap_steps) != 0) {
+                fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+                fprintf(stderr, "spawn-variant: --wrap-steps must be 4..8\n");
+                return 2;
+            }
+        } else if (strcmp(opt, "--mix-rounds") == 0) {
+            if (fir_var_parse_int_range(val, 2, 8, &mix_rounds) != 0) {
+                fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+                fprintf(stderr, "spawn-variant: --mix-rounds must be 2..8\n");
+                return 2;
+            }
+        } else if (strcmp(opt, "--seed") == 0) {
+            size_t sl = strlen(val);
+            if (sl < sizeof(seed_hex)) {
+                memcpy(seed_hex, val, sl + 1u);
+                has_seed = 1;
+            } else {
+                fir_2fa_memzero(val, sl);
+                fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+                fprintf(stderr, "spawn-variant: --seed must be 64 hex characters\n");
+                return 2;
+            }
+            fir_2fa_memzero(val, sl);
+        } else {
+            fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+            fprintf(stderr, "spawn-variant: unknown option '%s'\n", opt);
+            return 2;
+        }
+    }
+
+    if (!out_dir || !out_dir[0]) {
+        fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+        fprintf(stderr,
+            "Usage: %s spawn-variant --out-dir <dir> [--variant <file.jvar>] [--name <id>] [--ext <.ext>] "
+            "[--dialect auto|none] [--compat-jds] [--topology 0..3|auto] [--hash 0..2|auto] "
+            "[--bc-framing 0..3|auto] [--self-dir <dir>] [--driver-c <file>] [--no-source-export]\n",
+            FIR_VAR_NAME);
+        return 2;
+    }
+
+    if (cli_mkdir_p(out_dir) != 0) {
+        fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+        fprintf(stderr, "spawn-variant: failed to create output directory '%s'\n", out_dir);
+        return 1;
+    }
+
+    FirVariantBlueprint bp;
+    memset(&bp, 0, sizeof(bp));
+    char jvar_file[4200];
+    jvar_file[0] = '\0';
+
+    if (variant_path && variant_path[0]) {
+        fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+        char err[256];
+        err[0] = '\0';
+        if (fir_var_load_jvar(variant_path, &bp, err, sizeof(err)) != 0) {
+            fprintf(stderr, "spawn-variant: failed to load '%s': %s\n", variant_path, err);
+            return 1;
+        }
+        snprintf(jvar_file, sizeof(jvar_file), "%s", variant_path);
+    } else {
+        const char *eff_name = (name && name[0]) ? name : "variant";
+        const char *eff_ext = (ext && ext[0]) ? ext : ".vds";
+        if (!fir_var_valid_name(eff_name) || !fir_var_valid_ext(eff_ext)) {
+            fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+            fprintf(stderr, "spawn-variant: invalid --name '%s' or --ext '%s'\n", eff_name, eff_ext);
+            return 2;
+        }
+        uint8_t seed32[32];
+        memset(seed32, 0, sizeof(seed32));
+        if (has_seed) {
+            if (!fir_2fa_is_valid_hex64(seed_hex) || parse_seed32_hex(seed_hex, seed32) != 0) {
+                fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+                fprintf(stderr, "spawn-variant: --seed must be 64 hex characters\n");
+                return 2;
+            }
+            fir_2fa_memzero(seed_hex, sizeof(seed_hex));
+        } else if (fir_2fa_urandom(seed32, sizeof(seed32)) != 0) {
+            fprintf(stderr, "spawn-variant: failed to read random bytes from /dev/urandom\n");
+            return 1;
+        }
+        fir_var_blueprint_generate(&bp, seed32, eff_name, eff_ext, wasm_ext, seal_ext,
+                                   dialect_custom, compat_jds ? 0 : 1,
+                                   topology_opt, hash_opt, framing_opt, hdr_perm_opt,
+                                   wrap_steps, mix_rounds);
+        fir_2fa_memzero(seed32, sizeof(seed32));
+        snprintf(jvar_file, sizeof(jvar_file), "%s/%s.jvar", out_dir, bp.name);
+        if (fir_var_save_jvar(jvar_file, &bp, 1) != 0) {
+            fir_2fa_memzero(&bp, sizeof(bp));
+            fprintf(stderr, "spawn-variant: failed to write blueprint '%s'\n", jvar_file);
+            return 1;
+        }
+    }
+
+    char out_bin[4200];
+    snprintf(out_bin, sizeof(out_bin), "%s/%s", out_dir, bp.name);
+
+    char *bs_argv[8];
+    bs_argv[0] = out_bin;
+    bs_argv[1] = "--self-dir";
+    bs_argv[2] = (char *)self_dir;
+    bs_argv[3] = "--driver-c";
+    bs_argv[4] = (char *)driver_c;
+    bs_argv[5] = "--variant";
+    bs_argv[6] = jvar_file;
+    bs_argv[7] = NULL;
+    int brc = cmd_selfc_build_standalone(7, bs_argv);
+    if (brc != 0) {
+        fir_2fa_memzero(&bp, sizeof(bp));
+        return brc;
+    }
+
+    if (!no_source_export) {
+        if (fir_var_export_detached_src(out_dir, self_dir, driver_c, &bp) != 0) {
+            fir_2fa_memzero(&bp, sizeof(bp));
+            return 1;
+        }
+    }
+    if (fir_var_write_hello_example(out_dir, &bp) != 0) {
+        fir_2fa_memzero(&bp, sizeof(bp));
+        fprintf(stderr, "spawn-variant: failed to write starter example\n");
+        return 1;
+    }
+
+    char fp_hex[9];
+    fir_var_compute_fp(&bp, fp_hex);
+    printf("spawn-variant OK: %s (fp=%s, bin=%s, blueprint=%s, example=%s/hello%s%s)\n",
+           out_dir, fp_hex, out_bin, jvar_file, out_dir, bp.ext,
+           no_source_export ? "" : ", detached-src=src/build.sh");
+    fir_2fa_memzero(&bp, sizeof(bp));
     return 0;
 }
 
@@ -1135,6 +1445,15 @@ static int dispatch_cli_tools(int argc, char **argv) {
     if (strcmp(argv[1], "selfc") == 0 && argc >= 3 &&
         strcmp(argv[2], "build-standalone") == 0) {
         return cmd_selfc_build_standalone(argc - 3, &argv[3]);
+    }
+    if (strcmp(argv[1], "variant-init") == 0) {
+        return cmd_variant_init(argc - 2, &argv[2]);
+    }
+    if (strcmp(argv[1], "spawn-variant") == 0) {
+        return cmd_spawn_variant(argc - 2, &argv[2]);
+    }
+    if (strcmp(argv[1], "migrate") == 0) {
+        return cmd_variant_migrate(argc - 2, &argv[2]);
     }
     return -1;
 }

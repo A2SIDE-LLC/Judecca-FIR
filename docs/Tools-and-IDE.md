@@ -1,8 +1,8 @@
-# Tools, IDE & Self-Hosting (`v1.4.16`)
+# Tools, IDE & Self-Hosting (`v1.5.0`)
 
 ## Built-In Native Studio (`judeccaFIR gui`), Wizard & LSP 3.17 (`judeccaFIR lsp`)
 
-`judeccaFIR 1.4.16` embeds a zero-browser Native Desktop Studio (`./judeccaFIR gui`), an interactive TTY wizard (`./judeccaFIR`), a zero-Rust LSP 3.17 server (`./judeccaFIR lsp`), `bindgen`, `firl-keygen`, and `firl-trace-watermark` (with `v1.4.16` 128-bit Tardos collusion-resistant Z-score attribution) inside a single `libc.so.6`-only binary.
+`judeccaFIR 1.5.0` embeds a zero-browser Native Desktop Studio (`./judeccaFIR gui`), an interactive TTY wizard (`./judeccaFIR`), a zero-Rust LSP 3.17 server (`./judeccaFIR lsp`), `bindgen`, `firl-keygen`, `firl-trace-watermark` (128-bit Tardos collusion-resistant Z-score attribution), and **Judecca Variant Forge** (`variant-init`, `--variant`, `spawn-variant`, and derivative `migrate`) inside a single `libc.so.6`-only binary.
 
 ## VS Code Extension (`editors/vscode-judecca/`)
 
@@ -26,33 +26,38 @@ A lightweight local web playground for writing code, live-transpiling across all
 python3 tools/fir-studio/studio.py
 ```
 
-## 100% Rust-Free Self-Hosting (`compiler-self/`) & Private Compiler Forging (`--forge-seed`)
+## 100% Rust-Free Self-Hosting (`compiler-self/`), `--forge-seed` & Variant Forge (`v1.5.0`)
 
-As of `v1.4.16`, the `main` branch contains **0 Rust files** and the compiler core uses **0 LLVM**. The entire compiler is written in **20 pure `.jud` modules (865 compiled functions)** that rebuild themselves into a byte-identical standalone binary (`libc.so.6` only):
+As of `v1.5.0`, the `main` branch contains **0 Rust files** and the compiler core uses **0 LLVM**. The entire compiler is written in **20 pure `.jud` modules (865 compiled functions)** that rebuild themselves into a byte-identical standalone binary (`libc.so.6` only):
 
-| Forensic Check | Verified Result (`v1.4.16`) |
+| Forensic Check | Verified Result (`v1.5.0`) |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` only |
 | `nm -C` Rust symbols | **0** (`865` pure `judecca_fn_*` functions) |
 | `strings` Rust artifacts | **0** |
-| Official self-rebuild fixed point (`B1 == B2`) | `sha256(B1) == sha256(B2)` (100% bit-identical public release) |
-| Forged compiler fixed point (`--forge-seed`) | `sha256(B1) == sha256(B2)` for your seed (structurally unique private binary) |
+| Official self-rebuild fixed point (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `c35c0fbaf83ce9fd88e8733b333e41ca1c3ec94ca48cae8f25d941d3798bddad` (100% bit-identical public release) |
+| Forged / Variant fixed point (`--forge-seed` / `--variant`) | `sha256(B1) == sha256(B2)` for your seed / `.jvar` blueprint (structurally unique private binary) |
 | `rustc`/`cargo` trap test (`exit 99`) | **0 invocations** |
 
-### Rebuilding the Compiler, Forging a Private Compiler & Running the Test Suite (Zero Rust)
+### Rebuilding the Compiler, Spawning a Variant & Running the Test Suite (Zero Rust)
 
 ```bash
-make download-seed   # fetches v1.4.16 judeccaFIR standalone binary
+make download-seed   # fetches v1.5.0 judeccaFIR standalone binary
 make selfhost        # rebuilds ./judeccaFIR from compiler-self/*.jud (official B1 == B2)
 make test            # runs tests/run_tests.sh with 0 calls to rustc/cargo
 
-# Forge your own structurally unique private compiler (do NOT publish ./my_judeccaFIR)
+# v1.5.0 Variant Forge: private .jvar blueprint -> Mode A compiler or Mode B derivative language
+./judeccaFIR variant-init my_secret.jvar --topology auto --hash auto --bc-framing auto --wrap-steps 6 --mix-rounds 4
+./judeccaFIR selfc build-standalone ./my_compiler --variant my_secret.jvar
+./judeccaFIR spawn-variant --variant my_secret.jvar --name nova --ext .nv --dialect auto --out-dir ./nova-lang
+
+# Or lightweight --forge-seed procedural synthesis (do NOT publish ./my_judeccaFIR)
 ./judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed auto --key-out my_forge.seed
 ./my_judeccaFIR --version
-# -> judeccaFIR 1.4.16 (forge=<8-hex>, synth=W4H128, ...)
+# -> judeccaFIR 1.5.0 (forge=<8-hex>, synth=W4H128, ...)
 ```
 
-> **Security Note:** Treat `./my_judeccaFIR` as a **private build tool** (never publish it, as it embeds your structural forge constants). See [Personal Forge (`FIRF1`) & `--forge-seed`](Personal-Forge.md) for `v1.4.15`–`v1.4.16` procedural pipeline synthesis (4-stage invertible `WRAP`/`UNWRAP` stack wrappers, `_fv_owh128` 128-bit Custom-IV SHA-256 custom IVs & masked round constants, seed-varied super-opcode masks & operand layouts), stream/MBA/seal/anti-debug/WASM variations, and `.j9` compiler domain binding.
+> **Security Note:** Treat `./my_judeccaFIR`, `./my_compiler`, and your Mode B derivative compiler as **private build tools** (never publish them or your `.jvar` blueprint, as they embed your structural constants). See [Judecca Variant Forge](Variant-Forge.md) for `v1.5.0` Mode A + Mode B private compiler/VM/language spawning (4 VM dispatch topologies `T0`–`T3`, 4..8-step `wrap_chain`, 3 hash families `H0`–`H2` + 2..8 `mix_chain` rounds, 4 bytecode framings, custom wire/container magics & `0` `Judecca`/`FIR` strings) and [Personal Forge (`FIRF1`) & `--forge-seed`](Personal-Forge.md) for `--forge-seed` synthesis and `.j9` compiler domain binding.
 
 > **Bootstrap Provenance:** The original Rust stage-0 compiler, independent semantic oracle (`oracle_run`), and 151 Cargo unit tests are preserved intact on the [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) branch.
 

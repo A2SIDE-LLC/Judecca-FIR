@@ -1361,7 +1361,11 @@ int fir_enc_strings_c_file(const char *c_path, uint64_t seed) {
     fir_fb_buf_init(&final_out);
     fir_fb_buf_append(&final_out, src, insert_pos);
     fir_fb_buf_append_cstr(&final_out,
+#if FIR_VARIANT_ACTIVE
+        "\n/* Compile-Time Encrypted String Decoders */\n"
+#else
         "\n/* JUDECCA Compile-Time Encrypted String Decoders (--enc-strings) */\n"
+#endif
         "#include <stdint.h>\n"
         "#include <stddef.h>\n\n");
     if (helpers.data && helpers.len > 0) {

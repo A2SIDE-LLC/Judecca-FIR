@@ -24,6 +24,75 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifndef FIR_VARIANT_ACTIVE
+#define FIR_VARIANT_ACTIVE          0
+#define FIR_VAR_NAME                "judeccaFIR"
+#define FIR_VAR_EXT                 ".jds"
+#define FIR_VAR_WASM_EXT            ".jjs"
+#define FIR_VAR_SEAL_EXT            ".j9"
+#define FIR_VAR_FP_STR              "official"
+#define FIR_VAR_VM_TOPOLOGY         0
+#define FIR_VAR_HASH_FAMILY         0
+#define FIR_VAR_BC_FRAMING          0
+#define FIR_VAR_BC_SALT             0ULL
+#define FIR_VAR_BC_ROT16            5u
+#define FIR_VAR_BC_ROT32            11u
+#define FIR_VAR_BC_ROT64            19u
+#define FIR_VAR_BC_OP_ROT           3u
+#define FIR_VAR_MAGIC_FBN           0x46424E35u
+#define FIR_VAR_MAGIC_FWM           0x46574D35u
+#define FIR_VAR_MAGIC_FIR           0x46495233u
+#define FIR_VAR_MAGIC_SEAL          0x4A395331u
+#define FIR_VAR_HDR_PERM            0
+#define FIR_VAR_MIX_N               0
+#define FIR_VAR_MIX_OP0             0
+#define FIR_VAR_MIX_OP1             0
+#define FIR_VAR_MIX_OP2             0
+#define FIR_VAR_MIX_OP3             0
+#define FIR_VAR_MIX_OP4             0
+#define FIR_VAR_MIX_OP5             0
+#define FIR_VAR_MIX_OP6             0
+#define FIR_VAR_MIX_OP7             0
+#define FIR_VAR_MIX_P0              0ULL
+#define FIR_VAR_MIX_P1              0ULL
+#define FIR_VAR_MIX_P2              0ULL
+#define FIR_VAR_MIX_P3              0ULL
+#define FIR_VAR_MIX_P4              0ULL
+#define FIR_VAR_MIX_P5              0ULL
+#define FIR_VAR_MIX_P6              0ULL
+#define FIR_VAR_MIX_P7              0ULL
+#define FIR_VAR_B2S_PERM0           0
+#define FIR_VAR_B2S_PERM1           1
+#define FIR_VAR_B2S_PERM2           2
+#define FIR_VAR_B2S_PERM3           3
+#define FIR_VAR_B2S_PERM4           4
+#define FIR_VAR_B2S_PERM5           5
+#define FIR_VAR_B2S_PERM6           6
+#define FIR_VAR_B2S_PERM7           7
+#define FIR_VAR_B2S_PERM8           8
+#define FIR_VAR_B2S_PERM9           9
+#define FIR_VAR_B2S_COL_ROT         0u
+#define FIR_VAR_CHACHA_ROT_SET      0
+#define FIR_VAR_DIALECT_ACTIVE      0
+#define FIR_VAR_STRICT_DIALECT      0
+#define FIR_VAR_KW_0                "fn"
+#define FIR_VAR_KW_1                "let"
+#define FIR_VAR_KW_2                "if"
+#define FIR_VAR_KW_3                "else"
+#define FIR_VAR_KW_4                "while"
+#define FIR_VAR_KW_5                "return"
+#define FIR_VAR_KW_6                "for"
+#define FIR_VAR_KW_7                "break"
+#define FIR_VAR_KW_8                "continue"
+#define FIR_VAR_KW_9                "true"
+#define FIR_VAR_KW_10               "false"
+#define FIR_VAR_KW_11               "u64"
+#define FIR_VAR_KW_12               "u8"
+#define FIR_VAR_KW_13               "i64"
+#define FIR_VAR_KW_14               "bool"
+#define FIR_VAR_KW_15               "str"
+#endif
+
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0
 #endif
@@ -991,6 +1060,23 @@ static int derive_forge_nonce64(
     return 0;
 }
 
+static int fir_variant_preprocess_surface(
+    const char *in_path,
+    const uint8_t *src,
+    size_t src_len,
+    uint8_t **out_buf,
+    size_t *out_len
+);
+
+static int fir_driver_ext_eq_ci(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        a++; b++;
+    }
+    return (*a == '\0' && *b == '\0');
+}
+
 static int fir_driver_is_surface_ext(const char *path) {
     if (!path) return 0;
     const char *base = strrchr(path, '/');
@@ -999,16 +1085,12 @@ static int fir_driver_is_surface_ext(const char *path) {
     base = base ? (base + 1) : path;
     const char *ext = strrchr(base, '.');
     if (!ext) return 0;
-    if ((ext[1] == 'j' || ext[1] == 'J') &&
-        (ext[2] == 'd' || ext[2] == 'D') &&
-        (ext[3] == 's' || ext[3] == 'S') &&
-        ext[4] == '\0') {
+#if FIR_VARIANT_ACTIVE
+    if (fir_driver_ext_eq_ci(ext, FIR_VAR_EXT) || fir_driver_ext_eq_ci(ext, FIR_VAR_WASM_EXT)) {
         return 1;
     }
-    if ((ext[1] == 'j' || ext[1] == 'J') &&
-        (ext[2] == 'j' || ext[2] == 'J') &&
-        (ext[3] == 's' || ext[3] == 'S') &&
-        ext[4] == '\0') {
+#endif
+    if (fir_driver_ext_eq_ci(ext, ".jds") || fir_driver_ext_eq_ci(ext, ".jjs")) {
         return 1;
     }
     return 0;
@@ -1023,6 +1105,19 @@ static int cmd_compile_single(void *fn, const char *in_path, const char *out_pat
                 in_path, src_len);
         free(src);
         return 1;
+    }
+    if (auto_normalize) {
+        uint8_t *vsrc = NULL;
+        size_t vlen = 0u;
+        if (fir_variant_preprocess_surface(in_path, src, src_len, &vsrc, &vlen) != 0) {
+            free(src);
+            return 1;
+        }
+        if (vsrc) {
+            free(src);
+            src = vsrc;
+            src_len = vlen;
+        }
     }
     if (auto_normalize && judecca_fn_surface_normalize_to_jud != NULL && src_len > 0 && src_len < 65535u) {
         uint8_t *norm = NULL;
@@ -1065,6 +1160,19 @@ static int cmd_normalize(const char *in_path, const char *out_path) {
         free(src);
         return 1;
     }
+    {
+        uint8_t *vsrc = NULL;
+        size_t vlen = 0u;
+        if (fir_variant_preprocess_surface(in_path, src, src_len, &vsrc, &vlen) != 0) {
+            free(src);
+            return 1;
+        }
+        if (vsrc) {
+            free(src);
+            src = vsrc;
+            src_len = vlen;
+        }
+    }
     uint8_t *jud = NULL;
     size_t jud_len = 0;
     int rc = compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, src, src_len, &jud, &jud_len);
@@ -1090,6 +1198,19 @@ static int cmd_transpile(const char *in_path, const char *target, const char *ou
         fprintf(stderr, "error: %s (%zu bytes) exceeds 65534-byte surface normalization limit\n", in_path, src_len);
         free(src);
         return 1;
+    }
+    {
+        uint8_t *vsrc = NULL;
+        size_t vlen = 0u;
+        if (fir_variant_preprocess_surface(in_path, src, src_len, &vsrc, &vlen) != 0) {
+            free(src);
+            return 1;
+        }
+        if (vsrc) {
+            free(src);
+            src = vsrc;
+            src_len = vlen;
+        }
     }
     uint8_t *jud = NULL;
     size_t jud_len = 0;
@@ -1457,6 +1578,7 @@ static int cmd_compile_self(
 #include "fir_native_gui.c"
 #include "fir_tui_wizard.c"
 #include "fir_shield_max.c"
+#include "fir_variant.c"
 #include "fir_x25519.c"
 #include "fir_stdlib_bridge.c"
 #include "fir_wasm_emit.c"
@@ -1636,7 +1758,11 @@ static int fir_j9_unseal_to_temp(
     char *out_dir,
     size_t out_dir_cap
 ) {
-    if (!in_path || !jud_has_ext_ci(in_path, ".j9")) return 0;
+    int is_seal_ext = (in_path && jud_has_ext_ci(in_path, ".j9"));
+#if FIR_VARIANT_ACTIVE
+    if (!is_seal_ext && in_path && jud_has_ext_ci(in_path, FIR_VAR_SEAL_EXT)) is_seal_ext = 1;
+#endif
+    if (!is_seal_ext) return 0;
     size_t sealed_len = 0;
     uint8_t *sealed_buf = read_entire_file(in_path, &sealed_len);
     if (!sealed_buf) return 0;
@@ -1674,7 +1800,7 @@ static int fir_j9_unseal_to_temp(
         return -1;
     }
 
-    const char *ext = jud_requires_surface_norm("", res->data, (size_t)res->len) ? ".jds" : ".jud";
+    const char *ext = fir_var_is_canonical_jud_buf(res->data, (size_t)res->len) ? ".jud" : FIR_VAR_EXT;
     char dir_tmpl[] = "/tmp/jud_j9_XXXXXX";
     char *tdir = mkdtemp(dir_tmpl);
     if (!tdir) {
@@ -1750,10 +1876,21 @@ static void fir_apply_compiler_domain_seed32(const uint8_t raw_seed32[32],
             }
         }
         static const uint8_t DOM[27] = "JUDECCA-COMPILER-DOMAIN-V1";
+#if FIR_VARIANT_ACTIVE
+        uint8_t msg[27 + 4 + 32];
+        memcpy(msg, DOM, 27u);
+        msg[27] = (uint8_t)(((uint32_t)(FIR_VAR_MAGIC_SEAL) >> 24) & 0xFFu);
+        msg[28] = (uint8_t)(((uint32_t)(FIR_VAR_MAGIC_SEAL) >> 16) & 0xFFu);
+        msg[29] = (uint8_t)(((uint32_t)(FIR_VAR_MAGIC_SEAL) >> 8) & 0xFFu);
+        msg[30] = (uint8_t)((uint32_t)(FIR_VAR_MAGIC_SEAL) & 0xFFu);
+        memcpy(msg + 31u, raw_seed32, 32u);
+        fir_2fa_hmac_sha256(baked_salt, 32u, msg, sizeof(msg), out_seed32);
+#else
         uint8_t msg[27 + 32];
         memcpy(msg, DOM, 27u); /* includes trailing NUL byte */
         memcpy(msg + 27u, raw_seed32, 32u);
         fir_2fa_hmac_sha256(baked_salt, 32u, msg, sizeof(msg), out_seed32);
+#endif
         fir_2fa_memzero(baked_salt, sizeof(baked_salt));
         fir_2fa_memzero(msg, sizeof(msg));
         return;
@@ -1822,7 +1959,10 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s check <file> [--json]\n"
         "  %s fmt <file> [-w|--write]\n"
         "  %s init <dir>\n"
-        "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>] [--forge-seed <64-hex|auto>] [--key-out <path>] [--print-key-unsafe]\n"
+        "  %s selfc build-standalone <out> [--self-dir <dir>] [--driver-c <file>] [--variant <file.jvar> | --forge-seed <64-hex|auto>] [--key-out <path>]\n"
+        "  %s variant-init <out.jvar> [--name <id>] [--ext <.ext>] [--dialect auto|none] [--topology 0..3|auto] [--hash 0..2|auto] [--bc-framing 0..3|auto]\n"
+        "  %s spawn-variant --out-dir <dir> [--variant <file.jvar>] [--name <id>] [--ext <.ext>] [--dialect auto|none] [--no-source-export]\n"
+        "  %s migrate <in> -o <out> [--reverse] [--variant <file.jvar>]\n"
         "  %s pkg <init|add|remove|install|list|search|publish|register|serve|build|run> ...\n"
         "  %s lsp\n"
         "  %s gui [--web] [--port <port>] [--lang ko|en|ja]\n"
@@ -1831,7 +1971,8 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s --version\n",
         prog, prog, prog, prog, prog, prog, prog, prog,
         prog, prog, prog, prog, prog, prog, prog, prog,
-        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog,
+        prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
@@ -1844,7 +1985,7 @@ int main(int argc, char **argv) {
         (void)sigaction(SIGINT, &sa, NULL);
         (void)sigaction(SIGTERM, &sa, NULL);
     }
-    const char *prog = (argc > 0 && argv && argv[0]) ? argv[0] : "judeccaFIR";
+    const char *prog = (argc > 0 && argv && argv[0]) ? argv[0] : FIR_VAR_NAME;
     if (argc < 2) {
         if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO)) {
             return fir_cmd_wizard(prog);
@@ -2084,6 +2225,8 @@ int main(int argc, char **argv) {
                 sym_dict_file = argv[++i];
             } else if (strcmp(argv[i], "--standard-domain") == 0) {
                 standard_domain = 1;
+            } else if (strcmp(argv[i], "--compat-jds") == 0) {
+                g_fir_compat_jds = 1;
             } else if (strcmp(argv[i], "--enc-strings") == 0) {
                 g_fir_enc_strings_on = 1;
             } else if (strcmp(argv[i], "--shield=max") == 0 || strcmp(argv[i], "--shield=stealth") == 0) {

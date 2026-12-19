@@ -2533,7 +2533,17 @@ static int fir_compile_to_wasm_v5(const char *src, size_t src_len, int fir_shiel
             meta[8 + k] = (uint8_t)((fid >> (k * 8)) & 0xffu);
             meta[16 + k] = (uint8_t)((fchk >> (k * 8)) & 0xffu);
         }
+#if FIR_VARIANT_ACTIVE
+        {
+            char _m1[4], _m2[4];
+            fir_var_magic_fwm(_m1);
+            fir_var_magic_fir(_m2);
+            memcpy(meta + 24, _m1, 4u);
+            memcpy(meta + 28, _m2, 4u);
+        }
+#else
         memcpy(meta + 24, "JUDECCA1", 8);
+#endif
 
         wasm_buf_uleb32(&sec, (uint32_t)sizeof(meta));
         wasm_buf_append(&sec, meta, sizeof(meta));
@@ -2864,7 +2874,8 @@ static int wasm_write_stream_bundle_v5(const WasmBuf *real_wasm, const FirWasmWm
         }
     }
 
-    int wrc = fir_stream_write_bundle_ex(bundle_path, "FWM5", bin_id, k_bin, sign_key,
+    char _fwm_magic[4]; fir_var_magic_fwm(_fwm_magic);
+    int wrc = fir_stream_write_bundle_ex(bundle_path, _fwm_magic, bin_id, k_bin, sign_key,
                                          real_wasm->data, real_wasm->len,
                                          wmeta_len > 0u ? wmeta_buf : NULL, wmeta_len);
     fir_2fa_memzero(wmeta_buf, sizeof(wmeta_buf));
@@ -3518,6 +3529,8 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
         if (wasm_write_bytes(path, LOADER_JS, sizeof(LOADER_JS) - 1) != 0) return -1;
     } else {
         const char *lurl = (lease_url && lease_url[0] != '\0') ? lease_url : "";
+        uint8_t _js_el[20], _js_ml[20];
+        fir_var_aead_labels(_js_el, _js_ml);
         char loader_buf[32768];
         int n = snprintf(loader_buf, sizeof(loader_buf),
             "/* WebAssembly 1.0 Service Loader (V5 Ephemeral X25519 Stream) */\n"
@@ -3640,8 +3653,8 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "  }\n"
             "  async function aeadOpen(keyBytes, nonce12, aad, ct, tag) {\n"
             "    const kBase = await importHmacKey(keyBytes);\n"
-            "    const encKeyRaw = await hmacSha256(kBase, labelWithNonce('JUDECCA-AEAD-ENC-V3', nonce12));\n"
-            "    const macKeyRaw = await hmacSha256(kBase, labelWithNonce('JUDECCA-AEAD-MAC-V3', nonce12));\n"
+            "    const encKeyRaw = await hmacSha256(kBase, labelWithNonce('%s', nonce12));\n"
+            "    const macKeyRaw = await hmacSha256(kBase, labelWithNonce('%s', nonce12));\n"
             "    try {\n"
             "      const macKey = await importHmacKey(macKeyRaw);\n"
             "      const macInput = new Uint8Array(12 + 8 + aad.length + 8 + ct.length);\n"
@@ -3891,7 +3904,9 @@ static int wasm_emit_web_bundle_ex(const char *dir, const WasmBuf *wasm,
             "  }\n"
             "})();\n",
             lurl,
-            bin_id_hex);
+            bin_id_hex,
+            (const char *)_js_el,
+            (const char *)_js_ml);
         if (n <= 0 || (size_t)n >= sizeof(loader_buf)) return -1;
         if (wasm_write_bytes(path, loader_buf, (size_t)n) != 0) return -1;
     }
@@ -4093,6 +4108,19 @@ int fir_build_wasm_v4(const char *in_path, const char *out_wasm, const char *web
         return 1;
     }
     src[nread] = '\0';
+    {
+        uint8_t *vsrc = NULL;
+        size_t vlen = 0u;
+        if (fir_variant_preprocess_surface(in_path, (const uint8_t *)src, nread, &vsrc, &vlen) != 0) {
+            free(src);
+            return 1;
+        }
+        if (vsrc) {
+            free(src);
+            src = (char *)vsrc;
+            nread = vlen;
+        }
+    }
 
     WasmBuf real_wasm;
     wasm_buf_init(&real_wasm);

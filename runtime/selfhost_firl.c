@@ -33,6 +33,11 @@ static int firl_is_surface_ext(const char *path) {
     base = base ? (base + 1) : path;
     const char *ext = strrchr(base, '.');
     if (!ext) return 0;
+#if FIR_VARIANT_ACTIVE
+    if (fir_var_has_ext_ci(path, FIR_VAR_EXT) || fir_var_has_ext_ci(path, FIR_VAR_WASM_EXT)) {
+        return 1;
+    }
+#endif
     if ((ext[1] == 'j' || ext[1] == 'J') &&
         (ext[2] == 'd' || ext[2] == 'D') &&
         (ext[3] == 's' || ext[3] == 'S') &&
@@ -1309,9 +1314,8 @@ static int firl_v3_handle_frame(
     size_t *dyn_resp_cap_out,
     size_t *resp_len_out
 ) {
-    static const uint8_t V3_INFO_LBL[16] = {
-        'J','U','D','E','C','C','A','-','F','I','R','L','-','V','3',0
-    };
+    uint8_t V3_INFO_LBL[16];
+    fir_var_link_v3_label(V3_INFO_LBL);
     static const uint8_t REQ_AAD_PFX[5] = { 'F','3','R','E','Q' };
     static const uint8_t RSP_AAD_PFX[5] = { 'F','3','R','S','P' };
     static const uint8_t F4_RSP_AAD_PFX[5] = { 'F','4','R','S','P' };
@@ -2034,8 +2038,11 @@ static int cmd_firl_serve(int argc, char **argv) {
             goto cleanup;
         }
         static const char NATIVE_KBIN_DOM[19] = "JUDECCA-BIN-KEY-V3";
+        char _srv_fbn_m[4];
+        fir_var_magic_fbn(_srv_fbn_m);
+        const char *_srv_fbn_arg = FIR_VARIANT_ACTIVE ? _srv_fbn_m : "FBN4";
         for (size_t i = 0; i < num_lease_bundle_files; i++) {
-            if (fir_stream_load_file(&stream_store, lease_bundle_files[i], "FBN4",
+            if (fir_stream_load_file(&stream_store, lease_bundle_files[i], _srv_fbn_arg,
                                      master_key, NATIVE_KBIN_DOM, sizeof(NATIVE_KBIN_DOM),
                                      enclave_verify_key) != 0) {
                 fprintf(stderr, "firl-serve: failed to load lease bundle: %s\n", lease_bundle_files[i]);
@@ -2044,7 +2051,7 @@ static int cmd_firl_serve(int argc, char **argv) {
             }
         }
         for (size_t i = 0; i < num_lease_bundle_dirs; i++) {
-            if (fir_stream_load_dir(&stream_store, lease_bundle_dirs[i], ".firbin", "FBN4",
+            if (fir_stream_load_dir(&stream_store, lease_bundle_dirs[i], ".firbin", _srv_fbn_arg,
                                     master_key, NATIVE_KBIN_DOM, sizeof(NATIVE_KBIN_DOM),
                                     enclave_verify_key) < 0) {
                 fprintf(stderr, "firl-serve: failed to load lease bundle directory: %s\n", lease_bundle_dirs[i]);
@@ -2624,17 +2631,17 @@ static int firl_write_fir3_runner_c(
     }
     fprintf(f, "\n");
 
-    firl_emit_byte_array(f, "FIR3_BIN_ID", bin_id, 32u);
-    firl_emit_byte_array(f, "FIR3_NONCE", nonce, 12u);
-    firl_emit_byte_array(f, "FIR3_TAG", tag, 32u);
-    firl_emit_byte_array(f, "FIR3_CT", ct, ct_len);
+    firl_emit_byte_array(f, "_VX_BIN_ID", bin_id, 32u);
+    firl_emit_byte_array(f, "_VX_NONCE", nonce, 12u);
+    firl_emit_byte_array(f, "_VX_TAG", tag, 32u);
+    firl_emit_byte_array(f, "_VX_CT", ct, ct_len);
 
     if (lease_mode) {
-        firl_emit_byte_array(f, "FIR3_SERVER_PUB", server_pub, 32u);
+        firl_emit_byte_array(f, "_VX_SRV_PUB", server_pub, 32u);
         fprintf(f,
-            "static const char FIR3_LEASE_HOST[] = \"%s\";\n"
-            "static const uint16_t FIR3_LEASE_PORT = %u;\n\n"
-            "static int fir3_send_all(int fd, const uint8_t *buf, size_t n) {\n"
+            "static const char _VX_LHOST[] = \"%s\";\n"
+            "static const uint16_t _VX_LPORT = %u;\n\n"
+            "static int _vx_send_all(int fd, const uint8_t *buf, size_t n) {\n"
             "#ifdef MSG_NOSIGNAL\n"
             "    const int flags = MSG_NOSIGNAL;\n"
             "#else\n"
@@ -2652,7 +2659,7 @@ static int firl_write_fir3_runner_c(
             "    }\n"
             "    return 1;\n"
             "}\n"
-            "static int fir3_recv_all(int fd, uint8_t *buf, size_t n) {\n"
+            "static int _vx_recv_all(int fd, uint8_t *buf, size_t n) {\n"
             "    size_t got = 0u;\n"
             "    while (got < n) {\n"
             "        ssize_t r = recv(fd, buf + got, n - got, 0);\n"
@@ -2665,10 +2672,17 @@ static int firl_write_fir3_runner_c(
             "    }\n"
             "    return 1;\n"
             "}\n"
-            "static int fir3_obtain_key(uint8_t k_bin_out[32]) {\n"
-            "    static const uint8_t v3_lbl[16] = {\n"
-            "        'J','U','D','E','C','C','A','-','F','I','R','L','-','V','3',0\n"
-            "    };\n"
+            "static int _vx_obtain_key(uint8_t k_bin_out[32]) {\n"
+            , lease_host, (unsigned)lease_port);
+        {
+            uint8_t _vl[16];
+            fir_var_link_v3_label(_vl);
+            fprintf(f,
+                "    static const uint8_t v3_lbl[16] = { %u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u };\n",
+                _vl[0],_vl[1],_vl[2],_vl[3],_vl[4],_vl[5],_vl[6],_vl[7],
+                _vl[8],_vl[9],_vl[10],_vl[11],_vl[12],_vl[13],_vl[14],_vl[15]);
+        }
+        fprintf(f,
             "    static const uint8_t req_pfx[5] = { 'F','3','R','E','Q' };\n"
             "    static const uint8_t rsp_pfx[5] = { 'F','3','R','S','P' };\n"
             "    const char *tok = getenv(\"FIR_USER_TOKEN\");\n"
@@ -2689,16 +2703,16 @@ static int firl_write_fir3_runner_c(
             "    memset(rbody, 0, sizeof(rbody)); memset(rpt, 0, sizeof(rpt));\n"
             "    if (_fx_urandom(e_priv, 32u) != 0) goto out;\n"
             "    _fx_x25519_public(e_pub, e_priv);\n"
-            "    _fx_x25519(ss, e_priv, FIR3_SERVER_PUB);\n"
+            "    _fx_x25519(ss, e_priv, _VX_SRV_PUB);\n"
             "    _fx_memzero(e_priv, sizeof(e_priv));\n"
             "    if (_fx_x25519_is_zero(ss)) goto out;\n"
             "    memcpy(info, v3_lbl, 16u);\n"
             "    memcpy(info + 16u, e_pub, 32u);\n"
-            "    memcpy(info + 48u, FIR3_SERVER_PUB, 32u);\n"
+            "    memcpy(info + 48u, _VX_SRV_PUB, 32u);\n"
             "    _fx_hkdf(ss, 32u, NULL, 0u, info, 80u, okm, 64u);\n"
             "    _fx_memzero(ss, sizeof(ss));\n"
             "    pt[0] = 0x01u;\n"
-            "    memcpy(pt + 1u, FIR3_BIN_ID, 32u);\n"
+            "    memcpy(pt + 1u, _VX_BIN_ID, 32u);\n"
             "    pt[33] = (uint8_t)(tok_len & 0xffu);\n"
             "    pt[34] = (uint8_t)((tok_len >> 8) & 0xffu);\n"
             "    memcpy(pt + 35u, tok, tok_len);\n"
@@ -2721,19 +2735,19 @@ static int firl_write_fir3_runner_c(
             "    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));\n"
             "    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));\n"
             "    struct sockaddr_in sa; memset(&sa, 0, sizeof(sa));\n"
-            "    sa.sin_family = AF_INET; sa.sin_port = htons(FIR3_LEASE_PORT);\n"
-            "    if (strcmp(FIR3_LEASE_HOST, \"localhost\") == 0) {\n"
+            "    sa.sin_family = AF_INET; sa.sin_port = htons(_VX_LPORT);\n"
+            "    if (strcmp(_VX_LHOST, \"localhost\") == 0) {\n"
             "        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);\n"
-            "    } else if (inet_pton(AF_INET, FIR3_LEASE_HOST, &sa.sin_addr) != 1) {\n"
+            "    } else if (inet_pton(AF_INET, _VX_LHOST, &sa.sin_addr) != 1) {\n"
             "        goto out;\n"
             "    }\n"
             "    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) goto out;\n"
-            "    if (!fir3_send_all(fd, frame, 4u + (size_t)body_len)) goto out;\n"
-            "    if (!fir3_recv_all(fd, resp_hdr, 4u)) goto out;\n"
+            "    if (!_vx_send_all(fd, frame, 4u + (size_t)body_len)) goto out;\n"
+            "    if (!_vx_recv_all(fd, resp_hdr, 4u)) goto out;\n"
             "    if (resp_hdr[0] != (uint8_t)'F' || resp_hdr[1] != (uint8_t)'3') goto out;\n"
             "    uint16_t rbody_len = (uint16_t)(((uint16_t)resp_hdr[2] << 8) | (uint16_t)resp_hdr[3]);\n"
             "    if (rbody_len < 45u || rbody_len > sizeof(rbody)) goto out;\n"
-            "    if (!fir3_recv_all(fd, rbody, (size_t)rbody_len)) goto out;\n"
+            "    if (!_vx_recv_all(fd, rbody, (size_t)rbody_len)) goto out;\n"
             "    close(fd); fd = -1;\n"
             "    size_t rct_len = (size_t)rbody_len - 44u;\n"
             "    memcpy(resp_aad, rsp_pfx, 5u);\n"
@@ -2754,24 +2768,22 @@ static int firl_write_fir3_runner_c(
             "    _fx_memzero(resp_hdr, sizeof(resp_hdr)); _fx_memzero(rbody, sizeof(rbody));\n"
             "    _fx_memzero(rpt, sizeof(rpt));\n"
             "    return ok;\n"
-            "}\n\n",
-            lease_host,
-            (unsigned)lease_port
+            "}\n\n"
         );
     } else {
         fprintf(f,
-            "static int fir3_hex_val(char c) {\n"
+            "static int _vx_hex_val(char c) {\n"
             "    if (c >= '0' && c <= '9') return c - '0';\n"
             "    if (c >= 'a' && c <= 'f') return c - 'a' + 10;\n"
             "    if (c >= 'A' && c <= 'F') return c - 'A' + 10;\n"
             "    return -1;\n"
             "}\n"
-            "static int fir3_obtain_key(uint8_t k_ext_out[32]) {\n"
+            "static int _vx_obtain_key(uint8_t k_ext_out[32]) {\n"
             "    const char *ek = getenv(\"FIR_EXEC_KEY\");\n"
             "    if (!ek || strlen(ek) != 64u) return 0;\n"
             "    for (int i = 0; i < 32; i++) {\n"
-            "        int hi = fir3_hex_val(ek[i * 2]);\n"
-            "        int lo = fir3_hex_val(ek[i * 2 + 1]);\n"
+            "        int hi = _vx_hex_val(ek[i * 2]);\n"
+            "        int lo = _vx_hex_val(ek[i * 2 + 1]);\n"
             "        if (hi < 0 || lo < 0) { _fx_memzero(k_ext_out, 32u); return 0; }\n"
             "        k_ext_out[i] = (uint8_t)((hi << 4) | lo);\n"
             "    }\n"
@@ -2786,11 +2798,11 @@ static int firl_write_fir3_runner_c(
         "        fir_raw_exit_group(9);\n"
         "    }\n"
         "    uint8_t k_bin[32];\n"
-        "    if (!fir3_obtain_key(k_bin)) {\n"
+        "    if (!_vx_obtain_key(k_bin)) {\n"
         "        _fx_memzero(k_bin, sizeof(k_bin));\n"
         "        return 5;\n"
         "    }\n"
-        "    size_t plen = sizeof(FIR3_CT);\n"
+        "    size_t plen = sizeof(_VX_CT);\n"
         "    size_t map_len = (plen + 4095u) & ~((size_t)4095u);\n"
         "    if (map_len == 0u) map_len = 4096u;\n"
         "    uint8_t *code = (uint8_t *)fir_raw_mmap(NULL, map_len, PROT_READ | PROT_WRITE,\n"
@@ -2799,8 +2811,8 @@ static int firl_write_fir3_runner_c(
         "        _fx_memzero(k_bin, sizeof(k_bin));\n"
         "        return 1;\n"
         "    }\n"
-        "    int dec_rc = _fx_aead_open(k_bin, FIR3_NONCE, FIR3_BIN_ID, 32u,\n"
-        "                               FIR3_CT, plen, FIR3_TAG, code);\n"
+        "    int dec_rc = _fx_aead_open(k_bin, _VX_NONCE, _VX_BIN_ID, 32u,\n"
+        "                               _VX_CT, plen, _VX_TAG, code);\n"
         "    _fx_memzero(k_bin, sizeof(k_bin));\n"
         "    if (dec_rc != 0) {\n"
         "        _fx_memzero(code, plen);\n"
@@ -2965,9 +2977,16 @@ static int firl_write_fir4_stream_runner_c(
         "    return 1;\n"
         "}\n"
         "static int fir4_stream_payload(uint8_t **code_out, size_t *plen_out, size_t *map_len_out) {\n"
-        "    static const uint8_t v3_lbl[16] = {\n"
-        "        'J','U','D','E','C','C','A','-','F','I','R','L','-','V','3',0\n"
-        "    };\n"
+        , lease_host, (unsigned)lease_port);
+    {
+        uint8_t _vl[16];
+        fir_var_link_v3_label(_vl);
+        fprintf(f,
+            "    static const uint8_t v3_lbl[16] = { %u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u };\n",
+            _vl[0],_vl[1],_vl[2],_vl[3],_vl[4],_vl[5],_vl[6],_vl[7],
+            _vl[8],_vl[9],_vl[10],_vl[11],_vl[12],_vl[13],_vl[14],_vl[15]);
+    }
+    fprintf(f,
         "    static const uint8_t req_pfx[5] = { 'F','3','R','E','Q' };\n"
         "    static const uint8_t rsp_pfx[5] = { 'F','4','R','S','P' };\n"
         "    *code_out = NULL; *plen_out = 0u; *map_len_out = 0u;\n"
@@ -3090,9 +3109,7 @@ static int firl_write_fir4_stream_runner_c(
         "        _fx_memzero(code, plen);\n"
         "        fir_raw_munmap(code, map_len);\n"
         "        return 1;\n"
-        "    }\n",
-        lease_host,
-        (unsigned)lease_port
+        "    }\n"
     );
     if (is_pic_polyvm) {
         fprintf(f,
@@ -3166,6 +3183,20 @@ static int firl_compile_native_payload(
     if (!src) return -1;
 
     firl_compute_bin_id(src, src_len, bin_id_out);
+
+    {
+        uint8_t *vsrc = NULL;
+        size_t vlen = 0u;
+        if (fir_variant_preprocess_surface(in_path, src, src_len, &vsrc, &vlen) != 0) {
+            free(src);
+            return -1;
+        }
+        if (vsrc) {
+            free(src);
+            src = vsrc;
+            src_len = vlen;
+        }
+    }
 
     int is_surface = firl_is_surface_ext(in_path);
     if (src_len >= 65535u && is_surface) {
@@ -4028,7 +4059,7 @@ static int cmd_build_fir(int argc, char **argv) {
                     goto cleanup;
                 }
             }
-            int wrc = fir_stream_write_bundle_ex(bundle_path, "FBN5", bin_id, k_bin, enclave_sign_key,
+            char _fbn_magic[4]; fir_var_magic_fbn(_fbn_magic); int wrc = fir_stream_write_bundle_ex(bundle_path, _fbn_magic, bin_id, k_bin, enclave_sign_key,
                                                  plain_code, plain_len,
                                                  meta_len > 0u ? meta_buf : NULL, meta_len);
             fir_2fa_memzero(meta_buf, sizeof(meta_buf));
@@ -4567,15 +4598,18 @@ static int cmd_firl_trace_watermark(int argc, char **argv) {
         }
     }
 
+    char _exp_fbn[4], _exp_fwm[4];
+    fir_var_magic_fbn(_exp_fbn);
+    fir_var_magic_fwm(_exp_fwm);
     int is_wasm = 0;
-    if (memcmp(hdr4, "FBN5", 4u) == 0) {
+    if (memcmp(hdr4, _exp_fbn, 4u) == 0) {
         is_wasm = 0;
-    } else if (memcmp(hdr4, "FWM5", 4u) == 0) {
+    } else if (memcmp(hdr4, _exp_fwm, 4u) == 0) {
         is_wasm = 1;
     } else {
         fprintf(stderr,
-                "firl-trace-watermark: bundle '%s' is not a v5 watermarked bundle (expected FBN5 or FWM5)\n",
-                bundle_path);
+                "firl-trace-watermark: bundle '%s' is not a v5 watermarked bundle for %s (expected %.4s or %.4s)\n",
+                bundle_path, FIR_VAR_NAME, _exp_fbn, _exp_fwm);
         exit_rc = 1;
         goto cleanup;
     }
@@ -4618,7 +4652,7 @@ static int cmd_firl_trace_watermark(int argc, char **argv) {
     static const char NATIVE_KBIN_DOM[19] = "JUDECCA-BIN-KEY-V3";
     static const char WASM_KBIN_DOM[20]   = "JUDECCA-WASM-BIN-V3";
     if (fir_stream_load_file(&store, bundle_path,
-                             is_wasm ? "FWM5" : "FBN5",
+                             is_wasm ? _exp_fwm : _exp_fbn,
                              master_key,
                              is_wasm ? WASM_KBIN_DOM : NATIVE_KBIN_DOM,
                              is_wasm ? sizeof(WASM_KBIN_DOM) : sizeof(NATIVE_KBIN_DOM),

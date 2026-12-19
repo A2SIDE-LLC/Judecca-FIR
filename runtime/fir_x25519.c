@@ -347,8 +347,9 @@ static void fir_hkdf_sha256(const uint8_t *ikm, size_t ikm_len,
 
 static void fir_aead_derive_subkeys(const uint8_t key[32], const uint8_t nonce[12],
                                     uint8_t enc_key[32], uint8_t mac_key[32]) {
-    static const uint8_t enc_label[20] = "JUDECCA-AEAD-ENC-V3";
-    static const uint8_t mac_label[20] = "JUDECCA-AEAD-MAC-V3";
+    uint8_t enc_label[20];
+    uint8_t mac_label[20];
+    fir_var_aead_labels(enc_label, mac_label);
     uint8_t msg[32];
 
     memcpy(msg, enc_label, 20u);
@@ -790,17 +791,7 @@ static int fir_emit_x25519_aead_c(FILE *fp) {
         "}\n"
         "\n",
 
-        "static void _fx_aead_subkeys(const uint8_t key[32], const uint8_t nonce[12],\n"
-        "                             uint8_t ek[32], uint8_t mk[32]) {\n"
-        "    static const uint8_t el[20] = \"JUDECCA-AEAD-ENC-V3\";\n"
-        "    static const uint8_t ml[20] = \"JUDECCA-AEAD-MAC-V3\";\n"
-        "    uint8_t msg[32];\n"
-        "    memcpy(msg, el, 20u); memcpy(msg + 20u, nonce, 12u);\n"
-        "    _fx_hmac_sha256(key, 32u, msg, 32u, ek);\n"
-        "    memcpy(msg, ml, 20u); memcpy(msg + 20u, nonce, 12u);\n"
-        "    _fx_hmac_sha256(key, 32u, msg, 32u, mk);\n"
-        "    _fx_memzero(msg, sizeof(msg));\n"
-        "}\n"
+        "__FIR_VAR_AEAD_SUBKEYS__"
         "static void _fx_aead_tag(const uint8_t mk[32], const uint8_t nonce[12],\n"
         "                         const uint8_t *aad, size_t aad_len,\n"
         "                         const uint8_t *ct, size_t ct_len, uint8_t tag[32]) {\n"
@@ -875,7 +866,30 @@ static int fir_emit_x25519_aead_c(FILE *fp) {
     };
 
     for (size_t i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
-        if (fputs(chunks[i], fp) == EOF) return -1;
+        const char *mk = strstr(chunks[i], "__FIR_VAR_AEAD_SUBKEYS__");
+        if (!mk) {
+            if (fputs(chunks[i], fp) == EOF) return -1;
+        } else {
+            size_t pre = (size_t)(mk - chunks[i]);
+            if (pre > 0u && fwrite(chunks[i], 1u, pre, fp) != pre) return -1;
+            uint8_t el[20], ml[20];
+            fir_var_aead_labels(el, ml);
+            fprintf(fp,
+                "static void _fx_aead_subkeys(const uint8_t key[32], const uint8_t nonce[12],\n"
+                "                             uint8_t ek[32], uint8_t mk[32]) {\n"
+                "    static const uint8_t el[20] = \"%s\";\n"
+                "    static const uint8_t ml[20] = \"%s\";\n"
+                "    uint8_t msg[32];\n"
+                "    memcpy(msg, el, 20u); memcpy(msg + 20u, nonce, 12u);\n"
+                "    _fx_hmac_sha256(key, 32u, msg, 32u, ek);\n"
+                "    memcpy(msg, ml, 20u); memcpy(msg + 20u, nonce, 12u);\n"
+                "    _fx_hmac_sha256(key, 32u, msg, 32u, mk);\n"
+                "    _fx_memzero(msg, sizeof(msg));\n"
+                "}\n",
+                (const char *)el, (const char *)ml);
+            const char *tail = mk + strlen("__FIR_VAR_AEAD_SUBKEYS__");
+            if (*tail && fputs(tail, fp) == EOF) return -1;
+        }
     }
     return ferror(fp) ? -1 : 0;
 }
@@ -1903,6 +1917,31 @@ static void fir_stream_store_free(FirStreamStore *st) {
     st->cap = 0u;
 }
 
+static void fir_stream_hdr_offsets(int is_v5, size_t *off_ver, size_t *off_bid,
+                                   size_t *off_nonce, size_t *off_ct) {
+    /* 6 disjoint 4-byte-aligned permutations of the 52-byte metadata block [4..56).
+     * perm 0 is 100% bit-compatible with stock v1.4.16. */
+    static const size_t PERM[6][4] = {
+        {  4u,  8u, 40u, 52u }, /* 0: ver(4), bid(32), nonce(12), ct(4) */
+        { 52u, 20u,  8u,  4u }, /* 1: ct(4), nonce(12), bid(32), ver(4) */
+        { 16u, 24u,  4u, 20u }, /* 2: nonce(12), ver(4), ct(4), bid(32) */
+        { 40u,  4u, 44u, 36u }, /* 3: bid(32), ct(4), ver(4), nonce(12) */
+        {  4u, 24u,  8u, 20u }, /* 4: ver(4), nonce(12), ct(4), bid(32) */
+        { 40u,  8u, 44u,  4u }  /* 5: ct(4), bid(32), ver(4), nonce(12) */
+    };
+#if FIR_VARIANT_ACTIVE
+    int p = is_v5 ? (((int)(FIR_VAR_HDR_PERM)) % 6) : 0;
+    if (p < 0) p = 0;
+#else
+    (void)is_v5;
+    int p = 0;
+#endif
+    *off_ver   = PERM[p][0];
+    *off_bid   = PERM[p][1];
+    *off_nonce = PERM[p][2];
+    *off_ct    = PERM[p][3];
+}
+
 FIR_X25519_MAYBE_UNUSED
 static int fir_stream_write_bundle_ex(
     const char *path,
@@ -1921,7 +1960,10 @@ static int fir_stream_write_bundle_ex(
     if (meta_len > FIR_STREAM_MAX_META) return -1;
     if (meta_len > 0u && !meta) return -1;
 
-    int is_v5 = (memcmp(magic, "FBN5", 4u) == 0 || memcmp(magic, "FWM5", 4u) == 0);
+    char _vfbn[4], _vfwm[4];
+    fir_var_magic_fbn(_vfbn);
+    fir_var_magic_fwm(_vfwm);
+    int is_v5 = (memcmp(magic, _vfbn, 4u) == 0 || memcmp(magic, _vfwm, 4u) == 0);
     if (!is_v5 && meta_len > 0u) return -1;
 
     uint8_t nonce[12];
@@ -1957,11 +1999,13 @@ static int fir_stream_write_bundle_ex(
         return -1;
     }
 
+    size_t _ov = 4u, _ob = 8u, _on = 40u, _oc = 52u;
+    fir_stream_hdr_offsets(is_v5, &_ov, &_ob, &_on, &_oc);
     memcpy(buf + 0u, magic, 4u);
-    fir_x25519_store_le32(buf + 4u, is_v5 ? FIR_STREAM_VERSION_V5 : FIR_STREAM_VERSION);
-    memcpy(buf + 8u, bin_id, 32u);
-    memcpy(buf + 40u, nonce, 12u);
-    fir_x25519_store_le32(buf + 52u, (uint32_t)plain_len);
+    fir_x25519_store_le32(buf + _ov, is_v5 ? FIR_STREAM_VERSION_V5 : FIR_STREAM_VERSION);
+    memcpy(buf + _ob, bin_id, 32u);
+    memcpy(buf + _on, nonce, 12u);
+    fir_x25519_store_le32(buf + _oc, (uint32_t)plain_len);
 
     uint8_t aad_v5[36];
     const uint8_t *aad_ptr = bin_id;
@@ -1989,7 +2033,9 @@ static int fir_stream_write_bundle_ex(
     }
 
     if (is_v5) {
-        fir_stream_compute_mac_domain(sign_key, FIR_STREAM_MAC_DOMAIN_V5, sizeof(FIR_STREAM_MAC_DOMAIN_V5),
+        char _dom5[25];
+        fir_var_stream_mac_domain_v5(_dom5);
+        fir_stream_compute_mac_domain(sign_key, _dom5, sizeof(_dom5),
                                       buf, prefix_len, buf + prefix_len);
     } else {
         fir_stream_compute_mac_domain(sign_key, FIR_STREAM_MAC_DOMAIN, sizeof(FIR_STREAM_MAC_DOMAIN),
@@ -2067,9 +2113,24 @@ static int fir_stream_load_file(
     }
     close(fd);
 
-    /* Determine accepted magic family (FBN4/FBN5 or FWM4/FWM5) */
+    /* Determine accepted magic family (variant custom magic when FIR_VARIANT_ACTIVE, else FBN4/FBN5 or FWM4/FWM5) */
     int file_is_v5 = 0;
     int magic_ok = 0;
+#if FIR_VARIANT_ACTIVE
+    {
+        char _vfbn[4], _vfwm[4];
+        fir_var_magic_fbn(_vfbn);
+        fir_var_magic_fwm(_vfwm);
+        if (memcmp(magic, _vfbn, 4u) == 0 || memcmp(magic, "FBN4", 4u) == 0 || memcmp(magic, "FBN5", 4u) == 0) {
+            if (memcmp(raw, _vfbn, 4u) == 0) { magic_ok = 1; file_is_v5 = 1; }
+        } else if (memcmp(magic, _vfwm, 4u) == 0 || memcmp(magic, "FWM4", 4u) == 0 || memcmp(magic, "FWM5", 4u) == 0) {
+            if (memcmp(raw, _vfwm, 4u) == 0) { magic_ok = 1; file_is_v5 = 1; }
+        } else if (memcmp(raw, magic, 4u) == 0) {
+            magic_ok = 1;
+            file_is_v5 = 1;
+        }
+    }
+#else
     if ((memcmp(magic, "FBN4", 4u) == 0 || memcmp(magic, "FBN5", 4u) == 0)) {
         if (memcmp(raw, "FBN4", 4u) == 0) { magic_ok = 1; file_is_v5 = 0; }
         else if (memcmp(raw, "FBN5", 4u) == 0) { magic_ok = 1; file_is_v5 = 1; }
@@ -2080,6 +2141,7 @@ static int fir_stream_load_file(
         magic_ok = 1;
         file_is_v5 = 0;
     }
+#endif
     if (!magic_ok) {
         fir_2fa_memzero(raw, file_len);
         free(raw);
@@ -2090,7 +2152,9 @@ static int fir_stream_load_file(
     size_t prefix_len = file_len - FIR_STREAM_MAC_LEN;
     uint8_t expected_mac[FIR_STREAM_MAC_LEN];
     if (file_is_v5) {
-        fir_stream_compute_mac_domain(sign_key, FIR_STREAM_MAC_DOMAIN_V5, sizeof(FIR_STREAM_MAC_DOMAIN_V5),
+        char _dom5[25];
+        fir_var_stream_mac_domain_v5(_dom5);
+        fir_stream_compute_mac_domain(sign_key, _dom5, sizeof(_dom5),
                                       raw, prefix_len, expected_mac);
     } else {
         fir_stream_compute_mac_domain(sign_key, FIR_STREAM_MAC_DOMAIN, sizeof(FIR_STREAM_MAC_DOMAIN),
@@ -2105,7 +2169,9 @@ static int fir_stream_load_file(
         return -1;
     }
 
-    uint32_t ver = fir_x25519_load_le32(raw + 4u);
+    size_t _ov = 4u, _ob = 8u, _on = 40u, _oc = 52u;
+    fir_stream_hdr_offsets(file_is_v5, &_ov, &_ob, &_on, &_oc);
+    uint32_t ver = fir_x25519_load_le32(raw + _ov);
     uint32_t expected_ver = file_is_v5 ? FIR_STREAM_VERSION_V5 : FIR_STREAM_VERSION;
     if (ver != expected_ver) {
         fir_2fa_memzero(raw, file_len);
@@ -2113,7 +2179,7 @@ static int fir_stream_load_file(
         return -1;
     }
 
-    uint32_t ct_len = fir_x25519_load_le32(raw + 52u);
+    uint32_t ct_len = fir_x25519_load_le32(raw + _oc);
     uint32_t max_ct = file_is_v5 ? FIR_STREAM_MAX_CT : FIR_STREAM_MAX_PAYLOAD;
     if (ct_len > max_ct ||
         (file_is_v5 && ct_len < 4u) ||
@@ -2127,8 +2193,8 @@ static int fir_stream_load_file(
     uint8_t bin_id[32];
     uint8_t nonce[12];
     memcpy(file_magic, raw + 0u, 4u);
-    memcpy(bin_id, raw + 8u, 32u);
-    memcpy(nonce, raw + 40u, 12u);
+    memcpy(bin_id, raw + _ob, 32u);
+    memcpy(nonce, raw + _on, 12u);
 
     /* Derive per-binary K_bin = HMAC-SHA256(master_key, kbin_domain || bin_id) */
     uint8_t kmsg[160];
