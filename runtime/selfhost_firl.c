@@ -3196,6 +3196,19 @@ static int firl_compile_native_payload(
             src = vsrc;
             src_len = vlen;
         }
+        uint8_t *dsrc = NULL;
+        size_t dlen = 0u;
+        FirSurfaceDiag sdiag;
+        if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, &sdiag) != 0) {
+            fir_surface_print_diag(in_path, &sdiag);
+            free(src);
+            return -1;
+        }
+        if (dsrc) {
+            free(src);
+            src = dsrc;
+            src_len = dlen;
+        }
     }
 
     int is_surface = firl_is_surface_ext(in_path);

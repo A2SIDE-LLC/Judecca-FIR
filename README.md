@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.5.1"><img alt="Release v1.5.1" src="https://img.shields.io/badge/release-v1.5.1-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.5.2"><img alt="Release v1.5.2" src="https://img.shields.io/badge/release-v1.5.2-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.5.1">v1.5.1 スタンドアロン・バイナリ</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.5.2">v1.5.2 スタンドアロン・バイナリ</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Variant-Forge.md">Variant Forge (<code>.jvar</code>)</a> ·
@@ -64,7 +64,7 @@
 - [内蔵ネイティブ・コンパイラ Studio（`judeccaFIR gui`）](#内蔵ネイティブコンパイラ-studiojudeccafir-gui)
 - [初心者向け対話型 TUI ウィザード（`judeccaFIR` / `judeccaFIR wizard`）](#初心者向け対話型-tui-ウィザードjudeccafir--judeccafir-wizard)
 - [実用グラフィックス・スタック（Vulkan 3D / OpenGL 3D パリティ / WASM 2D）](#実用グラフィックススタックvulkan-3d--opengl-3d-パリティ--wasm-2d)
-- [セキュリティ強化（`v1.4.0`–`v1.5.1`）](#セキュリティ強化v140v151)
+- [セキュリティ強化と言語リリース（`v1.4.0`–`v1.5.2`）](#セキュリティ強化と言語リリースv140v152)
 - [1つの IR、5つの相互変換可能な構文ティア](#1つの-ir5つの相互変換可能な構文ティア)
 - [コンパイラの仕組み（Rust 0% パイプライン）](#コンパイラの仕組みrust-0-パイプライン)
 - [再現可能な検証手順（Rust 不要）](#再現可能な検証手順rust-不要)
@@ -78,9 +78,9 @@
 
 ## Judecca FIR とは
 
-**Judecca FIR** は、**Judecca Variant Forge（`.jvar`）**・選択的関数仮想化（`--fir-only` / `--fir-exclude`）・シード分離ビルド・ユーザー別の構造固有コンパイラ鍛造（`--forge-seed`）・5 ティア構文・3 段階の正直なセキュリティ層を中心に設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.5.1`、**コンパイラコアは Rust 0%・LLVM 不使用**）です。*（注：ネイティブ Linux の `--fir` および `--with-stdlib` ビルドでは、コードを一時 C ファイル（`0600`）へローワリングし、システムの `cc`（GCC や Clang など）でコンパイル・リンクします。）*
+**Judecca FIR** は、実用的な `.jds` 表層言語（ゼロオーバーヘッド SROA による `struct`/`impl`、`enum`/`match`、スタック固定長配列 `N <= 64` ＆ 組み込み `bytes_*_u16` 動的バッファ、真の短絡評価 `&&`/`||`、`assert`、型認識 `print`、厳密な `E3001`/`E3002` ＆ `file:line:col` 診断）、**Judecca Variant Forge（`.jvar`）**・選択的関数仮想化（`--fir-only` / `--fir-exclude`）・シード分離ビルド・ユーザー別の構造固有コンパイラ鍛造（`--forge-seed`）・5 ティア構文・3 段階の正直なセキュリティ層を中心に設計された、スタンドアロンかつセルフホスティング対応のシステムプログラミング言語（`v1.5.2`、**コンパイラコアは Rust 0%・LLVM 不使用**）です。*（注：ネイティブ Linux の `--fir` および `--with-stdlib` ビルドでは、コードを一時 C ファイル（`0600`）へローワリングし、システムの `cc`（GCC や Clang など）でコンパイル・リンクします。）*
 
-> **作者にとっては快適かつ高速 — Variant Forge（Mode A ドロップイン `.jds` コンパイラ／VM 変種および Mode B 完全派生言語生成）でオープンソース特有の「無料設計図」の弱点を解消し、`v1.5.1` の高速化＆選択的保護（境界ラップ準同型ホット ALU による約 2.5× の変種ループ負荷解消、算術スーパーオペコード融合、オプトイン `--vm-fast`、および選択的 `--fir-only` / `--fir-exclude`）を備えつつ、脅威モデルに合わせて 3 層を選択できます：Tier 1 オフライン Poly-VM v4 + MBA v2 + 一方向定数比較、Tier 2 透かし入りエフェメラル・ストリーミング V5（`FBN5` Poly-VM PIC / `FWM5` X25519 WASM、128-bit Tardos 結託耐性電子透かし＆`firl-trace-watermark`）＆ `FIR3`、Tier 3 ネイティブ／WASM サーバー側 `--fir-enclave` RPC。**
+> **作者にとっては快適かつ高速 — 完成度の高い `.jds`（`v1.5.2` のゼロオーバーヘッド SROA `struct`/`impl`、`enum`/`match`、固定長配列 `N <= 64` ＋ 組み込み `bytes_*_u16`、真の短絡評価 `&&`/`||`、`assert(cond)`、型認識 `print`、厳密な `file:line:col`＋`E3001`/`E3002` 診断）で快適に記述でき、Variant Forge（Mode A ドロップイン `.jds` コンパイラ／VM 変種および Mode B 完全派生言語生成）でオープンソース特有の「無料設計図」の弱点を解消。さらにホットループとヘルパー多用処理も高速に維持しつつ（`v1.5.1` の境界ラップ準同型ホット ALU・算術スーパーオペコード・選択的 `--fir-only`/`--fir-exclude` に加え、`v1.5.2` の `--vm-fast` 保護下リーフヘルパー・インライン展開＆呼び出し `#0` 封印鍵スケジュールキャッシュ）、脅威モデルに合わせて 3 層を選択できます：Tier 1 オフライン Poly-VM v4 + MBA v2 + 一方向定数比較、Tier 2 透かし入りエフェメラル・ストリーミング V5（`FBN5` Poly-VM PIC / `FWM5` X25519 WASM、128-bit Tardos 結託耐性電子透かし＆`firl-trace-watermark`）＆ `FIR3`、Tier 3 ネイティブ／WASM サーバー側 `--fir-enclave` RPC。**
 
 従来のツールチェーンでは、常に厳しいトレードオフを迫られます。
 
@@ -88,7 +88,7 @@
 |---|---|---|---|
 | **通常のコンパイラ**（C / Rust / Go） | 快適 | ネイティブ基準 | ソースのコピーも直接の逆アセンブルも容易 |
 | **外部パッカー・難読化ツール** | 煩雑 | 低速・肥大化 | 固定スタブや同一パターンが全ユーザーのバイナリに共通する |
-| **Judecca FIR (`v1.5.1`)** | **Rust 風 `.jds`、AI 向け `.jai`、または独自の `.jvar` 派生方言** | **境界ラップ準同型ホット ALU（約 2.5× の変種ループ負荷を解消）、算術スーパーオペコード（`MUL_IMM`・`ADD_IMM_S`・`MOD_IMM`）＋分岐レス高速パス、オプトイン `--vm-fast` 事前デコード直接スレッド VM、選択的 `--fir-only` / `--fir-exclude`（ホットループは素のネイティブ C 速度・機密関数のみ完全 Poly-VM）／`233 B` WASM デコイ** | **Variant Forge（`.jvar` Mode A + Mode B：4 種の VM トポロジ `T0`–`T3`、4..8 段の合成符号化代数 `wrap_chain`、3 種の一方向ハッシュファミリ＋2..8 回のカスタムミックスラウンド、4 種のバイトコード・フレーミング、独自ワイヤ／コンテナ・マジック＆出力バイナリ内 `Judecca`/`FIR` 文字列 `0` 件 — オープンソースをクローズドソースのブラインド解析水準へ引き上げ）＋ `--forge-seed` ＋シード別 `.j9` デコイ＋正直な 3 層：Tier 1 オフライン Poly-VM v4 + MBA v2（`--fir`、任意 `--wrap-every-op`）、Tier 2 鍵ゼロ `FIR3`/透かし入りストリーミング V5（`FBN5`/`FWM5`、X25519＋128-bit Tardos 結託耐性電子透かし）、Tier 3 ネイティブ＆WASM `--fir-enclave`（クライアント内機密コード `0 B`）** |
+| **Judecca FIR (`v1.5.2`)** | **実用 Rust 風 `.jds`（`struct`/`impl` SROA・`enum`/`match`・固定長配列 `N <= 64`・`bytes_*_u16`・厳密 `E3001`/`E3002`）、AI 向け `.jai`、または独自の `.jvar` 派生方言** | **境界ラップ準同型ホット ALU（約 2.5× の変種ループ負荷を解消）、算術スーパーオペコード（`MUL_IMM`・`ADD_IMM_S`・`MOD_IMM`）＋分岐レス高速パス、オプトイン `--vm-fast` 事前デコード直接スレッド VM（`v1.5.2` 保護下リーフヘルパー・インライン展開＆呼び出し `#0` 封印鍵スケジュールキャッシュ付き）、選択的 `--fir-only` / `--fir-exclude`（ホットループは素のネイティブ C 速度・機密関数のみ完全 Poly-VM）／`233 B` WASM デコイ** | **Variant Forge（`.jvar` Mode A + Mode B：4 種の VM トポロジ `T0`–`T3`、4..8 段の合成符号化代数 `wrap_chain`、3 種の一方向ハッシュファミリ＋2..8 回のカスタムミックスラウンド、4 種のバイトコード・フレーミング、独自ワイヤ／コンテナ・マジック＆出力バイナリ内 `Judecca`/`FIR` 文字列 `0` 件 — オープンソースをクローズドソースのブラインド解析水準へ引き上げ）＋ `--forge-seed` ＋シード別 `.j9` デコイ＋正直な 3 層：Tier 1 オフライン Poly-VM v4 + MBA v2（`--fir`、任意 `--wrap-every-op`）、Tier 2 鍵ゼロ `FIR3`/透かし入りストリーミング V5（`FBN5`/`FWM5`、X25519＋128-bit Tardos 結託耐性電子透かし）、Tier 3 ネイティブ＆WASM `--fir-enclave`（クライアント内機密コード `0 B`）** |
 
 ---
 
@@ -114,15 +114,15 @@
 
 1. **F — Forge（`FIRF1`, Personal Forge, `--forge-seed` & Variant Forge）**
    - **再現可能な公式リリース**：`--forge-seed` や `--variant` なしでビルドされた公式リリースバイナリは、誰もが公開 SHA-256 を検証できるよう **全ユーザーで 100% ビット同一（`B1 == B2`）** を維持します。
-   - **Judecca Variant Forge（`.jvar` Mode A + Mode B、`v1.5.0` 導入・`v1.5.1` 高速化）**：各ユーザーが非公開 `0600` の宣言的 `.jvar` ブループリント（`variant-init`、シェル実行ゼロ・C コード注入ゼロ）から独自の構造を持つコンパイラ／VM／派生言語を生成できるようにし、オープンソース特有の「無料設計図」の弱点を解消して **クローズドソースのブラインド解析水準** へ引き上げます（ご自身の `.jvar` に対する `B1 == B2` 不動点再現性もそのまま検証します）：
+   - **Judecca Variant Forge（`.jvar` Mode A + Mode B、`v1.5.0` 導入・`v1.5.1`–`v1.5.2` 高速化）**：各ユーザーが非公開 `0600` の宣言的 `.jvar` ブループリント（`variant-init`、シェル実行ゼロ・C コード注入ゼロ）から独自の構造を持つコンパイラ／VM／派生言語を生成できるようにし、オープンソース特有の「無料設計図」の弱点を解消して **クローズドソースのブラインド解析水準** へ引き上げます（ご自身の `.jvar` に対する `B1 == B2` 不動点再現性もそのまま検証します）：
      - **Mode A（ドロップイン `.jds` セキュリティ変種）**：`judeccaFIR selfc build-standalone ./my_compiler --variant my_secret.jvar` は既存の `.jds`/`.jjs` ソースを 100% 互換のまま保ちつつ、**4 種の VM ディスパッチ・トポロジ**（`T0` computed-goto、`T1` 難読化アフィン switch ステートマシン、`T2` 2 段分割テーブル・スレッドディスパッチ、`T3` TOS レジスタキャッシュ型ハイブリッド VM — すべてスーパーオペコード・VM 内部符号化済み自己再帰・コールド `_fv_guard_*` を維持）、**4..8 段の合成符号化代数**（`wrap_chain`：`rotl`、`rotr`、`add`、`xor`、`odd-mul`、`xorshift`、`bswap`、`half-feistel` を組み合わせ自動数学的逆変換を生成 — `v1.5.1` ではバイトコード定数・エントリ／リターン ABI・比較オペランド・関数間境界で `wrap_chain` を維持しつつ、ホットなスタック／ローカル ALU は準同型アフィン `E(v)` のまま保ち約 2.5× の変種ループ負荷を解消；`--wrap-every-op` で全 ALU ラップに戻すことも可能）、**3 種の暗号的一方向ハッシュファミリ＋2..8 回のカスタム `.jvar` ミックスラウンド**（`H0` 64 ラウンド Custom-IV SHA-256、`H1` 12 ラウンド Custom-IV BLAKE2s-256、`H2` 20 ラウンド Custom-IV ChaCha/ARX Davies-Meyer — 128-bit ダイジェスト、標準暗号定数ゼロ）、**4 種のバイトコード・フレーミングモード（`bc_framing` `0..3`）**、および `FBN5`/`FWM5`/`FIR3`/`.j9` ドメインを置換する **カスタムワイヤ／コンテナ・マジック＋ヘッダフィールド順列（`hdr_perm` `0..5`）** を焼き込み、変種出力バイナリ内の `Judecca`/`FIR` 文字列を **`0` 件** にします。
      - **Mode B（完全派生言語／方言生成）**：`judeccaFIR spawn-variant --variant my_secret.jvar --name nova --ext .nv --dialect auto --out-dir ./nova-lang` により、スタンドアロン `B1 == B2` セルフホスティング派生コンパイラ（`libc.so.6` のみ依存）＋独立した自己再ビルド可能ソースツリー（`./nova-lang/src/`）＋スターターサンプル（`hello.nv`）＋コメント・文字列認識マイグレータ（`./nova-lang/nova migrate app.jds -o app.nv [--reverse]`）を一括生成します。字句解析段階のキーワード対応付け（`strict_dialect = 1` 既定で標準 `.jds` を拒否、`--compat-jds` 任意許可）により、ネイティブ・Poly-VM・WASM・Tier 2 Tardos ストリーミング・Tier 3 エンクレーブ・OpenGL/Vulkan・LSP・TUI・ネイティブ Studio GUI がすべて派生言語のまま動作します。
      - *正直なセキュリティ境界：*Variant Forge は公開ソース設計図による攻撃者の優位を取り除きクローズドソースのブラインド解析水準まで引き上げますが、攻撃者 CPU 上でのローカル RAM 動的解析や極小ドメイン（8-bit、例：`u8 == 173`）総当たりは物理的・暗号学的限界として残ります。漏洩元の追跡やクライアント RAM への機密コード非配置が必要な場合は **Tier 2 128-bit Tardos 結託耐性電子透かし** と **Tier 3 `--fir-enclave`** を併用してください。詳細は [Judecca Variant Forge](docs/Variant-Forge.md) をご覧ください。
-   - **構造固有プライベートコンパイラ（`v1.4.12`–`v1.5.1` `--forge-seed` 手続き的パイプライン合成）**：`judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]` で自分専用の `my_judeccaFIR` を鍛造すると、コンパイル時の構造プロファイルがバイナリ本体へ直接焼き込まれます（ご自身のシードに対する `B1 == B2` 不動点再現性もそのまま検証します）。手続き的パイプライン合成では、**6 種の全単射プリミティブ**（`rotl`、`xor`、`add`、自己逆元 `x^=(x>>S)`、`bswap64`、厳密逆元付き奇数 `mul`）から合成する **4 段可逆スタックラッパー（`WRAP`/`UNWRAP`）**、**`_fv_owh128` 128-bit カスタム IV SHA-256 一方向定数比較用の独自 IV ＆マスク済みラウンド定数**（標準 SHA-256 シグネチャゼロ）、および **シード別に変化するスーパーオペコードマスク＆オペランド配置** をコンパイル時に合成します（バイトコードストリーム復号 `F0`–`F3`、MBA 代数恒等式 `F0`–`F3`、`g_fir_ok_seal` 導出式＋直接 syscall アンチデバッグ順列 `P0`–`P5`、WASM 定数分割 `F0`–`F2`、および **`.j9` / `forge-bind` のコンパイラ・ドメイン結合** も維持：`my_judeccaFIR` で封印した `.j9` は `.j9` と `--seed` の両方が漏洩しても `my_judeccaFIR` 以外では静かにデコイを実行；`--standard-domain` で解除可）。`--version` には非秘密の公開 Forge フィンガープリント（`judeccaFIR 1.5.1 (forge=<8-hex>, synth=W4H128, ...)`）が表示されます。鍛造した `my_judeccaFIR` や `--variant` バイナリは構造定数を内包するため、**非公開ビルドツール**として扱い公開しないでください。
+   - **構造固有プライベートコンパイラ（`v1.4.12`–`v1.5.2` `--forge-seed` 手続き的パイプライン合成）**：`judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]` で自分専用の `my_judeccaFIR` を鍛造すると、コンパイル時の構造プロファイルがバイナリ本体へ直接焼き込まれます（ご自身のシードに対する `B1 == B2` 不動点再現性もそのまま検証します）。手続き的パイプライン合成では、**6 種の全単射プリミティブ**（`rotl`、`xor`、`add`、自己逆元 `x^=(x>>S)`、`bswap64`、厳密逆元付き奇数 `mul`）から合成する **4 段可逆スタックラッパー（`WRAP`/`UNWRAP`）**、**`_fv_owh128` 128-bit カスタム IV SHA-256 一方向定数比較用の独自 IV ＆マスク済みラウンド定数**（標準 SHA-256 シグネチャゼロ）、および **シード別に変化するスーパーオペコードマスク＆オペランド配置** をコンパイル時に合成します（バイトコードストリーム復号 `F0`–`F3`、MBA 代数恒等式 `F0`–`F3`、`g_fir_ok_seal` 導出式＋直接 syscall アンチデバッグ順列 `P0`–`P5`、WASM 定数分割 `F0`–`F2`、および **`.j9` / `forge-bind` のコンパイラ・ドメイン結合** も維持：`my_judeccaFIR` で封印した `.j9` は `.j9` と `--seed` の両方が漏洩しても `my_judeccaFIR` 以外では静かにデコイを実行；`--standard-domain` で解除可）。`--version` には非秘密の公開 Forge フィンガープリント（`judeccaFIR 1.5.2 (forge=<8-hex>, synth=W4H128, ...)`）が表示されます。鍛造した `my_judeccaFIR` や `--variant` バイナリは構造定数を内包するため、**非公開ビルドツール**として扱い公開しないでください。
    - `forge-seal`（`v1.4.3` では FNV-1a に代わり **鍵付き HMAC-SHA256** のナンスを使用）でソースコードを封印すると、本来のロジックは **Speck128-CTR + 64-bit MAC** で暗号化されて不可視の Unicode 異体字セレクタ（`U+FE00..U+FE0F`）内に格納され、表面には完全に有効で実行可能な**デコイプログラム**が平文で配置されます。
    - **正しいシード（およびドメイン結合時は同一の鍛造コンパイラ）がある場合**、`build` と `run` は `.j9` を自動で開封し、MAC を検証して静かに本来のコード（`77`）を実行します。**シードやコンパイラが不一致の場合**はクラッシュや警告を出さず、静かにデコイ（`13`）をビルド・実行します。
 2. **I — Isolated（3 段階・正直なセキュリティ層）**
-   - **Tier 1 — オフライン強化（`--fir` / `--fir --shield=max` / `--with-stdlib --fir` ＋ `v1.5.1` `--fir-only` / `--fir-exclude` / `--vm-fast` / `--wrap-every-op`）**：**強化ポリモーフィック VM v4 + MBA v2**（`v1.4.11` 強化、`v1.4.13` 再帰高速パス、`v1.4.14` VM 内部符号化済み自己再帰、`v1.4.15` 手続き的合成＋スーパーオペコード融合、`v1.4.16` 真の一方向 128-bit 定数比較、そして **`v1.5.1` 高速化＆選択的仮想化**）を採用しています。関数別独立鍵 `HMAC-SHA256(seed, src_hash || fn_id)`、64 スロット乱択 ISA 内の **スーパーオペコード融合**（`v1.5.1` 常時 ON の算術スーパーオペコード `MUL_IMM`・`ADD_IMM_S`・`MOD_IMM`＋検証済み分岐レス二項高速パス（セキュリティ低下ゼロ）に加え、`loc = loc + 1`、`loc +/- CONST`、`if loc <= CONST`、`while loc_a < loc_b`）、**ループ認識型の暗号化 `.rodata` ストリーム復号**、**真の一方向 128-bit 定数比較（`_fv_owh128`）**、**VM 内部の符号化済み自己再帰**（深さ `64` まで `_fr_pc`/`_fr_loc`/`_fr_lp`）、**直接インライン x86-64 システムコール**、**境界ラップ準同型ホット ALU**（`v1.5.1` 既定 ON：Variant Forge の 4..8 段 `wrap_chain` をバイトコード定数・エントリ／リターン ABI・比較オペランド・関数間境界に保ちつつホットなスタック／ローカル ALU は準同型アフィン `E(v) = (v * A + B) mod 2^64` のまま維持して `_st[]`/`_loc[]` に平文を残さず約 2.5× の変種ループ負荷を解消；全 ALU ラップが必要な場合は `--wrap-every-op` を指定）、**エフェメラル事前デコード直接スレッド VM**（`--vm-fast` / `FIR_VM_FAST=1`：ループ・再帰関数のバイトコードをトップレベル突入時に 1 度だけスタック局所テーブルへ復号し、暗号化即値 `E(c)` とマスク済みハンドラ・ディスパッチで実行、終了時に `memzero` 消去しつつ `_fv_owh128` とコールド直接 syscall `_fv_guard_*` を維持）、**選択的関数仮想化**（`--fir-only <fn1,fn2,...>` および `--fir-exclude <fn1,fn2,...>`：重い演算／描画ループを素のネイティブ C 速度で動かし、機密・ライセンス・アンチチート関数だけを同一バイナリ内で完全 Poly-VM＋Variant Forge に収容；存在しない関数名の厳格なタイポ拒否と空シールド防止を内蔵）、オフセット結合非線形即値＋`_ret_ok` センチネル、非ゼロ整合シール `g_fir_ok_seal`＋コールドガード `_fv_guard_*`、二重 MBA エイリアス、`FPVM_STR` & `FPVM_HOSTCALL`（`galaga.jds` 全 7/7 関数）を備えます。*正直な脅威モデル：*高エントロピー 64-bit 定数比較は逆コンパイル済み C からでも代数・SMT 逆算を遮断します（`2^64` 探索）が、`u8 == 173` のような極小 8-bit 入力は 256 通り総当たり可能です。`--vm-fast` は定数を `E(c)` に保ちハンドラポインタをマスク＆終了時消去する一方、関数実行中はスタック上に一時的な事前デコード・フレームが存在します。また `--fir-only` / `--fir-exclude` で除外された関数は通常のネイティブ機械語で実行され、オフライン自己完結バイナリ自体は十分な時間と計算資源があれば原理的に解析可能です — 機密ロジックをクライアント RAM に一切載せてはならない場合は `--fir-enclave` を使用してください。
+   - **Tier 1 — オフライン強化（`--fir` / `--fir --shield=max` / `--with-stdlib --fir` ＋ `v1.5.1` `--fir-only` / `--fir-exclude` / `--vm-fast` / `--wrap-every-op`）**：**強化ポリモーフィック VM v4 + MBA v2**（`v1.4.11` 強化、`v1.4.13` 再帰高速パス、`v1.4.14` VM 内部符号化済み自己再帰、`v1.4.15` 手続き的合成＋スーパーオペコード融合、`v1.4.16` 真の一方向 128-bit 定数比較、そして **`v1.5.1` 高速化＆選択的仮想化**）を採用しています。関数別独立鍵 `HMAC-SHA256(seed, src_hash || fn_id)`、64 スロット乱択 ISA 内の **スーパーオペコード融合**（`v1.5.1` 常時 ON の算術スーパーオペコード `MUL_IMM`・`ADD_IMM_S`・`MOD_IMM`＋検証済み分岐レス二項高速パス（セキュリティ低下ゼロ）に加え、`loc = loc + 1`、`loc +/- CONST`、`if loc <= CONST`、`while loc_a < loc_b`）、**ループ認識型の暗号化 `.rodata` ストリーム復号**、**真の一方向 128-bit 定数比較（`_fv_owh128`）**、**VM 内部の符号化済み自己再帰**（深さ `64` まで `_fr_pc`/`_fr_loc`/`_fr_lp`）、**直接インライン x86-64 システムコール**、**境界ラップ準同型ホット ALU**（`v1.5.1` 既定 ON：Variant Forge の 4..8 段 `wrap_chain` をバイトコード定数・エントリ／リターン ABI・比較オペランド・関数間境界に保ちつつホットなスタック／ローカル ALU は準同型アフィン `E(v) = (v * A + B) mod 2^64` のまま維持して `_st[]`/`_loc[]` に平文を残さず約 2.5× の変種ループ負荷を解消；全 ALU ラップが必要な場合は `--wrap-every-op` を指定）、**エフェメラル事前デコード直接スレッド VM**（`--vm-fast` / `FIR_VM_FAST=1`：ループ・再帰関数のバイトコードをトップレベル突入時に 1 度だけスタック局所テーブルへ復号し、暗号化即値 `E(c)` とマスク済みハンドラ・ディスパッチで実行、終了時に `memzero` 消去しつつ `_fv_owh128` とコールド直接 syscall `_fv_guard_*` を維持；`v1.5.2` ではさらに、小さな純粋保護ヘルパー関数を暗号化 Poly-VM バイトコード内の呼び出し元へ自動融合する**保護下リーフヘルパー・インライン展開**と、呼び出し `#0` で関数別アフィン鍵を封印キャッシュする**封印鍵スケジュールキャッシュ**を追加し、関数を除外したり保護を弱めたりすることなく固定小数点マンデルブロ集合のようなヘルパー多用ワークロードを大幅に高速化）、**選択的関数仮想化**（`--fir-only <fn1,fn2,...>` および `--fir-exclude <fn1,fn2,...>`：重い演算／描画ループを素のネイティブ C 速度で動かし、機密・ライセンス・アンチチート関数だけを同一バイナリ内で完全 Poly-VM＋Variant Forge に収容；存在しない関数名の厳格なタイポ拒否と空シールド防止を内蔵）、オフセット結合非線形即値＋`_ret_ok` センチネル、非ゼロ整合シール `g_fir_ok_seal`＋コールドガード `_fv_guard_*`、二重 MBA エイリアス、`FPVM_STR` & `FPVM_HOSTCALL`（`galaga.jds` 全 7/7 関数）を備えます。*正直な脅威モデル：*高エントロピー 64-bit 定数比較は逆コンパイル済み C からでも代数・SMT 逆算を遮断します（`2^64` 探索）が、`u8 == 173` のような極小 8-bit 入力は 256 通り総当たり可能です。`--vm-fast` は定数を `E(c)` に保ちハンドラポインタをマスク＆終了時消去する一方、関数実行中はスタック上に一時的な事前デコード・フレームが存在します。また `--fir-only` / `--fir-exclude` で除外された関数は通常のネイティブ機械語で実行され、オフライン自己完結バイナリ自体は十分な時間と計算資源があれば原理的に解析可能です — 機密ロジックをクライアント RAM に一切載せてはならない場合は `--fir-enclave` を使用してください。
    - **Tier 2 — 外部鍵 & 透かし入りエフェメラル・ストリーミング V5（`--fir --external-key`、`--fir --fir-lease`、WASM `--fir-shield`）**：**クライアントバイナリおよびブラウザ配信ファイル内に復号鍵バイトを 1 バイトも含めず、静的鍵 `K_bin` はサーバー外へ一切出ません。ストリーミング V5（`v1.4.11` 導入、`v1.4.16` で 128-bit Tardos 結託耐性フィンガープリントへ強化）では顧客ごとの結託耐性ライブ透かし（`firl-trace-watermark`）を埋め込みます。**
      - ネイティブ `--external-key` は **`FIR3` AEAD**（SHA-256 CTR + Encrypt-then-MAC `HMAC-SHA256`）を使用し、バイナリ固有の導出鍵 `FIR_EXEC_KEY` = `K_ext = HMAC-SHA256(key, "JUDECCA-EXT-KEY-V3\0" || bin_id)` のみを出力・要求します。`v1.4.11` より **`--key-out <path>`（`0600`）が既定で必須**となりました（`--print-key-unsafe` を明示しない限り秘密鍵を `stderr` へ出力しません）。
      - ネイティブ `--fir-lease` + `firl-serve` V5 はサーバー側ホストの署名付き `.firbin` バンドル（`FBN5`）を生成し、配信ペイロードは平文 x86-64 ではなく独立 PIC **Poly-VM v4** バイナリになりました（`_fv_owh128` 一方向定数比較とスーパーオペコード融合も適用）。ランナーは直接インライン・システムコール（`mmap`/`mprotect`/`munmap`＋アンチデバッグ）で実行し（`op=0x03`、`F4` フレーミング；静的鍵リース `op=0x01` は `--allow-static-key-lease` 未指定時は既定で無効）、**`v1.4.16`** では `firl-serve` が暗号化 Poly-VM バイトコード内へ識別不能な二重オペコード変種（`ADD`/`ADD_B`、`XOR`/`XOR_B`、`SUB`/`SUB_B`）による **128 ビット Tardos 結託耐性フィンガープリント**（ライブ `wm_bc_mask` 再マスク併用）を刻印します。2 名の結託顧客（Alice＋Bob）がコピーを差分比較して異なるバイトをすべて消去・撹乱しても、実行可能性を保つ限り約 64 か所の一致ビットが生存し、`firl-trace-watermark` が整数 Z スコア（`Z >= +3.80σ`、`libm` 不使用、無実ユーザーの誤告発ゼロ）で結託者双方を特定します。`--user-tokens-file` の `bin_id` 拘束トークン（`<user>:<token>@<bin_id>` / `@*` / `--allow-unbound-tokens`）による即時失効と `firl-keygen` も継続提供します。
@@ -156,8 +156,8 @@ Judecca FIR は、3つの技術的な問いから生まれました。
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.5.1/judeccaFIR-v1.5.1-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.5.1-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.5.2/judeccaFIR-v1.5.2-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.5.2-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -232,7 +232,7 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
 
 ---
 
-## セキュリティ強化（`v1.4.0`–`v1.5.1`）
+## セキュリティ強化と言語リリース（`v1.4.0`–`v1.5.2`）
 
 - **ローカル GUI 専用の 2FA 承認**: 承認はネイティブ Studio のローカルボタン操作のみに限定され、HTTP `/approve` と `/deny` は無効化（`403`）されています。
 - **リクエスト & CSRF 保護**: ローカル Studio エンドポイントで厳格な `Host` / `Origin` 検証、`Sec-Fetch-Site` 拒否、CSRF 対策を適用します。
@@ -313,6 +313,18 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
   - **エフェメラル事前デコード直接スレッド VM（`--vm-fast` / `FIR_VM_FAST=1`）**：ループ・再帰関数のバイトコードをトップレベル突入時に 1 度だけスタック局所テーブルへ復号し、暗号化即値 `E(c)` とマスク済みハンドラ・ディスパッチで高速実行、終了時に `memzero` で消去しつつ `_fv_owh128` とコールド直接 syscall `_fv_guard_*` を維持します。*（正直なトレードオフ：定数は暗号化 `E(c)` のまま維持され、ハンドラポインタもマスク＆終了時消去されますが、関数実行中はスタック上に一時的な事前デコード・フレームが存在します。）*
   - **算術スーパーオペコード融合（`MUL_IMM`・`ADD_IMM_S`・`MOD_IMM`）＆ 検証済み分岐レス二項高速パス（常時 ON）**：頻出の即値算術パターンを乱択 ISA 内で融合し、検証済み分岐レス高速パスで二項演算を処理することで、**セキュリティ低下ゼロ**のまま算術ループのディスパッチ回数を削減します。
   - **選択的関数仮想化（`--fir-only <fn1,fn2,...>` & `--fir-exclude <fn1,fn2,...>`）**：重い計算・描画ループを素のネイティブ C 速度で動かしながら、指定した機密・ライセンス・アンチチート関数だけを同一バイナリ内で完全 Poly-VM＋Variant Forge 保護下に置きます。存在しない関数名を即座にエラーとする **厳格なタイポ拒否** と、保護対象が空になることを防ぐ **空シールド防止** を内蔵します。*（正直なトレードオフ：除外された関数は通常のネイティブ機械語でコンパイルされるため、機密ロジックは必ず保護対象セットまたは Tier 3 `--fir-enclave` に含めてください。）*
+- **`v1.5.2` `.jds` 表層言語の完全化・厳密な意味診断＆ `--vm-fast` 保護下リーフヘルパー・インライン展開**:
+  - **`.jds` 表層言語の完全化（`runtime/fir_surface_desugar.c`）**:
+    - **`struct` & `impl` メソッド**：ゼロオーバーヘッド SROA（集約体のスカラー置換）により `self`・フィールド参照／書き換え・末尾カンマに対応（`word u64`・`word u8`・ネイティブ・`--fir`・`--vm-fast`・Variant Forge のすべてで動作）。
+    - **`enum`（`S::B` & `S.B`）& `match`**：式形式および文形式の双方に対応し、`_` ワイルドカード、`|` マルチパターン、末尾カンマ、判定対象の単一評価（single-eval scrutinee）を保証。
+    - **固定長配列＆組み込み動的バイトバッファ**：スタック上でスカラー展開される境界安全な固定長配列（`let mut a = [0; 8];`、`let a: [word; 4] = [1, 2, 3, 4];`、`a[i]`、`a[i] = v`、`a.len()`、最大 `N <= 64`）に加え、`--with-stdlib` なしでも動作する組み込み動的バッファ `bytes_new_u16` / `bytes_get_u16` / `bytes_set_u16` / `bytes_len_u16` を提供。
+    - **真の短絡評価 `&&` / `||`・`assert(cond)`・型認識 `print(...)`**：`&&`/`||` が短絡した場合は右辺を一切評価しません。`assert(cond)` は偽のとき失敗行を `stderr` へ出力して非ゼロ終了（ネイティブ＆`--fir` 対応）。`print("hello")` は文字列そのもの（`hello`）を、`print(n)` は整数値を出力します。
+    - **正確な整数セマンティクス**：`word u64` は符号なし 64-bit ラップアラウンド演算（`word u8` は符号なし 8-bit ラップアラウンド）であり、0 除算・0 剰余は安全に `0` を返します（`7 / 0 == 0`）。
+  - **厳密な意味診断（`check` + `build` + `run`）**:
+    - **正確な `file:line:col` 構文エラー位置**（従来の汎用メッセージ `1:1: surface normalization failed` を置換）。
+    - **厳密な呼び出し引数個数チェック（`E3001`）**：`fn add(a, b)` に対する `add(1)` のような引数不一致を `check` と `build` の双方で検出。
+    - **厳密な静的スコープ未定義変数チェック（`E3002`）**：未定義識別子（例：`nope`）を C コード生成前の `check` 段階で検出。
+  - **`--vm-fast` 保護下リーフヘルパー・インライン展開＆封印鍵スケジュールキャッシュ**：小さな純粋保護ヘルパー関数を暗号化 Poly-VM バイトコード内の保護された呼び出し元へ自動融合し、呼び出し `#0` で関数別アフィン鍵を封印キャッシュします。関数を除外したり保護を弱めたりすることなく、固定小数点マンデルブロ集合のようなヘルパー多用ワークロードをフル `--fir --vm-fast` のまま大幅に高速化します。
 
 ---
 
@@ -339,7 +351,7 @@ flowchart LR
   F -->|"不一致シード"| D["表面デコイを実行<br/>(エラー無し)"]
   S --> B1["Linux ELF64<br/>object.jud"]
   S --> B2["Windows PE32+ .exe<br/>fir_pe_self.jud (実験的)"]
-  S --> B3["3 層セキュリティ & Variant Forge (v1.5.1)<br/>Poly-VM v4 (T0–T3 · 選択的仮想化) · Stream V5 · Enclave"]
+  S --> B3["3 層セキュリティ & Variant Forge (v1.5.2)<br/>Poly-VM v4 (T0–T3 · 選択的仮想化 · --vm-fast) · Stream V5 · Enclave"]
   S --> B4["Stdlib 24 Hostcalls<br/>f64 · FS · TCP · GUI"]
 ```
 
@@ -347,15 +359,15 @@ flowchart LR
 
 ## 再現可能な検証手順（Rust 不要）
 
-### 1. `v1.5.1` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
+### 1. `v1.5.2` スタンドアロン・コンパイラをダウンロード（依存は `libc.so.6` のみ）
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.5.1/judeccaFIR-v1.5.1-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.5.1/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.5.2/judeccaFIR-v1.5.2-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.5.2/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.5.1-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.5.1
+tar -xzf judeccaFIR-v1.5.2-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.5.2
 ```
 
 ### 2. プライベート変種生成（`.jvar` Mode A / Mode B）・鍛造（`--forge-seed`）& Personal Forge 分離を実証
@@ -373,7 +385,7 @@ tar -xzf judeccaFIR-v1.5.1-linux-x86_64.tar.gz
 # または軽量な --forge-seed 手続き的合成を使用（※ ./my_judeccaFIR は公開しないこと）
 ./judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed auto --key-out my_forge.seed
 ./my_judeccaFIR --version
-# -> judeccaFIR 1.5.1 (forge=<8-hex>, synth=W4H128, ...)
+# -> judeccaFIR 1.5.2 (forge=<8-hex>, synth=W4H128, ...)
 
 printf '%%u8;\n:main<> -> word { 77; };\n' > /tmp/real.jud
 printf '%%u8;\n:main<> -> word { 13; };\n' > /tmp/decoy.jud
@@ -393,7 +405,7 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 ./judeccaFIR build app.jds --fir --shield=max --seed "$SEED_A" -o app_tier1_max
 ./judeccaFIR build examples/galaga.jds --with-stdlib --fir -o galaga_tier1
 
-# Tier 1 (v1.5.1) — 選択的関数仮想化・オプトイン --vm-fast・オプトイン厳格 --wrap-every-op
+# Tier 1 (v1.5.1–v1.5.2) — 選択的関数仮想化・オプトイン --vm-fast（v1.5.2 リーフヘルパー・インライン展開＆封印鍵キャッシュ対応）・--wrap-every-op
 ./judeccaFIR build app.jds --fir --fir-only check_license,verify_key -o app_selective
 ./judeccaFIR build app.jds --fir --fir-exclude render_frame,physics_step -o app_fast_render
 ./judeccaFIR build app.jds --fir --vm-fast -o app_vm_fast
@@ -426,7 +438,7 @@ FIR_USER_TOKEN="<user-token>" ./app_leased
 ```bash
 make selfhost   # compiler-self/*.jud から ./judeccaFIR を再ビルド (B1 == B2)
 sha256sum ./judeccaFIR
-# -> 878adaf59fcccdb9595ebf6f365530e7dc5524b9168e08f75ac714ad2187912d
+# -> 7d9c9f601aa740a3cba10706db2c610c33e006ef903ebb6abebc18e406231087
 make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 ```
 
@@ -450,27 +462,27 @@ make test       # rustc/cargo 呼び出し 0 回で E2E テストを実行
 | **JUDECCA CLI（`run` + 二層 `.j9` 復号）** | — | `1.193 ms` | 復号オーバーヘッド `+0.018 ms`（18 µs） |
 | **Python 3** | — | `20.256 ms` | ベースライン |
 
-> **注記:** `v1.4.7` のオフライン Linux `--fir` ビルドでは従来の自己鍵付き `FIR2` 素 x86 ラッパーは使われず、Tier 1 の 64 スロット computed-goto 強化ポリモーフィック VM + MBA v2（20M mod-LCG ループで `v1.4.3` の `24×` から `5.7×` へ高速化）へコンパイルされます。`v1.4.13` では、関数ごとの直接システムコール `TracerPid`＋`FNV-1a-64` 整合性検証をアウトオブラインのコールドガード（`_fv_guard_*`、呼び出し `#0`＋`4,096` 回ごと）へ分離し、ループ認識型のオンザフライ・キーストリーム評価（`!has_loop`）を導入したことで、ループスループットの劣化ゼロのまま再帰呼び出し時のシステムコール・ボトルネックを解消しました（`--fir --shield=max` 下での `fib(34)` が数分から数ミリ秒で完了）。さらに `v1.4.14` では、VM 内部の符号化済み自己再帰により、自己再帰する Poly-VM v4 関数を深さ `64` まで準同型符号化済みの内部フレーム（`_fr_pc`、`_fr_loc`、`_fr_lp`）で VM 内直接実行し、再帰境界での C-ABI 呼び出し／再突入オーバーヘッド、呼び出しごとの鍵再構築、および引数・戻り値の平文復号を排除しました（再帰引数と中間戻り値を端から端まで `E(v)` 形式のまま維持、内部呼び出し `16,384` 回ごとに `_fv_guard_*` を実行して `g_fir_ok_seal` と稼働中 `_A`/`_B` を汚染、終了時のフレーム消去、深さ `>= 64` で C コールスタックへ透過的にフォールバック）。`v1.4.15` では、64 スロット乱択 ISA（Tier 1 および Tier 2 PIC）内での **スーパーオペコード融合**（`loc = loc + 1`、`loc +/- CONST`、`if loc <= CONST`、`while loc_a < loc_b`）によりループ・再帰時の VM ディスパッチ負荷をさらに削減し、あわせて **6 ラウンド非線形全単射定数比較（`FPVM_BIJ_EQ`/`NE`）** と **`--forge-seed` 手続き的パイプライン合成** を導入しました。`v1.4.16` では、**`_fv_owh128`** が可逆 6 ラウンド全単射を **64 ラウンド Davies-Meyer カスタム IV SHA-256 一方向ハッシュ**（128-bit ダイジェスト、サイト固有ソルト、マスク済みラウンド定数、`--forge-seed` 合成カスタム IV）へ置き換えながらループ／再帰ベンチマークの速度低下 **`0%`** を維持し、さらにストリーミング V5 へ **128-bit Tardos 結託耐性電子透かし**（`FBN5` & `FWM5`）を導入しました。**`v1.5.0`** では、**Judecca Variant Forge（`.jvar`）** が VM を **4 種のディスパッチ・トポロジ（`T0`–`T3`）**、**4..8 段の合成符号化代数（`wrap_chain`）**、**3 種の一方向ハッシュファミリ（`H0` SHA-256 / `H1` BLAKE2s-256 / `H2` ChaCha/ARX）＋2..8 回のカスタムミックスラウンド（`mix_chain`）**、**4 種のバイトコード・フレーミング＋独自ワイヤ・マジック** へと一般化し、すべてのトポロジでスーパーオペコード・VM 内部符号化済み自己再帰・アウトオブラインのコールド `_fv_guard_*` を維持します。**`v1.5.1`** では、**境界ラップ準同型ホット ALU**（既定 ON：Variant Forge の 4..8 段 `wrap_chain` を定数・ABI・比較・呼び出し境界に維持しつつホットなスタック／ローカル ALU を準同型アフィン `E(v)` に保ち約 2.5× の変種ループ負荷を解消；`--wrap-every-op` で全 ALU ラップを復元）、**算術スーパーオペコード融合（`MUL_IMM`・`ADD_IMM_S`・`MOD_IMM`）＋検証済み分岐レス二項高速パス**（常時 ON・セキュリティ低下ゼロ）、オプトインの **`--vm-fast` / `FIR_VM_FAST=1`** エフェメラル事前デコード直接スレッド VM（暗号化即値 `E(c)`・マスク済みハンドラ・終了時 `memzero` 消去；正直なトレードオフとして実行中はスタック上に一時フレームが存在）、そして **`--fir-only` / `--fir-exclude`** 選択的関数仮想化（ホットループは素のネイティブ C 速度・機密関数のみ完全 Poly-VM＋Variant Forge；厳格なタイポ拒否と空シールド防止付き）を追加しています。クライアント内の鍵埋め込みゼロや機密コードゼロが必要な場合は Tier 2（`--external-key` / `--fir-lease` / WASM `--fir-shield`）または Tier 3（`--fir-enclave`）を選択してください。
+> **注記:** `v1.4.7` のオフライン Linux `--fir` ビルドでは従来の自己鍵付き `FIR2` 素 x86 ラッパーは使われず、Tier 1 の 64 スロット computed-goto 強化ポリモーフィック VM + MBA v2（20M mod-LCG ループで `v1.4.3` の `24×` から `5.7×` へ高速化）へコンパイルされます。`v1.4.13` では、関数ごとの直接システムコール `TracerPid`＋`FNV-1a-64` 整合性検証をアウトオブラインのコールドガード（`_fv_guard_*`、呼び出し `#0`＋`4,096` 回ごと）へ分離し、ループ認識型のオンザフライ・キーストリーム評価（`!has_loop`）を導入したことで、ループスループットの劣化ゼロのまま再帰呼び出し時のシステムコール・ボトルネックを解消しました（`--fir --shield=max` 下での `fib(34)` が数分から数ミリ秒で完了）。さらに `v1.4.14` では、VM 内部の符号化済み自己再帰により、自己再帰する Poly-VM v4 関数を深さ `64` まで準同型符号化済みの内部フレーム（`_fr_pc`、`_fr_loc`、`_fr_lp`）で VM 内直接実行し、再帰境界での C-ABI 呼び出し／再突入オーバーヘッド、呼び出しごとの鍵再構築、および引数・戻り値の平文復号を排除しました（再帰引数と中間戻り値を端から端まで `E(v)` 形式のまま維持、内部呼び出し `16,384` 回ごとに `_fv_guard_*` を実行して `g_fir_ok_seal` と稼働中 `_A`/`_B` を汚染、終了時のフレーム消去、深さ `>= 64` で C コールスタックへ透過的にフォールバック）。`v1.4.15` では、64 スロット乱択 ISA（Tier 1 および Tier 2 PIC）内での **スーパーオペコード融合**（`loc = loc + 1`、`loc +/- CONST`、`if loc <= CONST`、`while loc_a < loc_b`）によりループ・再帰時の VM ディスパッチ負荷をさらに削減し、あわせて **6 ラウンド非線形全単射定数比較（`FPVM_BIJ_EQ`/`NE`）** と **`--forge-seed` 手続き的パイプライン合成** を導入しました。`v1.4.16` では、**`_fv_owh128`** が可逆 6 ラウンド全単射を **64 ラウンド Davies-Meyer カスタム IV SHA-256 一方向ハッシュ**（128-bit ダイジェスト、サイト固有ソルト、マスク済みラウンド定数、`--forge-seed` 合成カスタム IV）へ置き換えながらループ／再帰ベンチマークの速度低下 **`0%`** を維持し、さらにストリーミング V5 へ **128-bit Tardos 結託耐性電子透かし**（`FBN5` & `FWM5`）を導入しました。**`v1.5.0`** では、**Judecca Variant Forge（`.jvar`）** が VM を **4 種のディスパッチ・トポロジ（`T0`–`T3`）**、**4..8 段の合成符号化代数（`wrap_chain`）**、**3 種の一方向ハッシュファミリ（`H0` SHA-256 / `H1` BLAKE2s-256 / `H2` ChaCha/ARX）＋2..8 回のカスタムミックスラウンド（`mix_chain`）**、**4 種のバイトコード・フレーミング＋独自ワイヤ・マジック** へと一般化し、すべてのトポロジでスーパーオペコード・VM 内部符号化済み自己再帰・アウトオブラインのコールド `_fv_guard_*` を維持します。**`v1.5.1`** では、**境界ラップ準同型ホット ALU**（既定 ON：Variant Forge の 4..8 段 `wrap_chain` を定数・ABI・比較・呼び出し境界に維持しつつホットなスタック／ローカル ALU を準同型アフィン `E(v)` に保ち約 2.5× の変種ループ負荷を解消；`--wrap-every-op` で全 ALU ラップを復元）、**算術スーパーオペコード融合（`MUL_IMM`・`ADD_IMM_S`・`MOD_IMM`）＋検証済み分岐レス二項高速パス**（常時 ON・セキュリティ低下ゼロ）、オプトインの **`--vm-fast` / `FIR_VM_FAST=1`** エフェメラル事前デコード直接スレッド VM（暗号化即値 `E(c)`・マスク済みハンドラ・終了時 `memzero` 消去；正直なトレードオフとして実行中はスタック上に一時フレームが存在）、そして **`--fir-only` / `--fir-exclude`** 選択的関数仮想化（ホットループは素のネイティブ C 速度・機密関数のみ完全 Poly-VM＋Variant Forge；厳格なタイポ拒否と空シールド防止付き）を追加しています。**`v1.5.2`** では、`--vm-fast` に**保護下リーフヘルパー・インライン展開**（小さな純粋保護ヘルパー関数を暗号化 Poly-VM バイトコード内の保護された呼び出し元へ自動融合）および**呼び出し `#0` 封印鍵スケジュールキャッシュ**を追加し、関数を除外したり保護を弱めたりすることなく固定小数点マンデルブロ集合のようなヘルパー多用ワークロードをフル `--fir --vm-fast` のまま大幅に高速化しました。クライアント内の鍵埋め込みゼロや機密コードゼロが必要な場合は Tier 2（`--external-key` / `--fir-lease` / WASM `--fir-shield`）または Tier 3（`--fir-enclave`）を選択してください。
 
 ---
 
 ## よくある質問（FAQ）
 
 ### Q. `judeccaFIR` は本当に Rust 0% ですか？
-**はい。** 公式 `v1.5.1` の `judeccaFIR` スタンドアロン・バイナリ（`--forge-seed`・`--variant` なし・公開再現検証のため全ユーザーで 100% ビット同一；`--forge-seed` や `--variant` ビルドでもシード／ブループリント別 `B1 == B2` を検証）に対するフォレンジック検証結果は以下の通りです。
+**はい。** 公式 `v1.5.2` の `judeccaFIR` スタンドアロン・バイナリ（`--forge-seed`・`--variant` なし・公開再現検証のため全ユーザーで 100% ビット同一；`--forge-seed` や `--variant` ビルドでもシード／ブループリント別 `B1 == B2` を検証）に対するフォレンジック検証結果は以下の通りです。
 
 | 検証項目 | 結果 |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6` のみ |
 | `nm -C` による Rust シンボル検出（`std::`, `core::`, `alloc::`, `panicking`） | **0**（純粋な `judecca_fn_*` 関数 `865` 個） |
 | `strings` による Rust 痕跡検出（`rustc`, `library/std`, `cargo`, `.rs:`） | **0** |
-| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `878adaf59fcccdb9595ebf6f365530e7dc5524b9168e08f75ac714ad2187912d` |
+| 自己再ビルドの不動点（`B1 == B2`） | `sha256(B1) == sha256(B2)` = `7d9c9f601aa740a3cba10706db2c610c33e006ef903ebb6abebc18e406231087` |
 | トラップテスト（`rustc` / `cargo` を `exit 99` スタブに置換） | **呼び出し 0 回 — 全ビルド成功** |
 
 外部ホストへの依存はシステムの C コンパイラ／リンカ（GCC や Clang などの `cc` + `libc`）です。ネイティブ Linux の `--fir` および `--with-stdlib` ビルドではコードを一時 C ファイル（`0600`）へローワリングして `cc` でコンパイル・リンクします（`--fir` では `-fno-ident -Wl,--build-id=none` を付与）。セルフホスト再ビルドでは薄い OS 境界ドライバ（`runtime/*.c`）をリンクします。歴史的な Rust ステージ 0 シードは出自証明のため [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) ブランチにアーカイブされています。
 
 ### Q. オープンソースだと解析者に「無料の設計図」を渡すことになりませんか？
-標準ビルドのまま配布する限りはその通りです。**Judecca Variant Forge（`.jvar`、`v1.5.0`+、`v1.5.1` で高速化）**はまさにそのオープンソース固有の非対称性を解消するために設計されました。各ユーザーが非公開の `.jvar` ブループリントから独自の VM ディスパッチ・トポロジ（`T0`–`T3`）、4..8 段の合成符号化代数（`v1.5.1` では既定で定数・ABI・比較・呼び出し境界をラップして約 2.5× の変種ループ負荷を解消、`--wrap-every-op` で全 ALU ラップも選択可能）、カスタムハッシュファミリ（`H0`–`H2`）＋2..8 回のミックスラウンド、独自バイトコード・フレーミング＆ワイヤ・マジック（出力バイナリ内の `Judecca`/`FIR` 文字列 `0` 件）、さらに任意の方言キーワードを備えたプライベートなコンパイラ／VM／派生言語を生成することで、解析難易度を **クローズドソースのブラインド解析水準** まで引き上げます。正直な注意点：攻撃者 CPU 上でのローカル RAM 動的解析や極小ドメイン（8-bit）総当たりは依然として物理的・暗号学的限界として残るため、漏洩帰属やクライアント RAM からの機密隔離が必要な場合は **Tier 2 128-bit Tardos 結託耐性電子透かし** と **Tier 3 `--fir-enclave`** を併用してください。詳細は [Judecca Variant Forge](docs/Variant-Forge.md) をご覧ください。
+標準ビルドのまま配布する限りはその通りです。**Judecca Variant Forge（`.jvar`、`v1.5.0`+、`v1.5.1`–`v1.5.2` で高速化）**はまさにそのオープンソース固有の非対称性を解消するために設計されました。各ユーザーが非公開の `.jvar` ブループリントから独自の VM ディスパッチ・トポロジ（`T0`–`T3`）、4..8 段の合成符号化代数（`v1.5.1` では既定で定数・ABI・比較・呼び出し境界をラップして約 2.5× の変種ループ負荷を解消、`--wrap-every-op` で全 ALU ラップも選択可能）、カスタムハッシュファミリ（`H0`–`H2`）＋2..8 回のミックスラウンド、独自バイトコード・フレーミング＆ワイヤ・マジック（出力バイナリ内の `Judecca`/`FIR` 文字列 `0` 件）、さらに任意の方言キーワードを備えたプライベートなコンパイラ／VM／派生言語を生成することで、解析難易度を **クローズドソースのブラインド解析水準** まで引き上げます。正直な注意点：攻撃者 CPU 上でのローカル RAM 動的解析や極小ドメイン（8-bit）総当たりは依然として物理的・暗号学的限界として残るため、漏洩帰属やクライアント RAM からの機密隔離が必要な場合は **Tier 2 128-bit Tardos 結託耐性電子透かし** と **Tier 3 `--fir-enclave`** を併用してください。詳細は [Judecca Variant Forge](docs/Variant-Forge.md) をご覧ください。
 
 ### Q. LLVM は使っていますか？
 **いいえ。** セルフホスティング・コンパイラコアは Rust 0%・LLVM 不使用です。`compiler-self/codegen.jud` と `object.jud` が x86-64 マシン語と ELF64 リロケータブル・オブジェクトを直接生成し、`--target wasm32` は WebAssembly 1.0 を直接出力します。ネイティブ Linux の `--fir` と `--with-stdlib` ビルドは一時 C（`0600`）へローワリングし、システムの `cc`（GCC または Clang など）でコンパイルします。
@@ -490,7 +502,7 @@ GitHub Linguist は公式辞書に登録された拡張子のみを集計しま�
 - **[Judecca Variant Forge（`.jvar` Mode A & Mode B）](docs/Variant-Forge.md)** — 非公開 `.jvar` ブループリント、4 種の VM ディスパッチ・トポロジ（`T0`–`T3`）、4..8 段符号化代数、3 種の一方向ハッシュファミリ＋ミックスラウンド、独自ワイヤ・マジック（`Judecca`/`FIR` 文字列 `0` 件）、完全派生言語生成＆マイグレータ
 - **[Tutorials: Zero to Game](docs/Tutorials-Zero-to-Game.md)** — コピペで動く初心者向けチュートリアル 4 本（電卓 -> 25行 60 FPS GUI アプリ）
 - **[JDS Language Reference](docs/JDS-Language-Reference.md)** — `.jds` の全構文、型、ループ、構造体、演算子・予約語一覧
-- **[Troubleshooting & FAQ](docs/Troubleshooting-and-FAQ.md)** — よくあるエラー（`E1001`, `E2001`, 終了コード `5`）の即効解決集
+- **[Troubleshooting & FAQ](docs/Troubleshooting-and-FAQ.md)** — よくあるエラー（`E1001`, `E2001`, `E3001`, `E3002`, 終了コード `5`）の即効解決集
 - **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — `.jds`, `.jai`, `.jud`, `.j9`, Ghost ステルス、`word u64;`
 - **[Personal Forge (`FIRF1`) & `--forge-seed`](docs/Personal-Forge.md)** — 構造固有プライベートコンパイラ鍛造（`--forge-seed`）、ビルダー固有 256-bit シード、二層 `.j9` 封印とドメイン結合、`--forge-state`
 - **[3 層セキュリティ・ストリーミング V5・リモート・エンクレーブ](docs/FIR2-Shield-and-Server-Lease.md)** — Tier 1 Poly-VM v4 + MBA v2、Tier 2 `FIR3` / 透かし入りストリーミング V5（`FBN5`/`FWM5`、`firl-trace-watermark`）、Tier 3 ネイティブ＆WASM `--fir-enclave` RPC

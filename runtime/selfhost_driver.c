@@ -1068,6 +1068,23 @@ static int fir_variant_preprocess_surface(
     size_t *out_len
 );
 
+typedef struct {
+    char code[16];
+    uint32_t line;
+    uint32_t col;
+    char msg[256];
+} FirSurfaceDiag;
+
+static void fir_surface_print_diag(const char *in_path, const FirSurfaceDiag *diag);
+static int fir_surface_desugar_jds(
+    const char *in_path,
+    const uint8_t *src,
+    size_t src_len,
+    uint8_t **out_buf,
+    size_t *out_len,
+    FirSurfaceDiag *diag
+);
+
 static int fir_driver_ext_eq_ci(const char *a, const char *b) {
     if (!a || !b) return 0;
     while (*a && *b) {
@@ -1117,6 +1134,19 @@ static int cmd_compile_single(void *fn, const char *in_path, const char *out_pat
             free(src);
             src = vsrc;
             src_len = vlen;
+        }
+        uint8_t *dsrc = NULL;
+        size_t dlen = 0u;
+        FirSurfaceDiag sdiag;
+        if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, &sdiag) != 0) {
+            fir_surface_print_diag(in_path, &sdiag);
+            free(src);
+            return 1;
+        }
+        if (dsrc) {
+            free(src);
+            src = dsrc;
+            src_len = dlen;
         }
     }
     if (auto_normalize && judecca_fn_surface_normalize_to_jud != NULL && src_len > 0 && src_len < 65535u) {
@@ -1172,6 +1202,19 @@ static int cmd_normalize(const char *in_path, const char *out_path) {
             src = vsrc;
             src_len = vlen;
         }
+        uint8_t *dsrc = NULL;
+        size_t dlen = 0u;
+        FirSurfaceDiag sdiag;
+        if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, &sdiag) != 0) {
+            fir_surface_print_diag(in_path, &sdiag);
+            free(src);
+            return 1;
+        }
+        if (dsrc) {
+            free(src);
+            src = dsrc;
+            src_len = dlen;
+        }
     }
     uint8_t *jud = NULL;
     size_t jud_len = 0;
@@ -1210,6 +1253,19 @@ static int cmd_transpile(const char *in_path, const char *target, const char *ou
             free(src);
             src = vsrc;
             src_len = vlen;
+        }
+        uint8_t *dsrc = NULL;
+        size_t dlen = 0u;
+        FirSurfaceDiag sdiag;
+        if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, &sdiag) != 0) {
+            fir_surface_print_diag(in_path, &sdiag);
+            free(src);
+            return 1;
+        }
+        if (dsrc) {
+            free(src);
+            src = dsrc;
+            src_len = dlen;
         }
     }
     uint8_t *jud = NULL;
@@ -1579,6 +1635,7 @@ static int cmd_compile_self(
 #include "fir_tui_wizard.c"
 #include "fir_shield_max.c"
 #include "fir_variant.c"
+#include "fir_surface_desugar.c"
 #include "fir_x25519.c"
 #include "fir_stdlib_bridge.c"
 #include "fir_wasm_emit.c"

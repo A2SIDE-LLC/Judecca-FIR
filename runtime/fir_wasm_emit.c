@@ -1714,6 +1714,12 @@ static int wpass1_scan(WCompiler *c, const char *src, size_t len, char *err_out,
             continue;
         }
 
+        if (lx.cur.kind == WTOK_IDENT && strcmp(lx.cur.text, "word") == 0) {
+            wlex_next(&lx);
+            if (lx.cur.kind == WTOK_IDENT) wlex_next(&lx);
+            if (lx.cur.kind == WTOK_SEMI) wlex_next(&lx);
+            continue;
+        }
         if (lx.cur.kind == WTOK_KW_FUNCTION || lx.cur.kind == WTOK_KW_FN) {
             wlex_next(&lx);
             if (lx.cur.kind != WTOK_IDENT) {
@@ -4119,6 +4125,19 @@ int fir_build_wasm_v4(const char *in_path, const char *out_wasm, const char *web
             free(src);
             src = (char *)vsrc;
             nread = vlen;
+        }
+        uint8_t *dsrc = NULL;
+        size_t dlen = 0u;
+        FirSurfaceDiag sdiag;
+        if (fir_surface_desugar_jds(in_path, (const uint8_t *)src, nread, &dsrc, &dlen, &sdiag) != 0) {
+            fir_surface_print_diag(in_path, &sdiag);
+            free(src);
+            return 1;
+        }
+        if (dsrc) {
+            free(src);
+            src = (char *)dsrc;
+            nread = dlen;
         }
     }
 

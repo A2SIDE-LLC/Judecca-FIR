@@ -1042,7 +1042,14 @@ enum {
     FPVM_MUL_IMM        = 62, /* fused TOS * CONST: [enc_const] (swappable encA/encB) */
     FPVM_ADD_IMM_S      = 63, /* fused TOS + CONST: [enc_delta] homomorphic (swappable encA/encB) */
     FPVM_MOD_IMM        = 64, /* fused TOS % CONST (CONST != 0): [enc_const] (swappable encA/encB) */
-    FPVM_V2_OP_COUNT    = 65  /* slot 65 = end-of-bytecode sentinel; slots 66..127 = decoy traps */
+    FPVM_PRINT_STR      = 65, /* print NUL-terminated string ptr on TOS */
+    FPVM_ASSERT         = 66, /* pop line, pop cond; abort if cond == 0; push 0 */
+    FPVM_BYTES_NEW      = 67, /* pop len; alloc handle; push handle */
+    FPVM_BYTES_GET      = 68, /* pop idx, pop handle; push val & word_mask */
+    FPVM_BYTES_SET      = 69, /* pop val, pop idx, pop handle; store & word_mask; push 0 */
+    FPVM_BYTES_LEN      = 70, /* pop handle; push len & word_mask */
+    FPVM_BYTES_FREE     = 71, /* pop handle; free; push 0 */
+    FPVM_V2_OP_COUNT    = 72  /* slot 72 = end-of-bytecode sentinel; slots 73..127 = decoy traps */
 };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L

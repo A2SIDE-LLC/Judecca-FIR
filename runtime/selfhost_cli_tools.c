@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.5.1"
+#define JUDECCA_SELFHOST_VERSION "1.5.2"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -277,6 +277,25 @@ static int cmd_check(const char *in_path, int json_mode) {
             free(orig);
             orig = vsrc;
             orig_len = vlen;
+        }
+        uint8_t *dsrc = NULL;
+        size_t dlen = 0u;
+        FirSurfaceDiag sdiag;
+        if (fir_surface_desugar_jds(in_path, orig, orig_len, &dsrc, &dlen, &sdiag) != 0) {
+            free(orig);
+            cli_emit_err_diag(
+                in_path, json_mode,
+                sdiag.code[0] ? sdiag.code : "E2001",
+                (uint16_t)(sdiag.line > 65535u ? 65535u : (sdiag.line ? sdiag.line : 1u)),
+                (uint16_t)(sdiag.col > 65535u ? 65535u : (sdiag.col ? sdiag.col : 1u)),
+                sdiag.msg[0] ? sdiag.msg : "surface check failed"
+            );
+            return 1;
+        }
+        if (dsrc) {
+            free(orig);
+            orig = dsrc;
+            orig_len = dlen;
         }
     }
 

@@ -1034,6 +1034,479 @@ typedef struct {
     uint8_t  b1[FIR_TARDOS_BITS];
 } FirPicTardosSlots;
 
+
+/* =========================================================================
+ * v1.5.2 Semantic Call-Arity Verifier & --vm-fast Shielded Leaf Inliner
+ * ========================================================================= */
+static int jud_verify_call_arities(
+    const JTok *toks,
+    size_t start,
+    size_t end,
+    const JFnInfo *fns,
+    int n_fns,
+    const char *owner_name
+) {
+    int sp = 0;
+    int let_sp = 0;
+    int blk_kind[128];
+    int blk_has_else[128];
+    int blk_entry_sp[128];
+    int blk_then_sp[128];
+    int blk_sp = 0;
+
+    for (size_t i = start; i < end; i++) {
+        const JTok *t = &toks[i];
+        if (t->kind == JTOK_SEMI) {
+            if (let_sp == 0 && sp > 1) sp = 1;
+            continue;
+        }
+        if (t->kind == JTOK_NUM || t->kind == JTOK_IDENT || t->kind == JTOK_STR) {
+            sp++;
+            continue;
+        }
+        if (t->kind == JTOK_LBRACK) {
+            if (i + 2 < end && toks[i + 1].kind == JTOK_IDENT && toks[i + 2].kind == JTOK_DCOLON) {
+                if (let_sp < 64) let_sp++;
+                i += 2;
+            }
+            continue;
+        }
+        if (t->kind == JTOK_RBRACK) {
+            if (let_sp > 0) let_sp--;
+            if (sp > 0) sp--;
+            continue;
+        }
+        if (t->kind == JTOK_ARROW) {
+            if (i + 1 < end && toks[i + 1].kind == JTOK_IDENT) i++;
+            if (sp > 0) sp--;
+            continue;
+        }
+        if (t->kind == JTOK_QBRACE) {
+            if (sp > 0) sp--;
+            if (blk_sp < 128) {
+                blk_kind[blk_sp] = 1;
+                blk_has_else[blk_sp] = 0;
+                blk_entry_sp[blk_sp] = sp;
+                blk_then_sp[blk_sp] = sp;
+                blk_sp++;
+            }
+            continue;
+        }
+        if (t->kind == JTOK_EBRACE) {
+            if (blk_sp > 0 && blk_kind[blk_sp - 1] == 1) {
+                blk_has_else[blk_sp - 1] = 1;
+                blk_then_sp[blk_sp - 1] = sp;
+                sp = blk_entry_sp[blk_sp - 1];
+            }
+            continue;
+        }
+        if (t->kind == JTOK_HBRACE) {
+            if (sp > 0) sp--;
+            if (blk_sp < 128) {
+                blk_kind[blk_sp] = 2;
+                blk_has_else[blk_sp] = 0;
+                blk_entry_sp[blk_sp] = sp;
+                blk_then_sp[blk_sp] = sp;
+                blk_sp++;
+            }
+            continue;
+        }
+        if (t->kind == JTOK_RBRACE) {
+            if (blk_sp > 0) {
+                blk_sp--;
+                if (blk_kind[blk_sp] == 1 && blk_has_else[blk_sp]) {
+                    if (blk_then_sp[blk_sp] > sp) sp = blk_then_sp[blk_sp];
+                } else {
+                    if (blk_entry_sp[blk_sp] > sp) sp = blk_entry_sp[blk_sp];
+                }
+            }
+            continue;
+        }
+        if (t->kind == JTOK_HC) {
+            if (sp >= (int)t->hc_argc) sp -= (int)t->hc_argc;
+            else sp = 0;
+            sp++;
+            continue;
+        }
+        if (t->kind == JTOK_OP) {
+            if (jtok_eq(t, "!")) {
+                if (sp > 0) sp--;
+            } else {
+                if (sp >= 2) sp--;
+                else sp = 1;
+            }
+            continue;
+        }
+        if (t->kind == JTOK_COLON_IDENT) {
+            if (jtok_eq(t, "and") || jtok_eq(t, "or")) {
+                if (sp >= 2) sp--; else sp = 1;
+            } else if (jtok_eq(t, "not") || jtok_eq(t, "swap")) {
+                /* unchanged */
+            } else if (jtok_eq(t, "drop")) {
+                if (sp > 0) sp--;
+            } else if (jtok_eq(t, "dup")) {
+                sp++;
+            } else if (jtok_eq(t, "return") || jtok_eq(t, "break") || jtok_eq(t, "continue")) {
+                sp = 0;
+            } else if (jtok_eq(t, "print_str") || jtok_eq(t, "bytes_new_u16") ||
+                       jtok_eq(t, "bytes_len_u16") || jtok_eq(t, "bytes_free")) {
+                if (sp < 1) {
+                    fprintf(stderr, "error[E3001] in '%s': builtin ':%.*s' expects 1 argument, stack has %d\n",
+                            owner_name ? owner_name : "<top>", (int)t->len, t->ptr, sp);
+                    return 1;
+                }
+                /* pop 1, push 1 */
+            } else if (jtok_eq(t, "__fir_assert") || jtok_eq(t, "bytes_get_u16")) {
+                if (sp < 2) {
+                    fprintf(stderr, "error[E3001] in '%s': builtin ':%.*s' expects 2 arguments, stack has %d\n",
+                            owner_name ? owner_name : "<top>", (int)t->len, t->ptr, sp);
+                    return 1;
+                }
+                sp -= 1;
+            } else if (jtok_eq(t, "bytes_set_u16")) {
+                if (sp < 3) {
+                    fprintf(stderr, "error[E3001] in '%s': builtin ':bytes_set_u16' expects 3 arguments, stack has %d\n",
+                            owner_name ? owner_name : "<top>", sp);
+                    return 1;
+                }
+                sp -= 2;
+            } else {
+                int found = -1;
+                for (int fi = 0; fi < n_fns; fi++) {
+                    if (strlen(fns[fi].name) == t->len && memcmp(fns[fi].name, t->ptr, t->len) == 0) {
+                        found = fi;
+                        break;
+                    }
+                }
+                if (found >= 0) {
+                    if (sp < fns[found].argc) {
+                        fprintf(stderr, "error[E3001] in '%s': function '%s' expects %d arguments, got %d\n",
+                                owner_name ? owner_name : "<top>", fns[found].name, fns[found].argc, sp);
+                        return 1;
+                    }
+                    sp = sp - fns[found].argc + (fns[found].has_ret ? 1 : 0);
+                } else {
+                    /* stdlib/gl3d/vk3d/ffi/sync builtin: approximate stack push */
+                    sp = (sp > 0) ? sp : 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    char **items;
+    size_t count;
+    size_t cap;
+} JStrArena;
+
+static const char *jarena_strdup(JStrArena *a, const char *s) {
+    if (a->count >= a->cap) {
+        size_t ncap = a->cap ? a->cap * 2u : 64u;
+        char **ni = (char **)realloc(a->items, ncap * sizeof(char *));
+        if (!ni) return NULL;
+        a->items = ni;
+        a->cap = ncap;
+    }
+    size_t len = strlen(s);
+    char *cp = (char *)malloc(len + 1u);
+    if (!cp) return NULL;
+    memcpy(cp, s, len + 1u);
+    a->items[a->count++] = cp;
+    return cp;
+}
+
+static void jarena_free(JStrArena *a) {
+    for (size_t i = 0u; i < a->count; i++) free(a->items[i]);
+    free(a->items);
+    a->items = NULL;
+    a->count = 0u;
+    a->cap = 0u;
+}
+
+/* Check if shielded function `fi` is a pure, non-recursive, stack-balanced leaf helper
+ * suitable for .jud token-level inlining under --vm-fast. */
+static int jud_fn_is_inlinable_leaf(
+    const JTok *toks,
+    const JFnInfo *fns,
+    int n_fns,
+    int fi,
+    const uint8_t *fn_shield,
+    const char *entry_fn
+) {
+    const JFnInfo *fn = &fns[fi];
+    if (fn_shield && !fn_shield[fi]) return 0;
+    if (strcmp(fn->name, "main") == 0) return 0;
+    if (entry_fn && entry_fn[0] != '\0' && strcmp(fn->name, entry_fn) == 0) return 0;
+    if (fn->body_end <= fn->body_start) return 0;
+    size_t blen = fn->body_end - fn->body_start;
+    if (blen > 200u) return 0;
+
+    /* Find effective end (stripping optional trailing ';' and single trailing ':return') */
+    size_t eff_end = fn->body_end;
+    while (eff_end > fn->body_start && toks[eff_end - 1u].kind == JTOK_SEMI) eff_end--;
+    if (eff_end > fn->body_start && toks[eff_end - 1u].kind == JTOK_COLON_IDENT &&
+        jtok_eq(&toks[eff_end - 1u], "return")) {
+        eff_end--;
+    }
+
+    JNameSet glocs;
+    memset(&glocs, 0, sizeof(glocs));
+    for (int k = 0; k < fn->argc; k++) {
+        if (jns_add(&glocs, fn->params[k], strlen(fn->params[k])) != 0) return 0;
+    }
+
+    int sp = 0;
+    int let_sp = 0;
+    int blk_has_else[64];
+    int blk_entry_sp[64];
+    int blk_then_sp[64];
+    int blk_sp = 0;
+
+    for (size_t i = fn->body_start; i < eff_end; i++) {
+        const JTok *t = &toks[i];
+        if (t->kind == JTOK_SEMI) continue;
+        if (t->kind == JTOK_HC || t->kind == JTOK_STR || t->kind == JTOK_HBRACE) return 0;
+        if (t->kind == JTOK_NUM) {
+            sp++;
+            continue;
+        }
+        if (t->kind == JTOK_IDENT) {
+            if (!jtok_eq(t, "true") && !jtok_eq(t, "false")) {
+                if (jns_find(&glocs, t->ptr, t->len) < 0) return 0;
+            }
+            sp++;
+            continue;
+        }
+        if (t->kind == JTOK_LBRACK) {
+            if (i + 2u >= eff_end || toks[i + 1u].kind != JTOK_IDENT || toks[i + 2u].kind != JTOK_DCOLON) return 0;
+            if (jns_add(&glocs, toks[i + 1u].ptr, toks[i + 1u].len) != 0 || glocs.count > 32) return 0;
+            if (let_sp >= 32) return 0;
+            let_sp++;
+            i += 2u;
+            continue;
+        }
+        if (t->kind == JTOK_RBRACK) {
+            if (let_sp <= 0 || sp < 1) return 0;
+            let_sp--;
+            sp--;
+            continue;
+        }
+        if (t->kind == JTOK_ARROW) {
+            if (i + 1u >= eff_end || toks[i + 1u].kind != JTOK_IDENT) return 0;
+            if (jns_find(&glocs, toks[i + 1u].ptr, toks[i + 1u].len) < 0) return 0;
+            if (sp < 1) return 0;
+            sp--;
+            i++;
+            continue;
+        }
+        if (t->kind == JTOK_QBRACE) {
+            if (sp < 1 || blk_sp >= 64) return 0;
+            sp--;
+            blk_has_else[blk_sp] = 0;
+            blk_entry_sp[blk_sp] = sp;
+            blk_then_sp[blk_sp] = sp;
+            blk_sp++;
+            continue;
+        }
+        if (t->kind == JTOK_EBRACE) {
+            if (blk_sp <= 0 || blk_has_else[blk_sp - 1]) return 0;
+            blk_has_else[blk_sp - 1] = 1;
+            blk_then_sp[blk_sp - 1] = sp;
+            sp = blk_entry_sp[blk_sp - 1];
+            continue;
+        }
+        if (t->kind == JTOK_RBRACE) {
+            if (blk_sp <= 0) return 0;
+            blk_sp--;
+            if (blk_has_else[blk_sp]) {
+                if (blk_then_sp[blk_sp] != sp) return 0;
+            } else {
+                if (blk_entry_sp[blk_sp] != sp) return 0;
+            }
+            continue;
+        }
+        if (t->kind == JTOK_OP) {
+            if (jtok_eq(t, "!")) return 0;
+            if (sp < 2) return 0;
+            sp--;
+            continue;
+        }
+        if (t->kind == JTOK_COLON_IDENT) {
+            if (jtok_eq(t, "and") || jtok_eq(t, "or")) { if (sp < 2) return 0; sp--; }
+            else if (jtok_eq(t, "not")) { if (sp < 1) return 0; }
+            else if (jtok_eq(t, "drop")) { if (sp < 1) return 0; sp--; }
+            else if (jtok_eq(t, "dup")) { if (sp < 1) return 0; sp++; }
+            else if (jtok_eq(t, "swap")) { if (sp < 2) return 0; }
+            else return 0; /* no user calls, no early return, no stdlib/builtins */
+            continue;
+        }
+        return 0;
+    }
+    if (blk_sp != 0 || let_sp != 0) return 0;
+    if (sp != (fn->has_ret ? 1 : 0)) return 0;
+    (void)n_fns;
+    return 1;
+}
+
+/* Inline eligible shielded leaf-helper calls inside `[start, end)` into `out_tv`,
+ * updating `caller_locals` with fresh `__i<k>_<name>` locals. Returns 1 if any inlined. */
+static int jud_inline_body_tokens(
+    const JTok *toks,
+    size_t start,
+    size_t end,
+    const JFnInfo *fns,
+    int n_fns,
+    const uint8_t *is_leaf,
+    JNameSet *caller_locals,
+    JTokVec *out_tv,
+    JStrArena *arena
+) {
+    memset(out_tv, 0, sizeof(*out_tv));
+    memset(arena, 0, sizeof(*arena));
+    int any = 0;
+    int inl_seq = 0;
+
+    for (size_t i = start; i < end; i++) {
+        const JTok *t = &toks[i];
+        if (t->kind == JTOK_COLON_IDENT) {
+            int found = -1;
+            for (int fi = 0; fi < n_fns; fi++) {
+                if (is_leaf[fi] && strlen(fns[fi].name) == t->len &&
+                    memcmp(fns[fi].name, t->ptr, t->len) == 0) {
+                    found = fi;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                const JFnInfo *g = &fns[found];
+                size_t eff_end = g->body_end;
+                while (eff_end > g->body_start && toks[eff_end - 1u].kind == JTOK_SEMI) eff_end--;
+                if (eff_end > g->body_start && toks[eff_end - 1u].kind == JTOK_COLON_IDENT &&
+                    jtok_eq(&toks[eff_end - 1u], "return")) {
+                    eff_end--;
+                }
+                JNameSet glocs;
+                memset(&glocs, 0, sizeof(glocs));
+                for (int k = 0; k < g->argc; k++) {
+                    (void)jns_add(&glocs, g->params[k], strlen(g->params[k]));
+                }
+                for (size_t gi = g->body_start; gi + 2u < eff_end; gi++) {
+                    if (toks[gi].kind == JTOK_LBRACK &&
+                        toks[gi + 1u].kind == JTOK_IDENT &&
+                        toks[gi + 2u].kind == JTOK_DCOLON) {
+                        (void)jns_add(&glocs, toks[gi + 1u].ptr, toks[gi + 1u].len);
+                    }
+                }
+                size_t g_span = eff_end - g->body_start;
+                size_t rem_span = end - i;
+                /* Safety cap: stay well under 256 locals and 900 VM instructions (<= 1024 --vm-fast cap) */
+                if (caller_locals->count + glocs.count <= 220 &&
+                    out_tv->count + g_span + (size_t)(g->argc * 2) + rem_span <= 850u) {
+                    int id = inl_seq++;
+                    const char *mapped[64];
+                    int ok_map = 1;
+                    for (int k = 0; k < glocs.count; k++) {
+                        char nb[64];
+                        snprintf(nb, sizeof(nb), "__i%d_%.48s", id, glocs.names[k]);
+                        mapped[k] = jarena_strdup(arena, nb);
+                        if (!mapped[k] || jns_add(caller_locals, mapped[k], strlen(mapped[k])) != 0) {
+                            ok_map = 0;
+                            break;
+                        }
+                    }
+                    if (ok_map) {
+                        /* Bind params in reverse stack order: -> __iK_p_{argc-1} ... -> __iK_p_0 */
+                        for (int k = g->argc - 1; k >= 0; k--) {
+                            JTok arr_t; memset(&arr_t, 0, sizeof(arr_t));
+                            arr_t.kind = JTOK_ARROW; arr_t.ptr = "->"; arr_t.len = 2u;
+                            jtv_push(out_tv, arr_t);
+                            JTok id_t; memset(&id_t, 0, sizeof(id_t));
+                            id_t.kind = JTOK_IDENT;
+                            id_t.ptr = mapped[k];
+                            id_t.len = strlen(mapped[k]);
+                            jtv_push(out_tv, id_t);
+                        }
+                        /* Emit g's body with renamed locals and NO JTOK_SEMI (100% stack-safe!) */
+                        for (size_t gi = g->body_start; gi < eff_end; gi++) {
+                            JTok gt = toks[gi];
+                            if (gt.kind == JTOK_SEMI) continue;
+                            if (gt.kind == JTOK_IDENT && !jtok_eq(&gt, "true") && !jtok_eq(&gt, "false")) {
+                                int li = jns_find(&glocs, gt.ptr, gt.len);
+                                if (li >= 0) {
+                                    gt.ptr = mapped[li];
+                                    gt.len = strlen(mapped[li]);
+                                }
+                            }
+                            jtv_push(out_tv, gt);
+                        }
+                        any = 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        jtv_push(out_tv, *t);
+    }
+    return any;
+}
+
+static void jud_emit_builtin_bytes_rt(StrBuf *out) {
+    sb_append_cstr(out,
+        "typedef struct { uint64_t *data; uint64_t len; } _fir_bytes_slot_t;\n"
+        "static _fir_bytes_slot_t _fir_btab[256];\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((unused))\n"
+        "#endif\n"
+        "static uint64_t _fir_bytes_new(uint64_t n) {\n"
+        "    if (n > 1048576ULL) return 0ULL;\n"
+        "    for (uint64_t i = 1ULL; i < 256ULL; i++) {\n"
+        "        if (!_fir_btab[i].data && _fir_btab[i].len == 0ULL) {\n"
+        "            size_t cnt = n ? (size_t)n : 1u;\n"
+        "            uint64_t *p = (uint64_t *)calloc(cnt, sizeof(uint64_t));\n"
+        "            if (!p) return 0ULL;\n"
+        "            _fir_btab[i].data = p;\n"
+        "            _fir_btab[i].len = n;\n"
+        "            return i;\n"
+        "        }\n"
+        "    }\n"
+        "    return 0ULL;\n"
+        "}\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((unused))\n"
+        "#endif\n"
+        "static uint64_t _fir_bytes_get(uint64_t h, uint64_t idx, uint64_t wmask) {\n"
+        "    if (h == 0ULL || h >= 256ULL || !_fir_btab[h].data || idx >= _fir_btab[h].len) return 0ULL;\n"
+        "    return _fir_btab[h].data[idx] & wmask;\n"
+        "}\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((unused))\n"
+        "#endif\n"
+        "static uint64_t _fir_bytes_set(uint64_t h, uint64_t idx, uint64_t val, uint64_t wmask) {\n"
+        "    if (h == 0ULL || h >= 256ULL || !_fir_btab[h].data || idx >= _fir_btab[h].len) return 0ULL;\n"
+        "    _fir_btab[h].data[idx] = val & wmask;\n"
+        "    return 0ULL;\n"
+        "}\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((unused))\n"
+        "#endif\n"
+        "static uint64_t _fir_bytes_len(uint64_t h, uint64_t wmask) {\n"
+        "    if (h == 0ULL || h >= 256ULL || !_fir_btab[h].data) return 0ULL;\n"
+        "    return _fir_btab[h].len & wmask;\n"
+        "}\n"
+        "#if defined(__GNUC__) || defined(__clang__)\n"
+        "__attribute__((unused))\n"
+        "#endif\n"
+        "static uint64_t _fir_bytes_free(uint64_t h) {\n"
+        "    if (h == 0ULL || h >= 256ULL || !_fir_btab[h].data) return 0ULL;\n"
+        "    free(_fir_btab[h].data);\n"
+        "    _fir_btab[h].data = NULL;\n"
+        "    _fir_btab[h].len = 0ULL;\n"
+        "    return 0ULL;\n"
+        "}\n\n");
+}
+
 static int jud_try_compile_body_vm_ex(
     const JTok *toks,
     size_t start,
@@ -1228,8 +1701,10 @@ static int jud_try_compile_body_vm_ex(
                         continue;
                     }
                 }
-                /* 6-Round Non-Linear Bijective Constant Compare: expr == CONST / expr != CONST */
-                if (i + 1 < end && toks[i + 1].kind == JTOK_OP &&
+                /* 6-Round Non-Linear Bijective Constant Compare: expr == CONST / expr != CONST
+                 * Under --vm-fast, trivial boolean flags 0/1 use homomorphic affine FPVM_EQ/NE (_enc0/_enc1). */
+                if ((!fir_vm_fast_enabled() || v > 1ULL) &&
+                    i + 1 < end && toks[i + 1].kind == JTOK_OP &&
                     (jtok_eq(&toks[i + 1], "=") || jtok_eq(&toks[i + 1], "!=")) &&
                     !(bij_sp > 0 && bij_pending[bij_sp - 1].pos == i + 1)) {
                     int is_ne = jtok_eq(&toks[i + 1], "!=") ? 1 : 0;
@@ -1238,7 +1713,7 @@ static int jud_try_compile_body_vm_ex(
                     continue;
                 }
                 /* 6-Round Non-Linear Bijective Constant Compare: CONST == expr / CONST != expr */
-                if (bij_sp < 32) {
+                if ((!fir_vm_fast_enabled() || v > 1ULL) && bij_sp < 32) {
                     int depth = 0;
                     size_t match_j = 0u;
                     int match_ne = 0;
@@ -1647,6 +2122,13 @@ static int jud_try_compile_body_vm_ex(
             else if (jtok_eq(t, "drop")) VM_OP(FPVM_POP);
             else if (jtok_eq(t, "dup")) VM_OP(FPVM_DUP);
             else if (jtok_eq(t, "swap")) VM_OP(FPVM_SWAP);
+            else if (jtok_eq(t, "print_str")) { if (!fctx) VM_FAIL(); VM_OP(FPVM_PRINT_STR); }
+            else if (jtok_eq(t, "__fir_assert")) { if (!fctx) VM_FAIL(); VM_OP(FPVM_ASSERT); }
+            else if (jtok_eq(t, "bytes_new_u16")) { if (!fctx) VM_FAIL(); VM_OP(FPVM_BYTES_NEW); }
+            else if (jtok_eq(t, "bytes_get_u16")) { if (!fctx) VM_FAIL(); VM_OP(FPVM_BYTES_GET); }
+            else if (jtok_eq(t, "bytes_set_u16")) { if (!fctx) VM_FAIL(); VM_OP(FPVM_BYTES_SET); }
+            else if (jtok_eq(t, "bytes_len_u16")) { if (!fctx) VM_FAIL(); VM_OP(FPVM_BYTES_LEN); }
+            else if (jtok_eq(t, "bytes_free")) { if (!fctx) VM_FAIL(); VM_OP(FPVM_BYTES_FREE); }
             else if (jtok_eq(t, "return")) VM_OP(has_ret ? FPVM_RET : FPVM_RET_VOID);
             else if (jtok_eq(t, "break") || jtok_eq(t, "continue")) {
                 int is_cont = jtok_eq(t, "continue");
@@ -1781,13 +2263,14 @@ static void jud_emit_vm_v2_fn_runner(
     int has_loop,
     int has_self_rec,
     int self_argc,
-    uint32_t n_insns
+    uint32_t n_insns,
+    int uses_bytes
 ) {
     int use_mask = (word_mask != 0xFFFFFFFFFFFFFFFFULL);
     int use_kp = (has_loop || has_self_rec);
     int wrap_every = fir_wrap_every_op_enabled();
     size_t bc_len = (bc_total_len > 0u) ? (bc_total_len - 1u) : 0u;
-    int use_vm_fast = fir_vm_fast_enabled() && (has_loop || has_self_rec) &&
+    int use_vm_fast = fir_vm_fast_enabled() &&
                       (n_insns > 0u) && ((size_t)n_insns + 1u <= 1024u) &&
                       (bc_len > 0u) && (bc_len <= 8192u);
     size_t dt_cap = (size_t)n_insns + 1u;
@@ -1908,53 +2391,145 @@ static void jud_emit_vm_v2_fn_runner(
         "    _sd_mix ^= (_sd_mix >> 31);\n",
         (unsigned)init_cnt, (unsigned)fctx->fn_id);
 
-    /* Reconstruct per-function fast stream, cold keys struct (frees ~10 GPRs), and homomorphic affine keys */
+    /* Reconstruct per-function fast stream, cold keys struct (frees ~10 GPRs), and homomorphic affine keys.
+     * Under --vm-fast (v1.5.2), cache keys + pre-decoded _dt[] sealed with g_fir_ok_seal on call #0! */
     int small_bc = (bc_total_len <= 256u);
-    sb_append_cstr(out,
-        "    struct { uint64_t p1, p2, p3, imA, iaA, imB, iaB, ikB, mc; uint8_t lmA, lmB; } _ck;\n"
-        "    const uint64_t _ks0 = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->ks_seed, 0);
-    sb_append_cstr(out, " ^ _sd_mix;\n    const uint64_t _ks1 = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->ks_k1, 0);
-    sb_append_cstr(out, " ^ (_sd_mix << 1);\n    _ck.p1 = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->pos_p1, 0);
-    sb_append_cstr(out, ";\n    _ck.p2 = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->pos_p2, 0);
-    sb_append_cstr(out, " ^ _sd_mix;\n    _ck.p3 = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->pos_p3, 0);
-    sb_append_cstr(out, ";\n    uint64_t _A = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_a, 0);
-    sb_append_cstr(out, " ^ (_sd_mix << 1);\n    const uint64_t _Ai = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_a_inv, 0);
-    sb_append_cstr(out, " ^ (_sd_mix << 1);\n    uint64_t _B = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_b, 0);
-    sb_append_cstr(out, " ^ _sd_mix;\n");
+    sb_append_cstr(out, "    struct _fv_ck_t { uint64_t p1, p2, p3, imA, iaA, imB, iaB, ikB, mc; uint8_t lmA, lmB; };\n");
+    if (use_vm_fast) {
+        sb_appendf(out,
+            "    typedef struct { uintptr_t h; uint64_t imm; uint64_t imm2; uint32_t meta; uint32_t aux; } _fv_dt_t;\n"
+            "    static struct {\n"
+            "        uint64_t ks0, ks1, A, Ai, B, X, wm, imask, pm_ptr;\n"
+            "        struct _fv_ck_t ck;\n"
+            "        _fv_dt_t dt[%zu];\n"
+            "        uint8_t kp[264];\n"
+            "        size_t ni;\n"
+            "    } _fc;\n"
+            "    static int _fc_ready = 0;\n"
+            "    static int _fc_lock = 0;\n"
+            "    struct _fv_ck_t _ck;\n"
+            "    uint64_t _ks0 = 0ULL, _ks1 = 0ULL, _A = 0ULL, _Ai = 0ULL, _B = 0ULL;\n",
+            dt_cap);
 #if FIR_SYNTH_WRAP_N > 0
-    sb_append_cstr(out, "    const uint64_t _X = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->enc_xmask, 0);
-    sb_append_cstr(out, " ^ _sd_mix; (void)_X;\n");
+        sb_append_cstr(out, "    uint64_t _X = 0ULL; (void)_X;\n");
 #endif
-    sb_append_cstr(out, "    _ck.imA = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_mulA, 0);
-    sb_append_cstr(out, ";\n    _ck.iaA = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_addA, 0);
-    sb_append_cstr(out, " ^ _sd_mix;\n    _ck.imB = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_mulB, 0);
-    sb_append_cstr(out, ";\n    _ck.iaB = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_addB, 0);
-    sb_append_cstr(out, ";\n    _ck.ikB = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_kB, 0);
-    sb_append_cstr(out, " ^ _sd_mix;\n    _ck.mc = ");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->mul_cB, 0);
-    sb_append_cstr(out, ";\n    _ck.lmA = (uint8_t)(");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, (uint64_t)fctx->loc_mA, 0);
-    sb_append_cstr(out, ");\n    _ck.lmB = (uint8_t)(");
-    jud_sb_append_masked_u64_rng(out, &fctx->rng, (uint64_t)fctx->loc_mB, 0);
-    sb_append_cstr(out, ");\n    (void)_ck;\n");
-    if (use_mask) {
-        sb_append_cstr(out, "    const uint64_t _wm = ");
-        jud_sb_append_masked_u64_rng(out, &fctx->rng, word_mask, 0);
-        sb_append_cstr(out, ";\n");
+        if (use_mask) sb_append_cstr(out, "    uint64_t _wm = 0ULL;\n");
+        sb_append_cstr(out,
+            "    int _fc_hit = 0;\n"
+            "#if defined(__GNUC__) || defined(__clang__)\n"
+            "    if (__builtin_expect(__atomic_load_n(&_fc_ready, __ATOMIC_ACQUIRE) && _sd == 0ULL, 1)) {\n"
+            "#else\n"
+            "    if (_fc_ready && _sd == 0ULL) {\n"
+            "#endif\n"
+            "        uint64_t _gs = g_fir_ok_seal;\n"
+            "        _ks0 = _fc.ks0 ^ _gs; _ks1 = _fc.ks1 ^ _gs;\n"
+            "        _A = _fc.A ^ _gs; _Ai = _fc.Ai ^ _gs; _B = _fc.B ^ _gs;\n");
+#if FIR_SYNTH_WRAP_N > 0
+        sb_append_cstr(out, "        _X = _fc.X ^ _gs;\n");
+#endif
+        if (use_mask) sb_append_cstr(out, "        _wm = _fc.wm ^ _gs;\n");
+        sb_append_cstr(out,
+            "        _ck.p1 = _fc.ck.p1 ^ _gs; _ck.p2 = _fc.ck.p2 ^ _gs; _ck.p3 = _fc.ck.p3 ^ _gs;\n"
+            "        _ck.imA = _fc.ck.imA ^ _gs; _ck.iaA = _fc.ck.iaA ^ _gs;\n"
+            "        _ck.imB = _fc.ck.imB ^ _gs; _ck.iaB = _fc.ck.iaB ^ _gs;\n"
+            "        _ck.ikB = _fc.ck.ikB ^ _gs; _ck.mc = _fc.ck.mc ^ _gs;\n"
+            "        _ck.lmA = (uint8_t)(_fc.ck.lmA ^ (uint8_t)_gs);\n"
+            "        _ck.lmB = (uint8_t)(_fc.ck.lmB ^ (uint8_t)_gs);\n"
+            "        _fc_hit = 1;\n"
+            "    } else {\n"
+            "        _ks0 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->ks_seed, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n        _ks1 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->ks_k1, 0);
+        sb_append_cstr(out, " ^ (_sd_mix << 1);\n        _ck.p1 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->pos_p1, 0);
+        sb_append_cstr(out, ";\n        _ck.p2 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->pos_p2, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n        _ck.p3 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->pos_p3, 0);
+        sb_append_cstr(out, ";\n        _A = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_a, 0);
+        sb_append_cstr(out, " ^ (_sd_mix << 1);\n        _Ai = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_a_inv, 0);
+        sb_append_cstr(out, " ^ (_sd_mix << 1);\n        _B = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_b, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n");
+#if FIR_SYNTH_WRAP_N > 0
+        sb_append_cstr(out, "        _X = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->enc_xmask, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n");
+#endif
+        sb_append_cstr(out, "        _ck.imA = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_mulA, 0);
+        sb_append_cstr(out, ";\n        _ck.iaA = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_addA, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n        _ck.imB = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_mulB, 0);
+        sb_append_cstr(out, ";\n        _ck.iaB = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_addB, 0);
+        sb_append_cstr(out, ";\n        _ck.ikB = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_kB, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n        _ck.mc = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->mul_cB, 0);
+        sb_append_cstr(out, ";\n        _ck.lmA = (uint8_t)(");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, (uint64_t)fctx->loc_mA, 0);
+        sb_append_cstr(out, ");\n        _ck.lmB = (uint8_t)(");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, (uint64_t)fctx->loc_mB, 0);
+        sb_append_cstr(out, ");\n");
+        if (use_mask) {
+            sb_append_cstr(out, "        _wm = ");
+            jud_sb_append_masked_u64_rng(out, &fctx->rng, word_mask, 0);
+            sb_append_cstr(out, ";\n");
+        }
+        sb_append_cstr(out,
+            "        if (_sd != 0ULL) return (_ks0 ^ _ks1) + (_A ^ _B);\n"
+            "    }\n"
+            "    (void)_ck; (void)_fc_lock;\n");
+    } else {
+        sb_append_cstr(out, "    struct _fv_ck_t _ck;\n    const uint64_t _ks0 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->ks_seed, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n    const uint64_t _ks1 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->ks_k1, 0);
+        sb_append_cstr(out, " ^ (_sd_mix << 1);\n    _ck.p1 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->pos_p1, 0);
+        sb_append_cstr(out, ";\n    _ck.p2 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->pos_p2, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n    _ck.p3 = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->pos_p3, 0);
+        sb_append_cstr(out, ";\n    uint64_t _A = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_a, 0);
+        sb_append_cstr(out, " ^ (_sd_mix << 1);\n    const uint64_t _Ai = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_a_inv, 0);
+        sb_append_cstr(out, " ^ (_sd_mix << 1);\n    uint64_t _B = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->aff_b, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n");
+#if FIR_SYNTH_WRAP_N > 0
+        sb_append_cstr(out, "    const uint64_t _X = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->enc_xmask, 0);
+        sb_append_cstr(out, " ^ _sd_mix; (void)_X;\n");
+#endif
+        sb_append_cstr(out, "    _ck.imA = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_mulA, 0);
+        sb_append_cstr(out, ";\n    _ck.iaA = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_addA, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n    _ck.imB = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_mulB, 0);
+        sb_append_cstr(out, ";\n    _ck.iaB = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_addB, 0);
+        sb_append_cstr(out, ";\n    _ck.ikB = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->imm_kB, 0);
+        sb_append_cstr(out, " ^ _sd_mix;\n    _ck.mc = ");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, fctx->mul_cB, 0);
+        sb_append_cstr(out, ";\n    _ck.lmA = (uint8_t)(");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, (uint64_t)fctx->loc_mA, 0);
+        sb_append_cstr(out, ");\n    _ck.lmB = (uint8_t)(");
+        jud_sb_append_masked_u64_rng(out, &fctx->rng, (uint64_t)fctx->loc_mB, 0);
+        sb_append_cstr(out, ");\n    (void)_ck;\n");
+        if (use_mask) {
+            sb_append_cstr(out, "    const uint64_t _wm = ");
+            jud_sb_append_masked_u64_rng(out, &fctx->rng, word_mask, 0);
+            sb_append_cstr(out, ";\n");
+        }
     }
 
     sb_append_cstr(out,
@@ -1991,10 +2566,17 @@ static void jud_emit_vm_v2_fn_runner(
 #endif
 
     if (use_kp) {
-        /* Loop-heavy or self-recursive functions: build 264-byte stack keystream pad once (never decrypted bytecode!) */
-        sb_append_cstr(out,
-            "    uint8_t _kp[264];\n"
-            "    for (size_t _ki = 0u; _ki < 256u; _ki++) {\n");
+        /* Loop-heavy or self-recursive functions: build 264-byte keystream pad once (cached in _fc.kp under --vm-fast) */
+        if (use_vm_fast) {
+            sb_append_cstr(out,
+                "    uint8_t *const _kp = _fc.kp;\n"
+                "    if (_FV_UNLIKELY(!_fc_hit)) {\n"
+                "    for (size_t _ki = 0u; _ki < 256u; _ki++) {\n");
+        } else {
+            sb_append_cstr(out,
+                "    uint8_t _kp[264];\n"
+                "    for (size_t _ki = 0u; _ki < 256u; _ki++) {\n");
+        }
 #if FIR_FORGE_KS_FAMILY == 1
         sb_appendf(out,
             "        uint8_t _kv = (uint8_t)((_fv_rotr(_ks0 ^ ((uint64_t)_ki * _ks1), %uu) >> 16) + ((uint64_t)_ki * 0x%llxULL));\n",
@@ -2019,7 +2601,9 @@ static void jud_emit_vm_v2_fn_runner(
 #endif
         sb_append_cstr(out,
             "    }\n"
-            "    for (size_t _ki = 0u; _ki < 8u; _ki++) _kp[256u + _ki] = _kp[_ki];\n"
+            "    for (size_t _ki = 0u; _ki < 8u; _ki++) _kp[256u + _ki] = _kp[_ki];\n");
+        if (use_vm_fast) sb_append_cstr(out, "    }\n");
+        sb_append_cstr(out,
             "    #define _FV_KP_BASE(lo) _kp[(lo)]\n"
             "    #define _FV_KP(lo) _kp[(lo)]\n");
         if (small_bc) {
@@ -2106,10 +2690,7 @@ static void jud_emit_vm_v2_fn_runner(
         "    const uint64_t _enc0 = _WRAP(_B);\n"
         "    const uint64_t _enc1 = _WRAP(_A + _B);\n");
 
-    if (use_vm_fast) {
-        sb_append_cstr(out,
-            "    typedef struct { uintptr_t h; uint64_t imm; uint64_t imm2; uint32_t meta; uint32_t aux; } _fv_dt_t;\n");
-    }
+    /* _fv_dt_t already declared above when use_vm_fast == 1 */
 
     /* 2-slot _enc0 guard pad below _st enables provably safe branchless binary/unary ops */
     if (use_kp) {
@@ -2286,20 +2867,15 @@ static void jud_emit_vm_v2_fn_runner(
     #define _T1_SW_FOR(sl) ((((uint32_t)(sl) ^ _t1_sw_k) * _t1_sw_m) & 127u)
 
     if (use_vm_fast) {
-        /* Ephemeral Pre-Decoded Direct-Threaded VM (v1.5.1 --vm-fast):
-         * Decrypts bytecode ONCE per top-level call into stack-local `_dt[dt_cap]`,
-         * masking handler pointers with `_pm_ptr` and non-affine immediates with `_dt_imask`,
-         * keeping zero plaintext secrets in `_dt[]`, and volatile-wiping `_dt[]` before exit! */
-        sb_appendf(out,
-            "    _fv_dt_t _dt[%zu];\n"
-            "    uint16_t _pc2i[%zu];\n"
-            "    uint32_t _jraw[%zu];\n"
-            "    uint8_t _jkind[%zu];\n"
-            "    const uintptr_t _pm_ptr = (uintptr_t)((_ks0 ^ _ks1 ^ ((uint64_t)(uintptr_t)_dt * 0x9E3779B97F4A7C15ULL)) | 1ULL);\n"
-            "    const uint64_t _dt_imask = (_ks0 + _ks1) ^ ((uint64_t)(uintptr_t)_dt * 0xBF58476D1CE4E5B9ULL) ^ _A;\n"
-            "    (void)_pm_ptr; (void)_dt_imask;\n"
-            "    for (size_t _pi = 0u; _pi <= _blen; _pi++) _pc2i[_pi] = 0xFFFFu;\n",
-            dt_cap, bc_len + 1u, dt_cap, dt_cap);
+        /* Sealed Once-Init Pre-Decoded Direct-Threaded VM (v1.5.2 --vm-fast):
+         * Decrypts bytecode ONCE on call #0 into sealed `_fc.dt[dt_cap]` (masked by `_pm_ptr`,
+         * `_dt_imask`, affine E(v)=v*A+B, and coupled to g_fir_ok_seal). Calls #1..N execute directly! */
+        sb_append_cstr(out,
+            "    _fv_dt_t *const _dt = _fc.dt;\n"
+            "    uintptr_t _pm_ptr = 0u;\n"
+            "    uint64_t _dt_imask = 0ULL;\n"
+            "    size_t _ni = 0u;\n"
+            "    (void)_pm_ptr; (void)_dt_imask;\n");
 
 #if FIR_VAR_VM_TOPOLOGY == 1
         sb_appendf(out,
@@ -2369,9 +2945,32 @@ static void jud_emit_vm_v2_fn_runner(
             "#endif\n");
 #endif
 
-        /* Pass 1: One-time ephemeral pre-decode into stack-local _dt[] */
+        /* Pass 1: Sealed once-init pre-decode into _fc.dt[] */
         sb_appendf(out,
-            "    size_t _ni = 0u;\n"
+            "    if (_FV_LIKELY(_fc_hit)) {\n"
+            "        uint64_t _gs = g_fir_ok_seal;\n"
+            "        _pm_ptr = (uintptr_t)(_fc.pm_ptr ^ _gs);\n"
+            "        _dt_imask = _fc.imask ^ _gs;\n"
+            "        _ni = _fc.ni;\n"
+            "    } else {\n"
+            "#if defined(__GNUC__) || defined(__clang__)\n"
+            "        while (__atomic_exchange_n(&_fc_lock, 1, __ATOMIC_ACQUIRE)) {}\n"
+            "        if (__atomic_load_n(&_fc_ready, __ATOMIC_ACQUIRE)) {\n"
+            "            __atomic_store_n(&_fc_lock, 0, __ATOMIC_RELEASE);\n"
+            "            uint64_t _gs = g_fir_ok_seal;\n"
+            "            _pm_ptr = (uintptr_t)(_fc.pm_ptr ^ _gs);\n"
+            "            _dt_imask = _fc.imask ^ _gs;\n"
+            "            _ni = _fc.ni;\n"
+            "        } else {\n"
+            "#endif\n"
+            "        uint16_t _pc2i[%zu];\n"
+            "        uint32_t _jraw[%zu];\n"
+            "        uint8_t _jkind[%zu];\n"
+            "        _pm_ptr = (uintptr_t)((_ks0 ^ _ks1 ^ ((uint64_t)(uintptr_t)_dt * 0x9E3779B97F4A7C15ULL)) | 1ULL);\n"
+            "        _dt_imask = (_ks0 + _ks1) ^ ((uint64_t)(uintptr_t)_dt * 0xBF58476D1CE4E5B9ULL) ^ _A;\n"
+            "        for (size_t _pi = 0u; _pi <= _blen; _pi++) _pc2i[_pi] = 0xFFFFu;\n",
+            bc_len + 1u, dt_cap, dt_cap);
+        sb_appendf(out,
             "    while (_pc < _blen) {\n"
             "        if (_ni >= %zuu) _FV_ABORT();\n"
             "        _pc2i[_pc] = (uint16_t)_ni;\n"
@@ -2629,6 +3228,36 @@ static void jud_emit_vm_v2_fn_runner(
             "            if (_jk == 1u) _dt[_ji].meta = (uint32_t)_ti;\n"
             "            else _dt[_ji].meta |= ((uint32_t)_ti << 16);\n"
             "        }\n"
+            "    }\n"
+            "        {\n"
+            "            uint64_t _gs = g_fir_ok_seal;\n"
+            "            _fc.ks0 = _ks0 ^ _gs; _fc.ks1 = _ks1 ^ _gs;\n"
+            "            _fc.A = _A ^ _gs; _fc.Ai = _Ai ^ _gs; _fc.B = _B ^ _gs;\n"
+#if FIR_SYNTH_WRAP_N > 0
+            "            _fc.X = _X ^ _gs;\n"
+#else
+            "            _fc.X = 0ULL;\n"
+#endif
+            "            _fc.ck.p1 = _ck.p1 ^ _gs; _fc.ck.p2 = _ck.p2 ^ _gs; _fc.ck.p3 = _ck.p3 ^ _gs;\n"
+            "            _fc.ck.imA = _ck.imA ^ _gs; _fc.ck.iaA = _ck.iaA ^ _gs;\n"
+            "            _fc.ck.imB = _ck.imB ^ _gs; _fc.ck.iaB = _ck.iaB ^ _gs;\n"
+            "            _fc.ck.ikB = _ck.ikB ^ _gs; _fc.ck.mc = _ck.mc ^ _gs;\n"
+            "            _fc.ck.lmA = (uint8_t)(_ck.lmA ^ (uint8_t)_gs);\n"
+            "            _fc.ck.lmB = (uint8_t)(_ck.lmB ^ (uint8_t)_gs);\n"
+            "            _fc.pm_ptr = (uint64_t)_pm_ptr ^ _gs;\n"
+            "            _fc.imask = _dt_imask ^ _gs;\n"
+            "            _fc.ni = _ni;\n");
+        if (use_mask) sb_append_cstr(out, "            _fc.wm = _wm ^ _gs;\n");
+        else sb_append_cstr(out, "            _fc.wm = 0ULL;\n");
+        sb_append_cstr(out,
+            "        }\n"
+            "#if defined(__GNUC__) || defined(__clang__)\n"
+            "        __atomic_store_n(&_fc_ready, 1, __ATOMIC_RELEASE);\n"
+            "        __atomic_store_n(&_fc_lock, 0, __ATOMIC_RELEASE);\n"
+            "        }\n"
+            "#else\n"
+            "        _fc_ready = 1;\n"
+            "#endif\n"
             "    }\n"
             "    const _fv_dt_t *_ip = _dt;\n"
             "    const _fv_dt_t *_cur = _dt;\n");
@@ -3100,6 +3729,32 @@ static void jud_emit_vm_v2_fn_runner(
             case FPVM_PRINT:
                 sb_append_cstr(out, "{ printf(\"%llu\\n\", (unsigned long long)_B_DEC(_RAW_POP())); } _VM_NEXT();\n");
                 break;
+            case FPVM_PRINT_STR:
+                sb_append_cstr(out, "{ uint64_t _ps = _B_DEC(_RAW_POP()); const char *_s = (const char *)(uintptr_t)_ps; printf(\"%s\\n\", _s ? _s : \"\"); _VM_PUSH_RAW(_enc0); } _VM_NEXT();\n");
+                break;
+            case FPVM_ASSERT:
+                sb_append_cstr(out, "{ uint64_t _al = _B_DEC(_RAW_POP()); uint64_t _ac = _B_DEC(_RAW_POP()); if (!_ac) { fprintf(stderr, \"assertion failed at line %llu\\n\", (unsigned long long)_al); _FV_ABORT(); } _VM_PUSH_RAW(_enc0); } _VM_NEXT();\n");
+                break;
+            case FPVM_BYTES_NEW:
+                if (uses_bytes) sb_append_cstr(out, "{ uint64_t _bn = _B_DEC(_RAW_POP()); _VM_PUSH_RAW(_B_ENC(_fir_bytes_new(_bn))); } _VM_NEXT();\n");
+                else sb_append_cstr(out, "{ _FV_ABORT(); }\n");
+                break;
+            case FPVM_BYTES_GET:
+                if (uses_bytes) sb_appendf(out, "{ uint64_t _bi = _B_DEC(_RAW_POP()); uint64_t _bh = _B_DEC(_RAW_POP()); _VM_PUSH_RAW(_B_ENC(_fir_bytes_get(_bh, _bi, %s))); } _VM_NEXT();\n", use_mask ? "_wm" : "0xFFFFFFFFFFFFFFFFULL");
+                else sb_append_cstr(out, "{ _FV_ABORT(); }\n");
+                break;
+            case FPVM_BYTES_SET:
+                if (uses_bytes) sb_appendf(out, "{ uint64_t _bv = _B_DEC(_RAW_POP()); uint64_t _bi = _B_DEC(_RAW_POP()); uint64_t _bh = _B_DEC(_RAW_POP()); _VM_PUSH_RAW(_B_ENC(_fir_bytes_set(_bh, _bi, _bv, %s))); } _VM_NEXT();\n", use_mask ? "_wm" : "0xFFFFFFFFFFFFFFFFULL");
+                else sb_append_cstr(out, "{ _FV_ABORT(); }\n");
+                break;
+            case FPVM_BYTES_LEN:
+                if (uses_bytes) sb_appendf(out, "{ uint64_t _bh = _B_DEC(_RAW_POP()); _VM_PUSH_RAW(_B_ENC(_fir_bytes_len(_bh, %s))); } _VM_NEXT();\n", use_mask ? "_wm" : "0xFFFFFFFFFFFFFFFFULL");
+                else sb_append_cstr(out, "{ _FV_ABORT(); }\n");
+                break;
+            case FPVM_BYTES_FREE:
+                if (uses_bytes) sb_append_cstr(out, "{ uint64_t _bh = _B_DEC(_RAW_POP()); _VM_PUSH_RAW(_B_ENC(_fir_bytes_free(_bh))); } _VM_NEXT();\n");
+                else sb_append_cstr(out, "{ _FV_ABORT(); }\n");
+                break;
             case FPVM_RET:
                 if (has_self_rec) {
                     sb_appendf(out,
@@ -3423,9 +4078,10 @@ static void jud_emit_vm_v2_fn_runner(
         "    _ret = (_ks0 ^ _ks1) + (_A ^ _B);\n");
     if (use_vm_fast) {
         sb_append_cstr(out,
-            "    { volatile unsigned char *_dz = (volatile unsigned char *)_dt; for (size_t _wi = 0u; _wi < sizeof(_dt); _wi++) _dz[_wi] = 0u; }\n");
-    }
-    if (use_kp) {
+            "#if defined(__GNUC__) || defined(__clang__)\n"
+            "    __atomic_store_n(&_fc_lock, 0, __ATOMIC_RELEASE);\n"
+            "#endif\n");
+    } else if (use_kp) {
         sb_append_cstr(out, "    for (size_t _wi = 0u; _wi < 264u; _wi++) ((volatile uint8_t *)_kp)[_wi] = 0u;\n");
     }
     if (has_self_rec && nlocals > 0) {
@@ -3441,11 +4097,7 @@ static void jud_emit_vm_v2_fn_runner(
         "    if (!_ret_ok) {\n"
         "        _ret = (_ks0 ^ _ks1) + (_A ^ _B);\n"
         "    }\n");
-    if (use_vm_fast) {
-        sb_append_cstr(out,
-            "    { volatile unsigned char *_dz = (volatile unsigned char *)_dt; for (size_t _wi = 0u; _wi < sizeof(_dt); _wi++) _dz[_wi] = 0u; }\n");
-    }
-    if (use_kp) {
+    if (!use_vm_fast && use_kp) {
         sb_append_cstr(out, "    for (size_t _wi = 0u; _wi < 264u; _wi++) ((volatile uint8_t *)_kp)[_wi] = 0u;\n");
     }
     if (has_self_rec && nlocals > 0) {
@@ -3807,6 +4459,20 @@ static int jud_emit_body_c99(
                 sb_append_cstr(out, "    { uint64_t _a = (_sp > 0 ? _st[_sp - 1] : 0ULL); FIR_PUSH(_a); }\n");
             } else if (jtok_eq(t, "swap")) {
                 sb_append_cstr(out, "    if (_sp >= 2) { uint64_t _t = _st[_sp - 1]; _st[_sp - 1] = _st[_sp - 2]; _st[_sp - 2] = _t; }\n");
+            } else if (jtok_eq(t, "print_str")) {
+                sb_append_cstr(out, "    { uint64_t _ps = FIR_POP(); const char *_s = (const char *)(uintptr_t)_ps; printf(\"%s\\n\", _s ? _s : \"\"); FIR_PUSH(0ULL); }\n");
+            } else if (jtok_eq(t, "__fir_assert")) {
+                sb_append_cstr(out, "    { uint64_t _al = FIR_POP(), _ac = FIR_POP(); if (!_ac) { fprintf(stderr, \"assertion failed at line %llu\\n\", (unsigned long long)_al); _exit(1); } FIR_PUSH(0ULL); }\n");
+            } else if (jtok_eq(t, "bytes_new_u16")) {
+                sb_append_cstr(out, "    { uint64_t _bn = FIR_POP(); FIR_PUSH(_fir_bytes_new(_bn)); }\n");
+            } else if (jtok_eq(t, "bytes_get_u16")) {
+                sb_appendf(out, "    { uint64_t _bi = FIR_POP(), _bh = FIR_POP(); FIR_PUSH(_fir_bytes_get(_bh, _bi, 0x%llxULL)); }\n", (unsigned long long)word_mask);
+            } else if (jtok_eq(t, "bytes_set_u16")) {
+                sb_appendf(out, "    { uint64_t _bv = FIR_POP(), _bi = FIR_POP(), _bh = FIR_POP(); FIR_PUSH(_fir_bytes_set(_bh, _bi, _bv, 0x%llxULL)); }\n", (unsigned long long)word_mask);
+            } else if (jtok_eq(t, "bytes_len_u16")) {
+                sb_appendf(out, "    { uint64_t _bh = FIR_POP(); FIR_PUSH(_fir_bytes_len(_bh, 0x%llxULL)); }\n", (unsigned long long)word_mask);
+            } else if (jtok_eq(t, "bytes_free")) {
+                sb_append_cstr(out, "    { uint64_t _bh = FIR_POP(); FIR_PUSH(_fir_bytes_free(_bh)); }\n");
             } else if (with_stdlib && jtok_eq(t, "atomic_new")) {
                 sb_append_cstr(out, "    { uint64_t _a0 = FIR_POP(); FIR_PUSH(fir_sync_atomic_new(_a0)); }\n");
             } else if (with_stdlib && jtok_eq(t, "atomic_load")) {
@@ -4288,6 +4954,20 @@ static int jud_compile_to_c99(
         "#define FIR_PUSH(v) do { if (_sp >= FIR_STACK_CAP) { fprintf(stderr, \"fir: operand stack overflow\\n\"); _exit(1); } _st[_sp++] = (uint64_t)(v); } while (0)\n"
         "#define FIR_POP() (_sp > 0 ? _st[--_sp] : 0ULL)\n\n");
 
+    int uses_bytes = 0;
+    for (size_t ti = 0u; ti < tv.count; ti++) {
+        if (tv.items[ti].kind == JTOK_COLON_IDENT &&
+            (jtok_eq(&tv.items[ti], "bytes_new_u16") || jtok_eq(&tv.items[ti], "bytes_get_u16") ||
+             jtok_eq(&tv.items[ti], "bytes_set_u16") || jtok_eq(&tv.items[ti], "bytes_len_u16") ||
+             jtok_eq(&tv.items[ti], "bytes_free"))) {
+            uses_bytes = 1;
+            break;
+        }
+    }
+    if (uses_bytes) {
+        jud_emit_builtin_bytes_rt(out);
+    }
+
     if (shield) {
         jud_emit_shield_preamble(out, shield_guard_seed, &shield->rng);
     }
@@ -4343,6 +5023,31 @@ static int jud_compile_to_c99(
     }
     sb_append_cstr(out, "\n");
 
+    /* Verify compile-time call arities across all functions before codegen */
+    for (int fi = 0; fi < n_fns; fi++) {
+        if (jud_verify_call_arities(tv.items, fns[fi].body_start, fns[fi].body_end, fns, n_fns, fns[fi].name) != 0) {
+            free(tv.items);
+            return 1;
+        }
+    }
+    if (has_top) {
+        if (jud_verify_call_arities(tv.items, top_start, top_end, fns, n_fns, "__top") != 0) {
+            free(tv.items);
+            return 1;
+        }
+    }
+
+    /* Identify shielded leaf helpers eligible for --vm-fast token-level inlining */
+    uint8_t is_leaf_helper[128];
+    memset(is_leaf_helper, 0, sizeof(is_leaf_helper));
+    if (shield && fir_vm_fast_enabled()) {
+        for (int gi = 0; gi < n_fns; gi++) {
+            if (jud_fn_is_inlinable_leaf(tv.items, fns, n_fns, gi, fn_shield, entry_fn)) {
+                is_leaf_helper[gi] = 1u;
+            }
+        }
+    }
+
     /* Function definitions (buffered so _fv_exec is emitted before them only if any function uses VM) */
     StrBuf fn_defs;
     sb_init(&fn_defs);
@@ -4384,19 +5089,45 @@ static int jud_compile_to_c99(
         int fn_has_self_rec = 0;
         uint32_t fn_n_insns = 0u;
         int want_shield = (shield != NULL && fn_shield[fi] != 0u);
+        JTokVec inl_tv;
+        JStrArena inl_arena;
+        memset(&inl_tv, 0, sizeof(inl_tv));
+        memset(&inl_arena, 0, sizeof(inl_arena));
         if (want_shield) {
             fir_poly_vm_fn_ctx_init(&fctx, shield, (uint32_t)fi);
-            compiled_vm = jud_try_compile_body_vm(tv.items, fn->body_start, fn->body_end,
-                                                  fns, n_fns, &locals, word_mask,
-                                                  fn->has_ret, &fctx, &vmbc, &vmstrs, &bc_chk, NULL,
-                                                  &fn_has_loop, &fn_has_self_rec, &fn_n_insns);
+            if (fir_vm_fast_enabled()) {
+                JNameSet inl_locals = locals;
+                int did_inl = jud_inline_body_tokens(tv.items, fn->body_start, fn->body_end,
+                                                     fns, n_fns, is_leaf_helper, &inl_locals,
+                                                     &inl_tv, &inl_arena);
+                if (did_inl) {
+                    compiled_vm = jud_try_compile_body_vm(inl_tv.items, 0u, inl_tv.count,
+                                                          fns, n_fns, &inl_locals, word_mask,
+                                                          fn->has_ret, &fctx, &vmbc, &vmstrs, &bc_chk, NULL,
+                                                          &fn_has_loop, &fn_has_self_rec, &fn_n_insns);
+                    if (compiled_vm) locals = inl_locals;
+                }
+                if (!compiled_vm) {
+                    free(inl_tv.items); inl_tv.items = NULL; inl_tv.count = 0u; inl_tv.cap = 0u;
+                    jarena_free(&inl_arena);
+                }
+            }
+            if (!compiled_vm) {
+                fir_poly_vm_fn_ctx_init(&fctx, shield, (uint32_t)fi);
+                compiled_vm = jud_try_compile_body_vm(tv.items, fn->body_start, fn->body_end,
+                                                      fns, n_fns, &locals, word_mask,
+                                                      fn->has_ret, &fctx, &vmbc, &vmstrs, &bc_chk, NULL,
+                                                      &fn_has_loop, &fn_has_self_rec, &fn_n_insns);
+            }
         }
         if (compiled_vm) {
             any_vm = 1;
             jud_emit_vm_bc_array(fdef_out, (uint32_t)fi, &vmbc);
-            jud_emit_vm_v2_fn_runner(fdef_out, &fctx, bc_chk, shield_k_ok, vmbc.len, locals.count, word_mask, &vmstrs, fn_has_loop, fn_has_self_rec, fn->argc, fn_n_insns);
+            jud_emit_vm_v2_fn_runner(fdef_out, &fctx, bc_chk, shield_k_ok, vmbc.len, locals.count, word_mask, &vmstrs, fn_has_loop, fn_has_self_rec, fn->argc, fn_n_insns, uses_bytes);
             free(vmbc.data);
             free(vmstrs.items);
+            free(inl_tv.items);
+            jarena_free(&inl_arena);
             sb_appendf(fdef_out, "static %s jfn_%s(", fn->has_ret ? "uint64_t" : "void", fn->name);
             if (fn->argc == 0) sb_append_cstr(fdef_out, "void");
             for (int k = 0; k < fn->argc; k++) {
@@ -4479,7 +5210,7 @@ static int jud_compile_to_c99(
         if (compiled_vm) {
             any_vm = 1;
             jud_emit_vm_bc_array(fdef_out, (uint32_t)n_fns, &vmbc);
-            jud_emit_vm_v2_fn_runner(fdef_out, &fctx, bc_chk, shield_k_ok, vmbc.len, locals.count, word_mask, &vmstrs, top_has_loop, top_has_self_rec, 0, top_n_insns);
+            jud_emit_vm_v2_fn_runner(fdef_out, &fctx, bc_chk, shield_k_ok, vmbc.len, locals.count, word_mask, &vmstrs, top_has_loop, top_has_self_rec, 0, top_n_insns, uses_bytes);
             free(vmbc.data);
             free(vmstrs.items);
             sb_appendf(fdef_out,
@@ -4791,6 +5522,19 @@ static int cmd_build_or_run(
             src = vsrc;
             src_len = vlen;
         }
+        uint8_t *dsrc = NULL;
+        size_t dlen = 0u;
+        FirSurfaceDiag sdiag;
+        if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, &sdiag) != 0) {
+            fir_surface_print_diag(in_path, &sdiag);
+            free(src);
+            return 1;
+        }
+        if (dsrc) {
+            free(src);
+            src = dsrc;
+            src_len = dlen;
+        }
     }
 
     int needs_norm = jud_requires_surface_norm(in_path, src, src_len);
@@ -5038,6 +5782,19 @@ static int fir_compile_enclave_bundle(
             free(src);
             src = vsrc;
             src_len = vlen;
+        }
+        uint8_t *dsrc = NULL;
+        size_t dlen = 0u;
+        FirSurfaceDiag sdiag;
+        if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, &sdiag) != 0) {
+            fir_surface_print_diag(in_path, &sdiag);
+            free(src);
+            return -1;
+        }
+        if (dsrc) {
+            free(src);
+            src = dsrc;
+            src_len = dlen;
         }
     }
 
@@ -6737,6 +7494,17 @@ static void jud_emit_pic_vm_fn_runner(
                     sb_append_cstr(out, "{ _UNA_PREP_RAW(_ea); _UNA_SET_TOP(_ENC((_DEC(_ea) + 1ULL) & _wm)); } break;\n");
                 }
                 break;
+            case FPVM_ASSERT:
+                sb_append_cstr(out, "{ uint64_t _al = _B_DEC(_RAW_POP()); uint64_t _ac = _B_DEC(_RAW_POP()); (void)_al; if (!_ac) goto _L_sentinel; _VM_PUSH_RAW(_enc0); } break;\n");
+                break;
+            case FPVM_PRINT_STR:
+            case FPVM_BYTES_NEW:
+            case FPVM_BYTES_GET:
+            case FPVM_BYTES_SET:
+            case FPVM_BYTES_LEN:
+            case FPVM_BYTES_FREE:
+                sb_append_cstr(out, "{ goto _L_sentinel; }\n");
+                break;
             case FPVM_BIJ_EQ:
             case FPVM_BIJ_NE: {
                 const char *cmp_op = (op == FPVM_BIJ_NE) ? "!=" : "==";
@@ -7163,6 +7931,17 @@ static int fir_compile_pic_polyvm_blob(
         goto cleanup;
     }
 
+    /* Identify shielded leaf helpers eligible for --vm-fast inlining in Tier 2 PIC */
+    uint8_t pic_leaf[128];
+    memset(pic_leaf, 0, sizeof(pic_leaf));
+    if (fir_vm_fast_enabled()) {
+        for (int gi = 0; gi < n_fns; gi++) {
+            if (gi != entry_slot && jud_fn_is_inlinable_leaf(tv.items, fns, n_fns, gi, NULL, NULL)) {
+                pic_leaf[gi] = 1u;
+            }
+        }
+    }
+
     FirPicTardosSlots tardos_emit;
     memset(&tardos_emit, 0, sizeof(tardos_emit));
     size_t total_bc = 0u;
@@ -7172,13 +7951,20 @@ static int fir_compile_pic_polyvm_blob(
         size_t bend = is_top ? top_end : fns[fi].body_end;
         int has_ret = is_top ? 1 : fns[fi].has_ret;
 
-        /* Freestanding PIC blob rejects strings, hostcalls, and print (!) */
+        /* Freestanding PIC blob rejects strings, hostcalls, print, and heap bytes */
         for (size_t ti = bstart; ti < bend; ti++) {
             const JTok *tok = &tv.items[ti];
             if (tok->kind == JTOK_HC || tok->kind == JTOK_STR ||
-                (tok->kind == JTOK_OP && jtok_eq(tok, "!"))) {
+                (tok->kind == JTOK_OP && jtok_eq(tok, "!")) ||
+                (tok->kind == JTOK_COLON_IDENT &&
+                 (jtok_eq(tok, "print_str") || jtok_eq(tok, "bytes_new_u16") ||
+                  jtok_eq(tok, "bytes_get_u16") || jtok_eq(tok, "bytes_set_u16") ||
+                  jtok_eq(tok, "bytes_len_u16") || jtok_eq(tok, "bytes_free")))) {
                 goto cleanup;
             }
+        }
+        if (jud_verify_call_arities(tv.items, bstart, bend, fns, n_fns, is_top ? "__top" : fns[fi].name) != 0) {
+            goto cleanup;
         }
 
         JNameSet locals;
@@ -7199,17 +7985,38 @@ static int fir_compile_pic_polyvm_blob(
                 }
             }
         }
-        fn_nlocals[fi] = locals.count;
 
-        fir_poly_vm_fn_ctx_init(&fctxs[fi], &pctx, (uint32_t)fi);
         JVmStrTab vmstrs;
         memset(&vmstrs, 0, sizeof(vmstrs));
         uint64_t fn_chk = 0ULL;
-        int ok = jud_try_compile_body_vm_ex(tv.items, bstart, bend, fns, n_fns, &locals,
+        int ok = 0;
+        if (fir_vm_fast_enabled()) {
+            JTokVec inl_tv;
+            JStrArena inl_arena;
+            JNameSet inl_locals = locals;
+            int did_inl = jud_inline_body_tokens(tv.items, bstart, bend, fns, n_fns,
+                                                 pic_leaf, &inl_locals, &inl_tv, &inl_arena);
+            if (did_inl) {
+                fir_poly_vm_fn_ctx_init(&fctxs[fi], &pctx, (uint32_t)fi);
+                ok = jud_try_compile_body_vm_ex(inl_tv.items, 0u, inl_tv.count, fns, n_fns, &inl_locals,
+                                                word_mask, has_ret, &fctxs[fi], &vmbcs[fi],
+                                                &vmstrs, &fn_chk, NULL, &fn_has_loop[fi],
+                                                &fn_has_self_rec[fi], &fn_n_insns[fi],
+                                                (fi == entry_slot) ? &tardos_emit : NULL);
+                if (ok) locals = inl_locals;
+            }
+            free(inl_tv.items);
+            jarena_free(&inl_arena);
+        }
+        if (!ok) {
+            fir_poly_vm_fn_ctx_init(&fctxs[fi], &pctx, (uint32_t)fi);
+            ok = jud_try_compile_body_vm_ex(tv.items, bstart, bend, fns, n_fns, &locals,
                                             word_mask, has_ret, &fctxs[fi], &vmbcs[fi],
                                             &vmstrs, &fn_chk, NULL, &fn_has_loop[fi],
                                             &fn_has_self_rec[fi], &fn_n_insns[fi],
                                             (fi == entry_slot) ? &tardos_emit : NULL);
+        }
+        fn_nlocals[fi] = locals.count;
         free(vmstrs.items);
         if (!ok || vmbcs[fi].len == 0u) {
             goto cleanup;
