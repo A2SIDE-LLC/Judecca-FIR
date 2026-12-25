@@ -2,6 +2,8 @@
 
 Judecca FIR includes a zero-dependency C99 standard library runtime (`runtime/fir_stdlib_rt.c` / `runtime/fir_stdlib_bridge.c`) with **Personal Forge shuffled hostcall IDs** (`FPVM_HOSTCALL` / `FIR_HOSTCALL`), enabling pure `.jds` programs to perform floating-point math, file I/O, TCP networking, and 60 FPS GUI rendering.
 
+> **New in `v1.6.0`:** Basic IEEE-754 **`f64`** (`let pi: f64 = 3.14;`, `+ - * / == != < <= > >=`, unary `-`, `f64()`/`i64()`/`u64()` casts, `print(pi)` with **zero `libm` dependency**), signed **`i64`**, and **large fixed arrays up to `65,536`** (`[0; 1024]`, `[0.0; 4096]`) now work directly in `.jds` **without requiring `--with-stdlib`**. Use `--with-stdlib` when you need `fir_f64_sqrt`, filesystem I/O, TCP/HTTPS, FFI, or 2D/3D GUI.
+
 ## Pure `.jds` Built-in GUI & Timing Calls
 
 When compiling with `--with-stdlib --fir`, the following built-ins are lowered directly into Tier 1 Hardened Poly-VM `FPVM_HOSTCALL` instructions (zero C glue code needed; `examples/galaga.jds` compiles all **7/7 functions** inside the VM):

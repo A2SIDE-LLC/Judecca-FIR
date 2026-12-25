@@ -32,6 +32,27 @@
 #define FIR_DS_MAYBE_UNUSED
 #endif
 
+/* Strict compile-time low-entropy secret check (--strict-secret-entropy / FIR_STRICT_SECRET_ENTROPY=1) */
+static int g_fir_strict_secret_entropy = 0;
+
+static int ds_strict_secret_entropy_enabled(void) {
+    if (g_fir_strict_secret_entropy) return 1;
+    const char *e = getenv("FIR_STRICT_SECRET_ENTROPY");
+    return (e && e[0] != '\0' && strcmp(e, "0") != 0) ? 1 : 0;
+}
+
+static inline double ds_u2d(uint64_t u) {
+    double d = 0.0;
+    memcpy(&d, &u, sizeof(d));
+    return d;
+}
+
+static inline uint64_t ds_d2u(double d) {
+    uint64_t u = 0ULL;
+    memcpy(&u, &d, sizeof(u));
+    return u;
+}
+
 /* -------------------------------------------------------------------------
  * Dynamic byte buffer (self-contained, OOM-safe)
  * ------------------------------------------------------------------------- */
@@ -119,6 +140,7 @@ typedef enum {
     DS_EOF = 0,
     DS_IDENT,
     DS_NUM,
+    DS_FLOAT,
     DS_STR,
     /* Keywords */
     DS_KW_WORD,
@@ -145,6 +167,7 @@ typedef enum {
     DS_KW_ASSERT,
     DS_KW_SELF,
     DS_KW_PUB,
+    DS_KW_IMPORT,
     /* Punctuation & Operators */
     DS_LPAREN,    /* ( */
     DS_RPAREN,    /* ) */
@@ -263,6 +286,7 @@ static DsTokKind ds_classify_kw(const char *s, size_t n) {
             if (memcmp(s, "struct", 6) == 0) return DS_KW_STRUCT;
             if (memcmp(s, "return", 6) == 0) return DS_KW_RETURN;
             if (memcmp(s, "assert", 6) == 0) return DS_KW_ASSERT;
+            if (memcmp(s, "import", 6) == 0) return DS_KW_IMPORT;
             break;
         case 8:
             if (memcmp(s, "continue", 8) == 0) return DS_KW_CONTINUE;
@@ -395,7 +419,7 @@ static int fir_surface_should_desugar(const char *in_path, const uint8_t *src, s
 #endif
     }
     static const char *const kws[] = {
-        "word", "const", "enum", "struct", "impl", "fn", "pub",
+        "word", "const", "enum", "struct", "impl", "fn", "pub", "import",
         "let", "if", "while", "for", "match", "return", "print", "assert"
     };
     for (size_t k = 0u; k < sizeof(kws) / sizeof(kws[0]); k++) {
@@ -532,6 +556,61 @@ static int ds_lex(const uint8_t *src, size_t len, DsTokVec *out, FirSurfaceDiag 
                         i++; col++;
                     } else break;
                 }
+                /* IEEE-754 f64 literal: digits.digits([eE][+-]?digits)? or digits[eE][+-]?digits
+                 * (does NOT trigger on range syntax `0..10` because src[i+1] is '.', not a digit). */
+                int is_dot_f = (i + 1u < len && src[i] == '.' && src[i + 1u] >= '0' && src[i + 1u] <= '9');
+                int is_exp_f = (i < len && (src[i] == 'e' || src[i] == 'E'));
+                if (is_dot_f || is_exp_f) {
+                    if (is_dot_f) {
+                        i++; col++; /* consume '.' */
+                        while (i < len && ((src[i] >= '0' && src[i] <= '9') || src[i] == '_')) {
+                            i++; col++;
+                        }
+                    }
+                    if (i < len && (src[i] == 'e' || src[i] == 'E')) {
+                        i++; col++;
+                        if (i < len && (src[i] == '+' || src[i] == '-')) { i++; col++; }
+                        size_t edigits = 0u;
+                        while (i < len && ((src[i] >= '0' && src[i] <= '9') || src[i] == '_')) {
+                            if (src[i] != '_') edigits++;
+                            i++; col++;
+                        }
+                        if (edigits == 0u) {
+                            ds_set_diag(diag, "E2001", t.line, t.col, "invalid floating-point exponent");
+                            free(out->items); out->items = NULL; out->count = 0u;
+                            return -1;
+                        }
+                    }
+                    if (i < len && ds_is_ident_start(src[i])) {
+                        ds_set_diag(diag, "E2001", line, col, "unexpected character in floating-point literal");
+                        free(out->items); out->items = NULL; out->count = 0u;
+                        return -1;
+                    }
+                    char fbuf[128];
+                    size_t fl = 0u;
+                    for (size_t fi = st; fi < i; fi++) {
+                        if (src[fi] == '_') continue;
+                        if (fl + 1u >= sizeof(fbuf)) {
+                            ds_set_diag(diag, "E2001", t.line, t.col, "floating-point literal too long");
+                            free(out->items); out->items = NULL; out->count = 0u;
+                            return -1;
+                        }
+                        fbuf[fl++] = (char)src[fi];
+                    }
+                    fbuf[fl] = '\0';
+                    char *endp = NULL;
+                    double dv = strtod(fbuf, &endp);
+                    if (!endp || endp != fbuf + fl) {
+                        ds_set_diag(diag, "E2001", t.line, t.col, "invalid floating-point literal '%s'", fbuf);
+                        free(out->items); out->items = NULL; out->count = 0u;
+                        return -1;
+                    }
+                    t.kind = DS_FLOAT;
+                    t.len = i - st;
+                    t.num = ds_d2u(dv);
+                    if (ds_tv_push(out, t) != 0) goto oom;
+                    continue;
+                }
             }
             if (i < len && ds_is_ident_start(src[i])) {
                 ds_set_diag(diag, "E2001", line, col, "unexpected character in number literal");
@@ -649,46 +728,82 @@ oom:
 /* -------------------------------------------------------------------------
  * Built-in & Hostcall Registry (complete exact arity table)
  * ------------------------------------------------------------------------- */
+typedef enum {
+    DS_TY_WORD = 0,
+    DS_TY_I64,
+    DS_TY_F64,
+    DS_TY_STR,
+    DS_TY_STRUCT,
+    DS_TY_ARRAY,
+    DS_TY_VOID
+} DsTyKind;
+
+static int ds_ty_is_scalar(DsTyKind k) {
+    return k == DS_TY_WORD || k == DS_TY_I64 || k == DS_TY_F64 || k == DS_TY_STR;
+}
+
 typedef struct {
     const char *name;
     int argc;
-    int ret_str;
+    DsTyKind ret_kind;
 } DsBuiltinSpec;
 
 static const DsBuiltinSpec DS_BUILTINS[] = {
     /* Core language & bytes builtins */
-    {"print", 1, 0},
-    {"print_str", 1, 0},
-    {"assert", 1, 0},
-    {"__fir_assert", 2, 0},
-    {"bytes_new_u16", 1, 0},
-    {"bytes_get_u16", 2, 0},
-    {"bytes_set_u16", 3, 0},
-    {"bytes_len_u16", 1, 0},
-    {"bytes_free", 1, 0},
+    {"print", 1, DS_TY_WORD},
+    {"print_str", 1, DS_TY_WORD},
+    {"print_i64", 1, DS_TY_WORD},
+    {"print_f64", 1, DS_TY_WORD},
+    {"assert", 1, DS_TY_WORD},
+    {"__fir_assert", 2, DS_TY_WORD},
+    {"bytes_new_u16", 1, DS_TY_WORD},
+    {"bytes_get_u16", 2, DS_TY_WORD},
+    {"bytes_set_u16", 3, DS_TY_WORD},
+    {"bytes_len_u16", 1, DS_TY_WORD},
+    {"bytes_free", 1, DS_TY_WORD},
+    /* First-class signed i64 builtins (v1.6.0) */
+    {"i64_lt", 2, DS_TY_WORD},
+    {"i64_le", 2, DS_TY_WORD},
+    {"i64_gt", 2, DS_TY_WORD},
+    {"i64_ge", 2, DS_TY_WORD},
+    {"i64_div", 2, DS_TY_I64},
+    {"i64_mod", 2, DS_TY_I64},
+    {"i64_shr", 2, DS_TY_I64},
+    /* First-class IEEE-754 f64 builtins (v1.6.0) */
+    {"f64_add", 2, DS_TY_F64},
+    {"f64_sub", 2, DS_TY_F64},
+    {"f64_mul", 2, DS_TY_F64},
+    {"f64_div", 2, DS_TY_F64},
+    {"f64_neg", 1, DS_TY_F64},
+    {"f64_eq", 2, DS_TY_WORD},
+    {"f64_ne", 2, DS_TY_WORD},
+    {"f64_lt", 2, DS_TY_WORD},
+    {"f64_le", 2, DS_TY_WORD},
+    {"f64_gt", 2, DS_TY_WORD},
+    {"f64_ge", 2, DS_TY_WORD},
+    {"i64_to_f64", 1, DS_TY_F64},
+    {"u64_to_f64", 1, DS_TY_F64},
+    {"f64_to_i64", 1, DS_TY_I64},
+    {"f64_to_u64", 1, DS_TY_WORD},
     /* GUI hostcalls (1..12) */
-    {"gui_open", 2, 0},
-    {"gui_clear", 1, 0},
-    {"gui_rect", 5, 0},
-    {"gui_pixel", 3, 0},
-    {"gui_num", 4, 0},
-    {"gui_present", 0, 0},
-    {"gui_key", 1, 0},
-    {"gui_sleep", 1, 0},
-    {"gui_close", 0, 0},
-    {"gui_line", 5, 0},
-    {"gui_ticks_ms", 0, 0},
-    {"gui_save_ppm", 1, 0},
-    /* f64 hostcalls (20..28) */
-    {"f64_add", 2, 0},
-    {"f64_sub", 2, 0},
-    {"f64_mul", 2, 0},
-    {"f64_div", 2, 0},
-    {"f64_sqrt", 1, 0},
-    {"f64_ftoi", 1, 0},
-    {"f64_itof", 1, 0},
-    {"f64_cmp", 2, 0},
-    {"f64_unmask", 4, 0},
+    {"gui_open", 2, DS_TY_WORD},
+    {"gui_clear", 1, DS_TY_WORD},
+    {"gui_rect", 5, DS_TY_WORD},
+    {"gui_pixel", 3, DS_TY_WORD},
+    {"gui_num", 4, DS_TY_WORD},
+    {"gui_present", 0, DS_TY_WORD},
+    {"gui_key", 1, DS_TY_WORD},
+    {"gui_sleep", 1, DS_TY_WORD},
+    {"gui_close", 0, DS_TY_WORD},
+    {"gui_line", 5, DS_TY_WORD},
+    {"gui_ticks_ms", 0, DS_TY_WORD},
+    {"gui_save_ppm", 1, DS_TY_WORD},
+    /* Legacy f64 stdlib hostcalls (24..28) */
+    {"f64_sqrt", 1, DS_TY_F64},
+    {"f64_ftoi", 1, DS_TY_WORD},
+    {"f64_itof", 1, DS_TY_WORD},
+    {"f64_cmp", 2, DS_TY_WORD},
+    {"f64_unmask", 4, DS_TY_WORD},
     /* FS hostcalls (30..34) */
     {"fs_write", 2, 0},
     {"fs_read", 1, 0},
@@ -877,25 +992,26 @@ static const DsBuiltinSpec *ds_find_builtin(const char *s, size_t n) {
 /* -------------------------------------------------------------------------
  * Symbol tables & Parser state
  * ------------------------------------------------------------------------- */
-typedef enum {
-    DS_TY_WORD = 0,
-    DS_TY_STR,
-    DS_TY_STRUCT,
-    DS_TY_ARRAY,
-    DS_TY_VOID
-} DsTyKind;
-
 typedef struct {
     DsTyKind kind;
     int struct_idx;     /* valid for DS_TY_STRUCT */
-    int arr_len;        /* valid for DS_TY_ARRAY (1..64) */
-    DsTyKind elem_kind; /* DS_TY_WORD or DS_TY_STR */
+    int arr_len;        /* valid for DS_TY_ARRAY (1..65536) */
+    DsTyKind elem_kind; /* DS_TY_WORD, DS_TY_I64, DS_TY_F64, or DS_TY_STR */
 } DsType;
 
 typedef struct {
     char name[64];
     uint64_t val;
+    DsTyKind kind;
 } DsConst;
+
+typedef struct {
+    char fn_name[96];
+    uint32_t line;
+    uint32_t col;
+    uint64_t val;
+    int is_ne;
+} DsAuditFinding;
 
 typedef struct {
     char name[64];
@@ -953,16 +1069,16 @@ typedef struct {
     int word_declared;
     uint64_t word_mask;
 
-    DsConst consts[256];
+    DsConst consts[512];
     int n_consts;
 
-    DsEnumDef enums[64];
+    DsEnumDef enums[128];
     int n_enums;
 
-    DsStructDef structs[64];
+    DsStructDef structs[128];
     int n_structs;
 
-    DsFnSig fns[256];
+    DsFnSig fns[512];
     int n_fns;
 
     /* Active lexical scope stack inside current function */
@@ -972,8 +1088,19 @@ typedef struct {
     int tmp_seq;
     int rename_seq;
     int loop_depth;
+    int loop_scope_depth[64];
     int no_struct_lit;
     int cur_fn_has_ret;
+    DsTyKind cur_fn_ret_kind;
+    DsTyKind expected_ty_kind;
+    int in_fn;
+    char cur_fn_name[96];
+
+    /* Compile-time security audit collection (W4001 / E4001) */
+    int audit_collect;
+    DsAuditFinding *findings;
+    int n_findings;
+    int cap_findings;
 
     /* Names already claimed in current function (to detect shadowing across kinds/scopes) */
     char used_names[256][64];
@@ -1154,12 +1281,19 @@ static void ds_emit_arr_slot(DsBuf *b, const char *canon, int idx) {
 /* -------------------------------------------------------------------------
  * Constant expression evaluator (for const, enum, array len, for bounds, match pats)
  * ------------------------------------------------------------------------- */
-static int ds_eval_const_expr(DsParser *p, uint64_t *out_val);
+static int ds_eval_const_expr_t(DsParser *p, uint64_t *out_val, DsTyKind *out_kind);
 
-static int ds_eval_const_primary(DsParser *p, uint64_t *out_val) {
+static int ds_eval_const_primary_t(DsParser *p, uint64_t *out_val, DsTyKind *out_kind) {
     const DsTok *t = ds_peek(p);
+    *out_kind = DS_TY_WORD;
     if (t->kind == DS_NUM) {
         *out_val = t->num;
+        ds_bump(p);
+        return 0;
+    }
+    if (t->kind == DS_FLOAT) {
+        *out_val = t->num;
+        *out_kind = DS_TY_F64;
         ds_bump(p);
         return 0;
     }
@@ -1167,7 +1301,7 @@ static int ds_eval_const_primary(DsParser *p, uint64_t *out_val) {
     if (t->kind == DS_KW_FALSE) { *out_val = 0ULL; ds_bump(p); return 0; }
     if (t->kind == DS_LPAREN) {
         ds_bump(p);
-        if (ds_eval_const_expr(p, out_val) != 0) return -1;
+        if (ds_eval_const_expr_t(p, out_val, out_kind) != 0) return -1;
         return ds_expect(p, DS_RPAREN, "')'");
     }
     if (t->kind == DS_IDENT) {
@@ -1198,6 +1332,7 @@ static int ds_eval_const_primary(DsParser *p, uint64_t *out_val) {
         int ci = ds_find_const(p, t->ptr, t->len);
         if (ci >= 0) {
             *out_val = p->consts[ci].val;
+            *out_kind = p->consts[ci].kind;
             ds_bump(p);
             return 0;
         }
@@ -1210,79 +1345,141 @@ static int ds_eval_const_primary(DsParser *p, uint64_t *out_val) {
     return -1;
 }
 
-static int ds_eval_const_unary(DsParser *p, uint64_t *out_val) {
+static int ds_eval_const_unary_t(DsParser *p, uint64_t *out_val, DsTyKind *out_kind) {
     if (ds_peek(p)->kind == DS_MINUS) {
         ds_bump(p);
         uint64_t v = 0ULL;
-        if (ds_eval_const_unary(p, &v) != 0) return -1;
-        *out_val = (0ULL - v) & p->word_mask;
+        DsTyKind k = DS_TY_WORD;
+        if (ds_eval_const_unary_t(p, &v, &k) != 0) return -1;
+        if (k == DS_TY_F64) {
+            *out_val = ds_d2u(-ds_u2d(v));
+            *out_kind = DS_TY_F64;
+        } else {
+            *out_val = (0ULL - v) & p->word_mask;
+            *out_kind = k;
+        }
         return 0;
     }
     if (ds_peek(p)->kind == DS_BANG) {
         ds_bump(p);
         uint64_t v = 0ULL;
-        if (ds_eval_const_unary(p, &v) != 0) return -1;
+        DsTyKind k = DS_TY_WORD;
+        if (ds_eval_const_unary_t(p, &v, &k) != 0) return -1;
         *out_val = (v == 0ULL) ? 1ULL : 0ULL;
+        *out_kind = DS_TY_WORD;
         return 0;
     }
     if (ds_peek(p)->kind == DS_TILDE) {
         ds_bump(p);
         uint64_t v = 0ULL;
-        if (ds_eval_const_unary(p, &v) != 0) return -1;
+        DsTyKind k = DS_TY_WORD;
+        if (ds_eval_const_unary_t(p, &v, &k) != 0) return -1;
         *out_val = (~v) & p->word_mask;
+        *out_kind = k;
         return 0;
     }
-    return ds_eval_const_primary(p, out_val);
+    return ds_eval_const_primary_t(p, out_val, out_kind);
 }
 
-static int ds_eval_const_mul(DsParser *p, uint64_t *out_val) {
-    if (ds_eval_const_unary(p, out_val) != 0) return -1;
+static int ds_eval_const_mul_t(DsParser *p, uint64_t *out_val, DsTyKind *out_kind) {
+    if (ds_eval_const_unary_t(p, out_val, out_kind) != 0) return -1;
     while (ds_peek(p)->kind == DS_STAR || ds_peek(p)->kind == DS_SLASH || ds_peek(p)->kind == DS_PERCENT) {
         DsTokKind op = ds_bump(p)->kind;
         uint64_t r = 0ULL;
-        if (ds_eval_const_unary(p, &r) != 0) return -1;
-        if (op == DS_STAR) *out_val = (*out_val * r) & p->word_mask;
-        else if (op == DS_SLASH) *out_val = r ? ((*out_val / r) & p->word_mask) : 0ULL;
-        else *out_val = r ? ((*out_val % r) & p->word_mask) : 0ULL;
+        DsTyKind rk = DS_TY_WORD;
+        if (ds_eval_const_unary_t(p, &r, &rk) != 0) return -1;
+        if (*out_kind == DS_TY_F64 || rk == DS_TY_F64) {
+            double da = ds_u2d(*out_val), db = ds_u2d(r);
+            if (op == DS_STAR) *out_val = ds_d2u(da * db);
+            else if (op == DS_SLASH) *out_val = ds_d2u(da / db);
+            else { ds_err(p, "E2001", ds_peek(p), "modulo '%%' is not supported on f64 constants"); return -1; }
+            *out_kind = DS_TY_F64;
+        } else if (*out_kind == DS_TY_I64 || rk == DS_TY_I64) {
+            int64_t sa = (int64_t)(*out_val), sb = (int64_t)r;
+            if (op == DS_STAR) *out_val = (*out_val * r) & p->word_mask;
+            else if (op == DS_SLASH) {
+                if (sb == 0) *out_val = 0ULL;
+                else if (sa == (-9223372036854775807LL - 1LL) && sb == -1LL) *out_val = (uint64_t)sa;
+                else *out_val = ((uint64_t)(sa / sb)) & p->word_mask;
+            } else {
+                if (sb == 0) *out_val = 0ULL;
+                else if (sa == (-9223372036854775807LL - 1LL) && sb == -1LL) *out_val = 0ULL;
+                else *out_val = ((uint64_t)(sa % sb)) & p->word_mask;
+            }
+            *out_kind = DS_TY_I64;
+        } else {
+            if (op == DS_STAR) *out_val = (*out_val * r) & p->word_mask;
+            else if (op == DS_SLASH) *out_val = r ? ((*out_val / r) & p->word_mask) : 0ULL;
+            else *out_val = r ? ((*out_val % r) & p->word_mask) : 0ULL;
+        }
     }
     return 0;
 }
 
-static int ds_eval_const_add(DsParser *p, uint64_t *out_val) {
-    if (ds_eval_const_mul(p, out_val) != 0) return -1;
+static int ds_eval_const_add_t(DsParser *p, uint64_t *out_val, DsTyKind *out_kind) {
+    if (ds_eval_const_mul_t(p, out_val, out_kind) != 0) return -1;
     while (ds_peek(p)->kind == DS_PLUS || ds_peek(p)->kind == DS_MINUS) {
         DsTokKind op = ds_bump(p)->kind;
         uint64_t r = 0ULL;
-        if (ds_eval_const_mul(p, &r) != 0) return -1;
-        if (op == DS_PLUS) *out_val = (*out_val + r) & p->word_mask;
-        else *out_val = (*out_val - r) & p->word_mask;
+        DsTyKind rk = DS_TY_WORD;
+        if (ds_eval_const_mul_t(p, &r, &rk) != 0) return -1;
+        if (*out_kind == DS_TY_F64 || rk == DS_TY_F64) {
+            double da = ds_u2d(*out_val), db = ds_u2d(r);
+            *out_val = ds_d2u(op == DS_PLUS ? (da + db) : (da - db));
+            *out_kind = DS_TY_F64;
+        } else {
+            if (op == DS_PLUS) *out_val = (*out_val + r) & p->word_mask;
+            else *out_val = (*out_val - r) & p->word_mask;
+            if (rk == DS_TY_I64) *out_kind = DS_TY_I64;
+        }
     }
     return 0;
 }
 
-static int ds_eval_const_shift(DsParser *p, uint64_t *out_val) {
-    if (ds_eval_const_add(p, out_val) != 0) return -1;
+static int ds_eval_const_shift_t(DsParser *p, uint64_t *out_val, DsTyKind *out_kind) {
+    if (ds_eval_const_add_t(p, out_val, out_kind) != 0) return -1;
     while (ds_peek(p)->kind == DS_SHL || ds_peek(p)->kind == DS_SHR) {
         DsTokKind op = ds_bump(p)->kind;
         uint64_t r = 0ULL;
-        if (ds_eval_const_add(p, &r) != 0) return -1;
+        DsTyKind rk = DS_TY_WORD;
+        if (ds_eval_const_add_t(p, &r, &rk) != 0) return -1;
         if (op == DS_SHL) *out_val = (r < 64ULL ? (*out_val << r) : 0ULL) & p->word_mask;
-        else *out_val = (r < 64ULL ? (*out_val >> r) : 0ULL) & p->word_mask;
+        else if (*out_kind == DS_TY_I64 || rk == DS_TY_I64) {
+            unsigned sh = (unsigned)(r & 63ULL);
+            int64_t sa = (int64_t)(*out_val);
+            uint64_t res = (sh == 0u) ? *out_val : ((sa >= 0) ? (*out_val >> sh) : ((*out_val >> sh) | (~0ULL << (64u - sh))));
+            *out_val = res & p->word_mask;
+            *out_kind = DS_TY_I64;
+        } else {
+            *out_val = (r < 64ULL ? (*out_val >> r) : 0ULL) & p->word_mask;
+        }
     }
     return 0;
 }
 
-static int ds_eval_const_expr(DsParser *p, uint64_t *out_val) {
-    if (ds_eval_const_shift(p, out_val) != 0) return -1;
+static int ds_eval_const_expr_t(DsParser *p, uint64_t *out_val, DsTyKind *out_kind) {
+    if (ds_eval_const_shift_t(p, out_val, out_kind) != 0) return -1;
     while (ds_peek(p)->kind == DS_AMP || ds_peek(p)->kind == DS_CARET || ds_peek(p)->kind == DS_PIPE) {
         DsTokKind op = ds_bump(p)->kind;
         uint64_t r = 0ULL;
-        if (ds_eval_const_shift(p, &r) != 0) return -1;
+        DsTyKind rk = DS_TY_WORD;
+        if (ds_eval_const_shift_t(p, &r, &rk) != 0) return -1;
         if (op == DS_AMP) *out_val = (*out_val & r) & p->word_mask;
         else if (op == DS_CARET) *out_val = (*out_val ^ r) & p->word_mask;
         else *out_val = (*out_val | r) & p->word_mask;
+        if (rk == DS_TY_I64) *out_kind = DS_TY_I64;
     }
     return 0;
+}
+
+static int ds_eval_const_unary(DsParser *p, uint64_t *out_val) {
+    DsTyKind dk = DS_TY_WORD;
+    return ds_eval_const_unary_t(p, out_val, &dk);
+}
+
+static int ds_eval_const_expr(DsParser *p, uint64_t *out_val) {
+    DsTyKind dk = DS_TY_WORD;
+    return ds_eval_const_expr_t(p, out_val, &dk);
 }
 
 /* Try evaluating a pure constant expression without mutating parser on failure */
@@ -1304,7 +1501,7 @@ static int ds_try_eval_const(DsParser *p, uint64_t *out_val) {
 }
 
 /* -------------------------------------------------------------------------
- * Type annotation parser: word | u8 | u16 | u32 | u64 | i64 | bool | str | void | Struct | [ty; N]
+ * Type annotation parser: word | u8 | u16 | u32 | u64 | i64 | f64 | bool | str | void | Struct | [ty; N]
  * ------------------------------------------------------------------------- */
 static int ds_parse_type(DsParser *p, DsType *out_ty) {
     memset(out_ty, 0, sizeof(*out_ty));
@@ -1314,16 +1511,16 @@ static int ds_parse_type(DsParser *p, DsType *out_ty) {
         ds_bump(p);
         DsType elem;
         if (ds_parse_type(p, &elem) != 0) return -1;
-        if (elem.kind != DS_TY_WORD && elem.kind != DS_TY_STR) {
-            ds_err(p, "E2001", t, "array element type must be scalar word or str");
+        if (!ds_ty_is_scalar(elem.kind)) {
+            ds_err(p, "E2001", t, "array element type must be scalar word, i64, f64, or str");
             return -1;
         }
         if (ds_expect(p, DS_SEMI, "';' in array type") != 0) return -1;
         uint64_t n = 0ULL;
         const DsTok *nt = ds_peek(p);
         if (ds_eval_const_expr(p, &n) != 0) return -1;
-        if (n < 1ULL || n > 64ULL) {
-            ds_err(p, "E2001", nt, "fixed array length must be between 1 and 64 (got %llu)",
+        if (n < 1ULL || n > 65536ULL) {
+            ds_err(p, "E2001", nt, "fixed array length must be between 1 and 65536 (got %llu)",
                    (unsigned long long)n);
             return -1;
         }
@@ -1339,8 +1536,18 @@ static int ds_parse_type(DsParser *p, DsType *out_ty) {
         return 0;
     }
     if (t->kind == DS_IDENT) {
+        if (ds_tok_eq(t, "i64")) {
+            ds_bump(p);
+            out_ty->kind = DS_TY_I64;
+            return 0;
+        }
+        if (ds_tok_eq(t, "f64")) {
+            ds_bump(p);
+            out_ty->kind = DS_TY_F64;
+            return 0;
+        }
         if (ds_tok_eq(t, "u64") || ds_tok_eq(t, "u32") || ds_tok_eq(t, "u16") ||
-            ds_tok_eq(t, "u8")  || ds_tok_eq(t, "i64") || ds_tok_eq(t, "i32") ||
+            ds_tok_eq(t, "u8")  || ds_tok_eq(t, "i32") ||
             ds_tok_eq(t, "bool") || ds_tok_eq(t, "usize") || ds_tok_eq(t, "bytes")) {
             ds_bump(p);
             out_ty->kind = DS_TY_WORD;
@@ -1530,8 +1737,8 @@ static int ds_pass1_scan(DsParser *p) {
                 ds_err(p, "E2001", nt, "expected enum name");
                 return -1;
             }
-            if (p->n_enums >= 64) {
-                ds_err(p, "E2001", nt, "too many enum definitions (max 64)");
+            if (p->n_enums >= 128) {
+                ds_err(p, "E2001", nt, "too many enum definitions (max 128)");
                 return -1;
             }
             DsEnumDef *ed = &p->enums[p->n_enums++];
@@ -1581,8 +1788,8 @@ static int ds_pass1_scan(DsParser *p) {
                 ds_err(p, "E2001", nt, "expected struct name");
                 return -1;
             }
-            if (p->n_structs >= 64) {
-                ds_err(p, "E2001", nt, "too many struct definitions (max 64)");
+            if (p->n_structs >= 128) {
+                ds_err(p, "E2001", nt, "too many struct definitions (max 128)");
                 return -1;
             }
             DsStructDef *sd = &p->structs[p->n_structs++];
@@ -1616,8 +1823,8 @@ static int ds_pass1_scan(DsParser *p) {
                 if (ds_expect(p, DS_COLON, "':' after field name") != 0) return -1;
                 DsType fty;
                 if (ds_parse_type(p, &fty) != 0) return -1;
-                if (fty.kind != DS_TY_WORD && fty.kind != DS_TY_STR) {
-                    ds_err(p, "E2001", ft, "struct field '%s' must have scalar word or str type", fl->name);
+                if (!ds_ty_is_scalar(fty.kind)) {
+                    ds_err(p, "E2001", ft, "struct field '%s' must have scalar word, i64, f64, or str type", fl->name);
                     return -1;
                 }
                 fl->kind = fty.kind;
@@ -1639,24 +1846,33 @@ static int ds_pass1_scan(DsParser *p) {
                 ds_err(p, "E2001", nt, "expected const name");
                 return -1;
             }
-            if (p->n_consts >= 256) {
-                ds_err(p, "E2001", nt, "too many const declarations (max 256)");
+            if (p->n_consts >= 512) {
+                ds_err(p, "E2001", nt, "too many const declarations (max 512)");
                 return -1;
             }
             ds_bump(p);
+            int has_ann = 0;
+            DsType cty;
+            memset(&cty, 0, sizeof(cty));
+            cty.struct_idx = -1;
             if (ds_peek(p)->kind == DS_COLON) {
                 ds_bump(p);
-                DsType cty;
                 if (ds_parse_type(p, &cty) != 0) return -1;
+                has_ann = 1;
             }
             if (ds_expect(p, DS_ASSIGN, "'=' in const declaration") != 0) return -1;
             uint64_t val = 0ULL;
-            if (ds_eval_const_expr(p, &val) != 0) return -1;
+            DsTyKind eval_kind = DS_TY_WORD;
+            if (ds_eval_const_expr_t(p, &val, &eval_kind) != 0) return -1;
             if (ds_expect(p, DS_SEMI, "';' after const declaration") != 0) return -1;
             DsConst *cn = &p->consts[p->n_consts++];
             size_t nl = nt->len < sizeof(cn->name) - 1u ? nt->len : sizeof(cn->name) - 1u;
             memcpy(cn->name, nt->ptr, nl);
             cn->name[nl] = '\0';
+            cn->kind = has_ann ? cty.kind : eval_kind;
+            if (cn->kind == DS_TY_F64 && eval_kind != DS_TY_F64) {
+                val = ds_d2u(eval_kind == DS_TY_I64 ? (double)(int64_t)val : (double)val);
+            }
             cn->val = val;
             continue;
         }
@@ -1698,8 +1914,8 @@ static int ds_pass1_scan(DsParser *p) {
             continue;
         }
         if (t->kind == DS_KW_FN) {
-            if (p->n_fns >= 256) {
-                ds_err(p, "E2001", t, "too many functions (max 256)");
+            if (p->n_fns >= 512) {
+                ds_err(p, "E2001", t, "too many functions (max 512)");
                 return -1;
             }
             DsFnSig *sig = &p->fns[p->n_fns++];
@@ -1727,8 +1943,8 @@ static int ds_pass1_scan(DsParser *p) {
                     ds_err(p, "E2001", ds_peek(p), "expected 'fn' inside impl '%s'", p->structs[si].name);
                     return -1;
                 }
-                if (p->n_fns >= 256) {
-                    ds_err(p, "E2001", ds_peek(p), "too many functions (max 256)");
+                if (p->n_fns >= 512) {
+                    ds_err(p, "E2001", ds_peek(p), "too many functions (max 512)");
                     return -1;
                 }
                 DsFnSig *sig = &p->fns[p->n_fns++];
@@ -1752,7 +1968,7 @@ static int ds_pass1_scan(DsParser *p) {
  * ------------------------------------------------------------------------- */
 static int ds_parse_expr(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty);
 static int ds_parse_block(DsParser *p, DsBuf *out, const char *assign_target, int *out_assigned, DsType *out_ty, int allow_tail);
-static int ds_parse_stmt(DsParser *p, DsBuf *out, int is_tail_pos, const char *assign_target, int *out_assigned, DsType *out_ty);
+static int ds_parse_stmt(DsParser *p, DsBuf *out, int is_tail_pos, const char *assign_target, int *out_assigned, DsType *out_ty, int *out_tail_freed);
 
 /* Emit balanced binary if-tree for dynamic array read: sets target = _a_<canon>_<idx> */
 static void ds_emit_arr_read_tree(DsBuf *out, const char *canon, const char *idx_var, const char *dst_var, int lo, int hi) {
@@ -1770,19 +1986,197 @@ static void ds_emit_arr_read_tree(DsBuf *out, const char *canon, const char *idx
     ds_buf_cstr(out, "}\n");
 }
 
+/* Emit typed assignment: lhs op= rhs (handles f64 & i64 compound ops cleanly) */
+static int ds_emit_typed_assign(
+    DsParser *p,
+    const DsTok *tok,
+    DsBuf *out,
+    const char *lhs,
+    DsTyKind lhs_kind,
+    DsTokKind opk,
+    const char *rhs_data,
+    size_t rhs_len
+) {
+    if (opk == DS_ASSIGN) {
+        ds_buf_fmt(out, "%s=(", lhs);
+        ds_buf_append(out, rhs_data, rhs_len);
+        ds_buf_cstr(out, ");\n");
+        return 0;
+    }
+    if (lhs_kind == DS_TY_F64) {
+        const char *fn = NULL;
+        if (opk == DS_ADD_EQ) fn = "f64_add";
+        else if (opk == DS_SUB_EQ) fn = "f64_sub";
+        else if (opk == DS_MUL_EQ) fn = "f64_mul";
+        else if (opk == DS_DIV_EQ) fn = "f64_div";
+        else {
+            ds_err(p, "E2001", tok, "compound modulo '%%=' is not supported on f64");
+            return -1;
+        }
+        ds_buf_fmt(out, "%s=%s(%s,(", lhs, fn, lhs);
+        ds_buf_append(out, rhs_data, rhs_len);
+        ds_buf_cstr(out, "));\n");
+        return 0;
+    }
+    if (lhs_kind == DS_TY_I64 && (opk == DS_DIV_EQ || opk == DS_MOD_EQ)) {
+        const char *fn = (opk == DS_DIV_EQ) ? "i64_div" : "i64_mod";
+        ds_buf_fmt(out, "%s=%s(%s,(", lhs, fn, lhs);
+        ds_buf_append(out, rhs_data, rhs_len);
+        ds_buf_cstr(out, "));\n");
+        return 0;
+    }
+    const char *ops = NULL;
+    switch (opk) {
+        case DS_ADD_EQ: ops = "+="; break;
+        case DS_SUB_EQ: ops = "-="; break;
+        case DS_MUL_EQ: ops = "*="; break;
+        case DS_DIV_EQ: ops = "/="; break;
+        case DS_MOD_EQ: ops = "%="; break;
+        default: ops = "="; break;
+    }
+    ds_buf_fmt(out, "%s%s(", lhs, ops);
+    ds_buf_append(out, rhs_data, rhs_len);
+    ds_buf_cstr(out, ");\n");
+    return 0;
+}
+
+static void ds_merge_branch_ty(DsType *dst, DsTyKind src) {
+    if (!dst) return;
+    if (src == DS_TY_STR || src == DS_TY_F64 || src == DS_TY_I64) {
+        if (dst->kind == DS_TY_WORD || dst->kind == DS_TY_VOID) dst->kind = src;
+    }
+}
+
+static int ds_has_large_arrays_from_depth(const DsParser *p, int min_depth) {
+    for (int i = p->n_vars - 1; i >= 0; i--) {
+        if (p->vars[i].scope_depth < min_depth) break;
+        if (p->vars[i].ty.kind == DS_TY_ARRAY && p->vars[i].ty.arr_len > 64) return 1;
+    }
+    return 0;
+}
+
+static void ds_emit_free_large_arrays_from_depth(const DsParser *p, DsBuf *out, int min_depth) {
+    for (int i = p->n_vars - 1; i >= 0; i--) {
+        if (p->vars[i].scope_depth < min_depth) break;
+        if (p->vars[i].ty.kind == DS_TY_ARRAY && p->vars[i].ty.arr_len > 64) {
+            ds_buf_fmt(out, "bytes_free(%s);\n", p->vars[i].canon);
+        }
+    }
+}
+
+static int ds_span_is_match_temp(const DsParser *p, size_t start, size_t end) {
+    while (start + 2u <= end && p->toks[start].kind == DS_LPAREN && p->toks[end - 1u].kind == DS_RPAREN) {
+        start++; end--;
+    }
+    if (end != start + 1u) return 0;
+    const DsTok *t = &p->toks[start];
+    if (t->kind != DS_IDENT || t->len < 3u) return 0;
+    if (t->ptr[0] != '_' || t->ptr[1] != 'm') return 0;
+    for (size_t k = 2u; k < t->len; k++) {
+        if (t->ptr[k] < '0' || t->ptr[k] > '9') return 0;
+    }
+    return 1;
+}
+
+static int ds_is_low_entropy_const_span(
+    const DsParser *p,
+    size_t start,
+    size_t end,
+    DsTyKind ty,
+    uint64_t *out_val,
+    const DsTok **out_tok
+) {
+    if (ty == DS_TY_F64 || ty == DS_TY_STR) return 0;
+    while (start + 2u <= end && p->toks[start].kind == DS_LPAREN && p->toks[end - 1u].kind == DS_RPAREN) {
+        int depth = 0, wraps_all = 1;
+        for (size_t k = start; k + 1u < end; k++) {
+            if (p->toks[k].kind == DS_LPAREN) depth++;
+            else if (p->toks[k].kind == DS_RPAREN) depth--;
+            if (depth == 0) { wraps_all = 0; break; }
+        }
+        if (!wraps_all) break;
+        start++; end--;
+    }
+    if (end != start + 1u) return 0;
+    const DsTok *t = &p->toks[start];
+    if (t->kind == DS_NUM) {
+        if (t->num >= 2ULL && t->num <= 65535ULL) {
+            *out_val = t->num;
+            *out_tok = t;
+            return 1;
+        }
+        return 0;
+    }
+    if (t->kind == DS_IDENT) {
+        int ci = ds_find_const(p, t->ptr, t->len);
+        if (ci >= 0 && p->consts[ci].kind != DS_TY_F64) {
+            uint64_t v = p->consts[ci].val;
+            if (v >= 2ULL && v <= 65535ULL) {
+                *out_val = v;
+                *out_tok = t;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int ds_record_low_entropy(DsParser *p, const DsTok *tok, uint64_t val, int is_ne) {
+    if (!p->in_fn) return 0;
+    if (p->audit_collect) {
+        if (p->n_findings >= p->cap_findings) {
+            int ncap = p->cap_findings ? p->cap_findings * 2 : 32;
+            DsAuditFinding *nf = (DsAuditFinding *)realloc(p->findings, (size_t)ncap * sizeof(DsAuditFinding));
+            if (!nf) return 0;
+            p->findings = nf;
+            p->cap_findings = ncap;
+        }
+        DsAuditFinding *f = &p->findings[p->n_findings++];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->fn_name, sizeof(f->fn_name), "%s", p->cur_fn_name[0] ? p->cur_fn_name : "<fn>");
+        f->line = (tok && tok->line) ? tok->line : 1u;
+        f->col = (tok && tok->col) ? tok->col : 1u;
+        f->val = val;
+        f->is_ne = is_ne;
+        return 0;
+    }
+    if (ds_strict_secret_entropy_enabled()) {
+        ds_err(p, "E4001", tok,
+               "function '%s' compares against low-entropy constant %llu (<=16-bit); "
+               "vulnerable to offline brute-force in Tier 1 --fir. "
+               "Use a >=64-bit secret or move to Tier 3 --fir-enclave.",
+               p->cur_fn_name[0] ? p->cur_fn_name : "<fn>",
+               (unsigned long long)val);
+        return -1;
+    }
+    return 0;
+}
+
 /* Emit balanced binary if-tree for dynamic array write: _a_<canon>_<idx> op= val_var */
-static void ds_emit_arr_write_tree(DsBuf *out, const char *canon, const char *idx_var, const char *val_var, const char *op_str, int lo, int hi) {
+static int ds_emit_arr_write_tree(
+    DsParser *p,
+    const DsTok *tok,
+    DsBuf *out,
+    const char *canon,
+    DsTyKind elem_kind,
+    DsTokKind opk,
+    const char *idx_var,
+    const char *val_var,
+    int lo,
+    int hi
+) {
     if (lo + 1 == hi) {
-        ds_emit_arr_slot(out, canon, lo);
-        ds_buf_fmt(out, "%s%s;\n", op_str, val_var);
-        return;
+        char slot[80];
+        snprintf(slot, sizeof(slot), "_a_%.28s_%d", canon, lo);
+        return ds_emit_typed_assign(p, tok, out, slot, elem_kind, opk, val_var, strlen(val_var));
     }
     int mid = lo + (hi - lo) / 2;
     ds_buf_fmt(out, "if %s<%d{\n", idx_var, mid);
-    ds_emit_arr_write_tree(out, canon, idx_var, val_var, op_str, lo, mid);
+    if (ds_emit_arr_write_tree(p, tok, out, canon, elem_kind, opk, idx_var, val_var, lo, mid) != 0) return -1;
     ds_buf_cstr(out, "}else{\n");
-    ds_emit_arr_write_tree(out, canon, idx_var, val_var, op_str, mid, hi);
+    if (ds_emit_arr_write_tree(p, tok, out, canon, elem_kind, opk, idx_var, val_var, mid, hi) != 0) return -1;
     ds_buf_cstr(out, "}\n");
+    return 0;
 }
 
 static const char *ds_assign_op_str(DsTokKind k) {
@@ -1825,9 +2219,12 @@ static int ds_parse_struct_lit(DsParser *p, int si, DsBuf *pre, DsBuf field_expr
         if (ds_expect(p, DS_COLON, "':' after struct field name") != 0) goto fail;
         DsType ety;
         int saved_nsl = p->no_struct_lit;
+        DsTyKind saved_exp = p->expected_ty_kind;
         p->no_struct_lit = 0;
+        p->expected_ty_kind = sd->fields[fi].kind;
         int rc = ds_parse_expr(p, pre, &field_exprs[fi], &ety);
         p->no_struct_lit = saved_nsl;
+        p->expected_ty_kind = saved_exp;
         if (rc != 0) goto fail;
         seen[fi] = 1u;
         if (ds_peek(p)->kind == DS_COMMA) {
@@ -1920,7 +2317,11 @@ static int ds_parse_call_args(
                 continue;
             }
         }
-        if (ds_parse_expr(p, pre, &arg_exprs[n_args], &arg_tys[n_args]) != 0) goto fail;
+        DsTyKind saved_exp = p->expected_ty_kind;
+        p->expected_ty_kind = (sig && n_args < sig->n_params) ? sig->params[n_args].ty.kind : DS_TY_WORD;
+        int arc_e = ds_parse_expr(p, pre, &arg_exprs[n_args], &arg_tys[n_args]);
+        p->expected_ty_kind = saved_exp;
+        if (arc_e != 0) goto fail;
         n_args++;
     }
     p->no_struct_lit = saved_nsl;
@@ -1951,10 +2352,14 @@ static int ds_parse_call_args(
         }
     }
 
-    /* Special handling for print(arg) -> print_str vs print */
+    /* Special handling for print(arg) -> print_str / print_i64 / print_f64 / print */
     if (is_builtin && strcmp(call_name, "print") == 0) {
         if (arg_tys[0].kind == DS_TY_STR) {
             ds_buf_cstr(out_call, "print_str(");
+        } else if (arg_tys[0].kind == DS_TY_I64) {
+            ds_buf_cstr(out_call, "print_i64(");
+        } else if (arg_tys[0].kind == DS_TY_F64) {
+            ds_buf_cstr(out_call, "print_f64(");
         } else {
             ds_buf_cstr(out_call, "print(");
         }
@@ -2090,12 +2495,20 @@ static int ds_parse_match(DsParser *p, DsBuf *out, const char *assign_target, in
                 nested_else++;
             }
             if (n_pats == 1) {
-                ds_buf_fmt(out, "if _m%d==%llu{\n", mid, (unsigned long long)pats[0]);
+                if (scr_ty.kind == DS_TY_F64) {
+                    ds_buf_fmt(out, "if f64_eq(_m%d,%llu){\n", mid, (unsigned long long)pats[0]);
+                } else {
+                    ds_buf_fmt(out, "if _m%d==%llu{\n", mid, (unsigned long long)pats[0]);
+                }
             } else {
                 ds_buf_cstr(out, "if (");
                 for (int pi = 0; pi < n_pats; pi++) {
                     if (pi > 0) ds_buf_ch(out, '+');
-                    ds_buf_fmt(out, "(_m%d==%llu)", mid, (unsigned long long)pats[pi]);
+                    if (scr_ty.kind == DS_TY_F64) {
+                        ds_buf_fmt(out, "f64_eq(_m%d,%llu)", mid, (unsigned long long)pats[pi]);
+                    } else {
+                        ds_buf_fmt(out, "(_m%d==%llu)", mid, (unsigned long long)pats[pi]);
+                    }
                 }
                 ds_buf_cstr(out, ")!=0{\n");
             }
@@ -2104,8 +2517,9 @@ static int ds_parse_match(DsParser *p, DsBuf *out, const char *assign_target, in
         int is_blk = (ds_peek(p)->kind == DS_LBRACE);
         if (is_blk) {
             DsType bty;
+            memset(&bty, 0, sizeof(bty)); bty.struct_idx = -1;
             if (ds_parse_block(p, out, assign_target, out_assigned, &bty, assign_target != NULL) != 0) return -1;
-            if (out_ty && bty.kind == DS_TY_STR) out_ty->kind = DS_TY_STR;
+            ds_merge_branch_ty(out_ty, bty.kind);
         } else {
             DsBuf apre, aexpr;
             ds_buf_init(&apre);
@@ -2124,7 +2538,7 @@ static int ds_parse_match(DsParser *p, DsBuf *out, const char *assign_target, in
                 ds_buf_append(out, aexpr.data, aexpr.len);
                 ds_buf_cstr(out, ";\n");
             }
-            if (out_ty && aty.kind == DS_TY_STR) out_ty->kind = DS_TY_STR;
+            ds_merge_branch_ty(out_ty, aty.kind);
             ds_buf_free(&apre);
             ds_buf_free(&aexpr);
         }
@@ -2182,8 +2596,9 @@ static int ds_parse_if_chain(
     ds_buf_free(&cexpr);
 
     DsType tty;
+    memset(&tty, 0, sizeof(tty)); tty.struct_idx = -1;
     if (ds_parse_block(p, out, assign_target, out_assigned, &tty, allow_tail) != 0) return -1;
-    if (out_ty && tty.kind == DS_TY_STR) out_ty->kind = DS_TY_STR;
+    ds_merge_branch_ty(out_ty, tty.kind);
     ds_buf_cstr(out, "}");
 
     if (ds_peek(p)->kind == DS_KW_ELSE) {
@@ -2191,17 +2606,92 @@ static int ds_parse_if_chain(
         ds_buf_cstr(out, "else{\n");
         if (ds_peek(p)->kind == DS_KW_IF) {
             DsType ety;
+            memset(&ety, 0, sizeof(ety)); ety.struct_idx = -1;
             if (ds_parse_if_chain(p, out, assign_target, out_assigned, &ety, allow_tail) != 0) return -1;
-            if (out_ty && ety.kind == DS_TY_STR) out_ty->kind = DS_TY_STR;
+            ds_merge_branch_ty(out_ty, ety.kind);
         } else {
             DsType ety;
+            memset(&ety, 0, sizeof(ety)); ety.struct_idx = -1;
             if (ds_parse_block(p, out, assign_target, out_assigned, &ety, allow_tail) != 0) return -1;
-            if (out_ty && ety.kind == DS_TY_STR) out_ty->kind = DS_TY_STR;
+            ds_merge_branch_ty(out_ty, ety.kind);
         }
         ds_buf_cstr(out, "}\n");
     } else {
         ds_buf_cstr(out, "\n");
     }
+    return 0;
+}
+
+static int ds_parse_cast_call(
+    DsParser *p,
+    const DsTok *ctok,
+    DsTyKind target_kind,
+    DsBuf *pre,
+    DsBuf *expr,
+    DsType *out_ty
+) {
+    if (ds_expect(p, DS_LPAREN, "'('") != 0) return -1;
+    if (ds_peek(p)->kind == DS_RPAREN) {
+        ds_err(p, "E3001", ctok, "cast '%.*s' expects 1 argument, got 0", (int)ctok->len, ctok->ptr);
+        return -1;
+    }
+    DsBuf sub;
+    ds_buf_init(&sub);
+    DsType sty;
+    int saved_nsl = p->no_struct_lit;
+    DsTyKind saved_exp = p->expected_ty_kind;
+    p->no_struct_lit = 0;
+    p->expected_ty_kind = (target_kind == DS_TY_I64) ? DS_TY_I64 : DS_TY_WORD;
+    int rc = ds_parse_expr(p, pre, &sub, &sty);
+    p->no_struct_lit = saved_nsl;
+    p->expected_ty_kind = saved_exp;
+    if (rc != 0) { ds_buf_free(&sub); return -1; }
+    if (ds_peek(p)->kind == DS_COMMA) {
+        ds_err(p, "E3001", ctok, "cast '%.*s' expects 1 argument", (int)ctok->len, ctok->ptr);
+        ds_buf_free(&sub);
+        return -1;
+    }
+    if (ds_expect(p, DS_RPAREN, "')'") != 0) { ds_buf_free(&sub); return -1; }
+
+    if (target_kind == DS_TY_F64) {
+        if (sty.kind == DS_TY_F64) {
+            ds_buf_ch(expr, '(');
+            ds_buf_append(expr, sub.data, sub.len);
+            ds_buf_ch(expr, ')');
+        } else if (sty.kind == DS_TY_I64) {
+            ds_buf_cstr(expr, "i64_to_f64(");
+            ds_buf_append(expr, sub.data, sub.len);
+            ds_buf_ch(expr, ')');
+        } else {
+            ds_buf_cstr(expr, "u64_to_f64(");
+            ds_buf_append(expr, sub.data, sub.len);
+            ds_buf_ch(expr, ')');
+        }
+        out_ty->kind = DS_TY_F64;
+    } else if (target_kind == DS_TY_I64) {
+        if (sty.kind == DS_TY_F64) {
+            ds_buf_cstr(expr, "f64_to_i64(");
+            ds_buf_append(expr, sub.data, sub.len);
+            ds_buf_ch(expr, ')');
+        } else {
+            ds_buf_ch(expr, '(');
+            ds_buf_append(expr, sub.data, sub.len);
+            ds_buf_ch(expr, ')');
+        }
+        out_ty->kind = DS_TY_I64;
+    } else {
+        if (sty.kind == DS_TY_F64) {
+            ds_buf_cstr(expr, "f64_to_u64(");
+            ds_buf_append(expr, sub.data, sub.len);
+            ds_buf_ch(expr, ')');
+        } else {
+            ds_buf_ch(expr, '(');
+            ds_buf_append(expr, sub.data, sub.len);
+            ds_buf_ch(expr, ')');
+        }
+        out_ty->kind = DS_TY_WORD;
+    }
+    ds_buf_free(&sub);
     return 0;
 }
 
@@ -2215,6 +2705,16 @@ static int ds_parse_primary(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty
         ds_buf_fmt(expr, "%llu", (unsigned long long)t->num);
         ds_bump(p);
         return 0;
+    }
+    if (t->kind == DS_FLOAT) {
+        ds_buf_fmt(expr, "%llu", (unsigned long long)t->num);
+        out_ty->kind = DS_TY_F64;
+        ds_bump(p);
+        return 0;
+    }
+    if (t->kind == DS_KW_WORD && ds_peek_at(p, 1u)->kind == DS_LPAREN) {
+        ds_bump(p);
+        return ds_parse_cast_call(p, t, DS_TY_WORD, pre, expr, out_ty);
     }
     if (t->kind == DS_KW_TRUE) {
         ds_buf_cstr(expr, "true");
@@ -2363,8 +2863,20 @@ static int ds_parse_primary(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty
             return -1;
         }
 
-        /* Case 2: Function call `name(args...)` */
+        /* Case 2: Type cast `i64(e)` / `u64(e)` / `f64(e)` OR Function call `name(args...)` */
         if (ds_peek_at(p, 1u)->kind == DS_LPAREN) {
+            if (ds_tok_eq(t, "i64")) {
+                ds_bump(p);
+                return ds_parse_cast_call(p, t, DS_TY_I64, pre, expr, out_ty);
+            }
+            if (ds_tok_eq(t, "u64")) {
+                ds_bump(p);
+                return ds_parse_cast_call(p, t, DS_TY_WORD, pre, expr, out_ty);
+            }
+            if (ds_tok_eq(t, "f64")) {
+                ds_bump(p);
+                return ds_parse_cast_call(p, t, DS_TY_F64, pre, expr, out_ty);
+            }
             int fi = ds_find_fn(p, t->ptr, t->len);
             if (fi >= 0) {
                 ds_bump(p);
@@ -2375,7 +2887,7 @@ static int ds_parse_primary(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty
             const DsBuiltinSpec *bi = ds_find_builtin(t->ptr, t->len);
             if (bi) {
                 ds_bump(p);
-                out_ty->kind = bi->ret_str ? DS_TY_STR : DS_TY_WORD;
+                out_ty->kind = bi->ret_kind;
                 return ds_parse_call_args(p, t, bi->name, NULL, bi->argc, 1,
                                           NULL, -1, pre, expr);
             }
@@ -2451,6 +2963,26 @@ static int ds_parse_primary(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty
                 }
                 ds_bump(p);
                 out_ty->kind = v.ty.elem_kind;
+                if (v.ty.arr_len > 64) {
+                    /* Large array (65..65536): bytes-backed O(1) read */
+                    DsBuf idx_expr;
+                    ds_buf_init(&idx_expr);
+                    DsType ity;
+                    int saved_nsl = p->no_struct_lit;
+                    DsTyKind saved_exp = p->expected_ty_kind;
+                    p->no_struct_lit = 0;
+                    p->expected_ty_kind = DS_TY_WORD;
+                    int rc = ds_parse_expr(p, pre, &idx_expr, &ity);
+                    p->no_struct_lit = saved_nsl;
+                    p->expected_ty_kind = saved_exp;
+                    if (rc != 0) { ds_buf_free(&idx_expr); return -1; }
+                    if (ds_expect(p, DS_RBRACK, "']'") != 0) { ds_buf_free(&idx_expr); return -1; }
+                    ds_buf_fmt(expr, "bytes_get_u16(%s,(", v.canon);
+                    ds_buf_append(expr, idx_expr.data, idx_expr.len);
+                    ds_buf_cstr(expr, "))");
+                    ds_buf_free(&idx_expr);
+                    return 0;
+                }
                 uint64_t cidx = 0ULL;
                 size_t save = p->pos;
                 if (ds_try_eval_const(p, &cidx) == 0 && ds_peek(p)->kind == DS_RBRACK) {
@@ -2522,6 +3054,7 @@ static int ds_parse_primary(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty
         int ci = ds_find_const(p, t->ptr, t->len);
         if (ci >= 0) {
             ds_bump(p);
+            out_ty->kind = p->consts[ci].kind;
             ds_buf_fmt(expr, "%llu", (unsigned long long)p->consts[ci].val);
             return 0;
         }
@@ -2558,13 +3091,32 @@ static int ds_parse_unary(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) 
     }
     if (ds_peek(p)->kind == DS_MINUS) {
         ds_bump(p);
+        /* Fast-path literal negative float: flip IEEE-754 sign bit directly at compile time */
+        if (ds_peek(p)->kind == DS_FLOAT) {
+            const DsTok *ft = ds_bump(p);
+            uint64_t neg_bits = ft->num ^ (1ULL << 63);
+            ds_buf_fmt(expr, "%llu", (unsigned long long)neg_bits);
+            memset(out_ty, 0, sizeof(*out_ty));
+            out_ty->kind = DS_TY_F64;
+            out_ty->struct_idx = -1;
+            return 0;
+        }
         DsBuf sub; ds_buf_init(&sub);
         if (ds_parse_unary(p, pre, &sub, out_ty) != 0) { ds_buf_free(&sub); return -1; }
+        if (out_ty->kind == DS_TY_F64) {
+            ds_buf_cstr(expr, "f64_neg(");
+            ds_buf_append(expr, sub.data, sub.len);
+            ds_buf_ch(expr, ')');
+            ds_buf_free(&sub);
+            out_ty->kind = DS_TY_F64;
+            return 0;
+        }
         ds_buf_cstr(expr, "(0-(");
         ds_buf_append(expr, sub.data, sub.len);
         ds_buf_cstr(expr, "))");
         ds_buf_free(&sub);
-        out_ty->kind = DS_TY_WORD;
+        if (out_ty->kind == DS_TY_I64 || p->expected_ty_kind == DS_TY_I64) out_ty->kind = DS_TY_I64;
+        else out_ty->kind = DS_TY_WORD;
         return 0;
     }
     if (ds_peek(p)->kind == DS_TILDE) {
@@ -2575,7 +3127,7 @@ static int ds_parse_unary(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) 
         ds_buf_append(expr, sub.data, sub.len);
         ds_buf_fmt(expr, ")^%llu)", (unsigned long long)p->word_mask);
         ds_buf_free(&sub);
-        out_ty->kind = DS_TY_WORD;
+        if (out_ty->kind != DS_TY_I64) out_ty->kind = DS_TY_WORD;
         return 0;
     }
     return ds_parse_primary(p, pre, expr, out_ty);
@@ -2584,19 +3136,49 @@ static int ds_parse_unary(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) 
 static int ds_parse_mul(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) {
     if (ds_parse_unary(p, pre, expr, out_ty) != 0) return -1;
     while (ds_peek(p)->kind == DS_STAR || ds_peek(p)->kind == DS_SLASH || ds_peek(p)->kind == DS_PERCENT) {
-        DsTokKind op = ds_bump(p)->kind;
+        const DsTok *opt = ds_bump(p);
+        DsTokKind op = opt->kind;
         DsBuf rhs; ds_buf_init(&rhs); DsType rty;
         if (ds_parse_unary(p, pre, &rhs, &rty) != 0) { ds_buf_free(&rhs); return -1; }
         DsBuf comb; ds_buf_init(&comb);
-        ds_buf_ch(&comb, '(');
-        ds_buf_append(&comb, expr->data, expr->len);
-        ds_buf_ch(&comb, op == DS_STAR ? '*' : (op == DS_SLASH ? '/' : '%'));
-        ds_buf_append(&comb, rhs.data, rhs.len);
-        ds_buf_ch(&comb, ')');
+        if (out_ty->kind == DS_TY_F64 || rty.kind == DS_TY_F64) {
+            if (op == DS_PERCENT) {
+                ds_err(p, "E2001", opt, "modulo '%%' is not supported on f64");
+                ds_buf_free(&rhs); ds_buf_free(&comb);
+                return -1;
+            }
+            ds_buf_cstr(&comb, op == DS_STAR ? "f64_mul(" : "f64_div(");
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_ch(&comb, ',');
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+            out_ty->kind = DS_TY_F64;
+        } else if (out_ty->kind == DS_TY_I64 || rty.kind == DS_TY_I64) {
+            if (op == DS_STAR) {
+                ds_buf_ch(&comb, '(');
+                ds_buf_append(&comb, expr->data, expr->len);
+                ds_buf_ch(&comb, '*');
+                ds_buf_append(&comb, rhs.data, rhs.len);
+                ds_buf_ch(&comb, ')');
+            } else {
+                ds_buf_cstr(&comb, op == DS_SLASH ? "i64_div(" : "i64_mod(");
+                ds_buf_append(&comb, expr->data, expr->len);
+                ds_buf_ch(&comb, ',');
+                ds_buf_append(&comb, rhs.data, rhs.len);
+                ds_buf_ch(&comb, ')');
+            }
+            out_ty->kind = DS_TY_I64;
+        } else {
+            ds_buf_ch(&comb, '(');
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_ch(&comb, op == DS_STAR ? '*' : (op == DS_SLASH ? '/' : '%'));
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+            out_ty->kind = DS_TY_WORD;
+        }
         ds_buf_free(&rhs);
         ds_buf_free(expr);
         *expr = comb;
-        out_ty->kind = DS_TY_WORD;
     }
     return 0;
 }
@@ -2608,15 +3190,24 @@ static int ds_parse_add(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) {
         DsBuf rhs; ds_buf_init(&rhs); DsType rty;
         if (ds_parse_mul(p, pre, &rhs, &rty) != 0) { ds_buf_free(&rhs); return -1; }
         DsBuf comb; ds_buf_init(&comb);
-        ds_buf_ch(&comb, '(');
-        ds_buf_append(&comb, expr->data, expr->len);
-        ds_buf_ch(&comb, op == DS_PLUS ? '+' : '-');
-        ds_buf_append(&comb, rhs.data, rhs.len);
-        ds_buf_ch(&comb, ')');
+        if (out_ty->kind == DS_TY_F64 || rty.kind == DS_TY_F64) {
+            ds_buf_cstr(&comb, op == DS_PLUS ? "f64_add(" : "f64_sub(");
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_ch(&comb, ',');
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+            out_ty->kind = DS_TY_F64;
+        } else {
+            ds_buf_ch(&comb, '(');
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_ch(&comb, op == DS_PLUS ? '+' : '-');
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+            out_ty->kind = (out_ty->kind == DS_TY_I64 || rty.kind == DS_TY_I64) ? DS_TY_I64 : DS_TY_WORD;
+        }
         ds_buf_free(&rhs);
         ds_buf_free(expr);
         *expr = comb;
-        out_ty->kind = DS_TY_WORD;
     }
     return 0;
 }
@@ -2624,19 +3215,34 @@ static int ds_parse_add(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) {
 static int ds_parse_shift(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) {
     if (ds_parse_add(p, pre, expr, out_ty) != 0) return -1;
     while (ds_peek(p)->kind == DS_SHL || ds_peek(p)->kind == DS_SHR) {
-        DsTokKind op = ds_bump(p)->kind;
+        const DsTok *opt = ds_bump(p);
+        DsTokKind op = opt->kind;
         DsBuf rhs; ds_buf_init(&rhs); DsType rty;
         if (ds_parse_add(p, pre, &rhs, &rty) != 0) { ds_buf_free(&rhs); return -1; }
+        if (out_ty->kind == DS_TY_F64 || rty.kind == DS_TY_F64) {
+            ds_err(p, "E2001", opt, "bit shift is not supported on f64");
+            ds_buf_free(&rhs);
+            return -1;
+        }
         DsBuf comb; ds_buf_init(&comb);
-        ds_buf_ch(&comb, '(');
-        ds_buf_append(&comb, expr->data, expr->len);
-        ds_buf_cstr(&comb, op == DS_SHL ? "<<" : ">>");
-        ds_buf_append(&comb, rhs.data, rhs.len);
-        ds_buf_ch(&comb, ')');
+        if (op == DS_SHR && (out_ty->kind == DS_TY_I64 || rty.kind == DS_TY_I64)) {
+            ds_buf_cstr(&comb, "i64_shr(");
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_ch(&comb, ',');
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+            out_ty->kind = DS_TY_I64;
+        } else {
+            ds_buf_ch(&comb, '(');
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_cstr(&comb, op == DS_SHL ? "<<" : ">>");
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+            out_ty->kind = (out_ty->kind == DS_TY_I64 || rty.kind == DS_TY_I64) ? DS_TY_I64 : DS_TY_WORD;
+        }
         ds_buf_free(&rhs);
         ds_buf_free(expr);
         *expr = comb;
-        out_ty->kind = DS_TY_WORD;
     }
     return 0;
 }
@@ -2649,11 +3255,27 @@ static int ds_parse_rel(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) {
         DsBuf rhs; ds_buf_init(&rhs); DsType rty;
         if (ds_parse_shift(p, pre, &rhs, &rty) != 0) { ds_buf_free(&rhs); return -1; }
         DsBuf comb; ds_buf_init(&comb);
-        ds_buf_ch(&comb, '(');
-        ds_buf_append(&comb, expr->data, expr->len);
-        ds_buf_cstr(&comb, op == DS_LT ? "<" : (op == DS_LE ? "<=" : (op == DS_GT ? ">" : ">=")));
-        ds_buf_append(&comb, rhs.data, rhs.len);
-        ds_buf_ch(&comb, ')');
+        if (out_ty->kind == DS_TY_F64 || rty.kind == DS_TY_F64) {
+            const char *fn = (op == DS_LT) ? "f64_lt(" : (op == DS_LE ? "f64_le(" : (op == DS_GT ? "f64_gt(" : "f64_ge("));
+            ds_buf_cstr(&comb, fn);
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_ch(&comb, ',');
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+        } else if (out_ty->kind == DS_TY_I64 || rty.kind == DS_TY_I64) {
+            const char *fn = (op == DS_LT) ? "i64_lt(" : (op == DS_LE ? "i64_le(" : (op == DS_GT ? "i64_gt(" : "i64_ge("));
+            ds_buf_cstr(&comb, fn);
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_ch(&comb, ',');
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+        } else {
+            ds_buf_ch(&comb, '(');
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_cstr(&comb, op == DS_LT ? "<" : (op == DS_LE ? "<=" : (op == DS_GT ? ">" : ">=")));
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+        }
         ds_buf_free(&rhs);
         ds_buf_free(expr);
         *expr = comb;
@@ -2663,21 +3285,54 @@ static int ds_parse_rel(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) {
 }
 
 static int ds_parse_eq(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) {
+    size_t lhs_start = p->pos;
     if (ds_parse_rel(p, pre, expr, out_ty) != 0) return -1;
+    size_t lhs_end = p->pos;
     while (ds_peek(p)->kind == DS_EQ || ds_peek(p)->kind == DS_NE) {
-        DsTokKind op = ds_bump(p)->kind;
+        const DsTok *opt = ds_bump(p);
+        DsTokKind op = opt->kind;
+        size_t rhs_start = p->pos;
         DsBuf rhs; ds_buf_init(&rhs); DsType rty;
         if (ds_parse_rel(p, pre, &rhs, &rty) != 0) { ds_buf_free(&rhs); return -1; }
+        size_t rhs_end = p->pos;
+
+        /* Compile-time low-entropy secret audit (W4001 / E4001) */
+        if (p->in_fn &&
+            out_ty->kind != DS_TY_F64 && rty.kind != DS_TY_F64 &&
+            out_ty->kind != DS_TY_STR && rty.kind != DS_TY_STR &&
+            !ds_span_is_match_temp(p, lhs_start, lhs_end) &&
+            !ds_span_is_match_temp(p, rhs_start, rhs_end)) {
+            uint64_t cval = 0ULL;
+            const DsTok *ctok = NULL;
+            if (ds_is_low_entropy_const_span(p, rhs_start, rhs_end, rty.kind, &cval, &ctok) ||
+                ds_is_low_entropy_const_span(p, lhs_start, lhs_end, out_ty->kind, &cval, &ctok)) {
+                if (ds_record_low_entropy(p, ctok ? ctok : opt, cval, op == DS_NE) != 0) {
+                    ds_buf_free(&rhs);
+                    return -1;
+                }
+            }
+        }
+
         DsBuf comb; ds_buf_init(&comb);
-        ds_buf_ch(&comb, '(');
-        ds_buf_append(&comb, expr->data, expr->len);
-        ds_buf_cstr(&comb, op == DS_EQ ? "==" : "!=");
-        ds_buf_append(&comb, rhs.data, rhs.len);
-        ds_buf_ch(&comb, ')');
+        if (out_ty->kind == DS_TY_F64 || rty.kind == DS_TY_F64) {
+            ds_buf_cstr(&comb, op == DS_EQ ? "f64_eq(" : "f64_ne(");
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_ch(&comb, ',');
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+        } else {
+            ds_buf_ch(&comb, '(');
+            ds_buf_append(&comb, expr->data, expr->len);
+            ds_buf_cstr(&comb, op == DS_EQ ? "==" : "!=");
+            ds_buf_append(&comb, rhs.data, rhs.len);
+            ds_buf_ch(&comb, ')');
+        }
         ds_buf_free(&rhs);
         ds_buf_free(expr);
         *expr = comb;
         out_ty->kind = DS_TY_WORD;
+        lhs_start = rhs_end;
+        lhs_end = rhs_end;
     }
     return 0;
 }
@@ -2697,7 +3352,7 @@ static int ds_parse_bitand(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty)
         ds_buf_free(&rhs);
         ds_buf_free(expr);
         *expr = comb;
-        out_ty->kind = DS_TY_WORD;
+        out_ty->kind = (out_ty->kind == DS_TY_I64 || rty.kind == DS_TY_I64) ? DS_TY_I64 : DS_TY_WORD;
     }
     return 0;
 }
@@ -2717,7 +3372,7 @@ static int ds_parse_bitxor(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty)
         ds_buf_free(&rhs);
         ds_buf_free(expr);
         *expr = comb;
-        out_ty->kind = DS_TY_WORD;
+        out_ty->kind = (out_ty->kind == DS_TY_I64 || rty.kind == DS_TY_I64) ? DS_TY_I64 : DS_TY_WORD;
     }
     return 0;
 }
@@ -2737,7 +3392,7 @@ static int ds_parse_bitor(DsParser *p, DsBuf *pre, DsBuf *expr, DsType *out_ty) 
         ds_buf_free(&rhs);
         ds_buf_free(expr);
         *expr = comb;
-        out_ty->kind = DS_TY_WORD;
+        out_ty->kind = (out_ty->kind == DS_TY_I64 || rty.kind == DS_TY_I64) ? DS_TY_I64 : DS_TY_WORD;
     }
     return 0;
 }
@@ -2832,9 +3487,12 @@ static int ds_parse_let(DsParser *p, DsBuf *out) {
         ds_buf_init(&e0);
         DsType e0_ty;
         int saved_nsl = p->no_struct_lit;
+        DsTyKind saved_exp = p->expected_ty_kind;
         p->no_struct_lit = 0;
+        p->expected_ty_kind = (has_ann && ann_ty.kind == DS_TY_ARRAY) ? ann_ty.elem_kind : DS_TY_WORD;
         if (ds_parse_expr(p, &e0_pre, &e0, &e0_ty) != 0) {
             p->no_struct_lit = saved_nsl;
+            p->expected_ty_kind = saved_exp;
             ds_buf_free(&e0_pre); ds_buf_free(&e0);
             return -1;
         }
@@ -2845,12 +3503,14 @@ static int ds_parse_let(DsParser *p, DsBuf *out) {
             const DsTok *cnt_t = ds_peek(p);
             if (ds_eval_const_expr(p, &n) != 0) {
                 p->no_struct_lit = saved_nsl;
+                p->expected_ty_kind = saved_exp;
                 ds_buf_free(&e0_pre); ds_buf_free(&e0);
                 return -1;
             }
             p->no_struct_lit = saved_nsl;
-            if (n < 1ULL || n > 64ULL) {
-                ds_err(p, "E2001", cnt_t, "fixed array length must be 1..64 (got %llu)",
+            p->expected_ty_kind = saved_exp;
+            if (n < 1ULL || n > 65536ULL) {
+                ds_err(p, "E2001", cnt_t, "fixed array length must be 1..65536 (got %llu)",
                        (unsigned long long)n);
                 ds_buf_free(&e0_pre); ds_buf_free(&e0);
                 return -1;
@@ -2878,29 +3538,50 @@ static int ds_parse_let(DsParser *p, DsBuf *out) {
                 return -1;
             }
             if (e0_pre.len > 0u) ds_buf_append(out, e0_pre.data, e0_pre.len);
-            int is_simple = (e0.len > 0u && e0.len <= 20u && (e0.data[0] >= '0' && e0.data[0] <= '9'));
-            char init_ref[48];
-            if (!is_simple) {
-                int iid = p->tmp_seq++;
-                snprintf(init_ref, sizeof(init_ref), "_ai%d", iid);
-                ds_buf_fmt(out, "let %s=(", init_ref);
-                ds_buf_append(out, e0.data, e0.len);
-                ds_buf_cstr(out, ");\n");
-            }
-            for (int k = 0; k < (int)n; k++) {
-                ds_buf_cstr(out, "let ");
-                ds_emit_arr_slot(out, canon, k);
-                ds_buf_ch(out, '=');
-                if (is_simple) ds_buf_append(out, e0.data, e0.len);
-                else ds_buf_cstr(out, init_ref);
-                ds_buf_cstr(out, ";\n");
+            if (n > 64ULL) {
+                /* Large fixed array (65..65536): bytes-backed allocation */
+                ds_buf_fmt(out, "let %s=bytes_new_u16(%llu);\n", canon, (unsigned long long)n);
+                int is_zero = ((e0.len == 1u && e0.data[0] == '0') ||
+                               (e0.len == 5u && memcmp(e0.data, "false", 5u) == 0));
+                if (!is_zero) {
+                    int iid = p->tmp_seq++;
+                    ds_buf_fmt(out, "let _ai%d=(", iid);
+                    ds_buf_append(out, e0.data, e0.len);
+                    ds_buf_fmt(out, ");\nlet _al%d=0;\nwhile _al%d<%llu{\nbytes_set_u16(%s,_al%d,_ai%d);\n_al%d+=1;\n}\n",
+                               iid, iid, (unsigned long long)n, canon, iid, iid, iid);
+                }
+            } else {
+                int is_simple = (e0.len > 0u && e0.len <= 20u && (e0.data[0] >= '0' && e0.data[0] <= '9'));
+                char init_ref[48];
+                if (!is_simple) {
+                    int iid = p->tmp_seq++;
+                    snprintf(init_ref, sizeof(init_ref), "_ai%d", iid);
+                    ds_buf_fmt(out, "let %s=(", init_ref);
+                    ds_buf_append(out, e0.data, e0.len);
+                    ds_buf_cstr(out, ");\n");
+                }
+                for (int k = 0; k < (int)n; k++) {
+                    ds_buf_cstr(out, "let ");
+                    ds_emit_arr_slot(out, canon, k);
+                    ds_buf_ch(out, '=');
+                    if (is_simple) ds_buf_append(out, e0.data, e0.len);
+                    else ds_buf_cstr(out, init_ref);
+                    ds_buf_cstr(out, ";\n");
+                }
             }
             ds_buf_free(&e0_pre);
             ds_buf_free(&e0);
             return 0;
         }
-        /* List syntax: [e0, e1, ...] */
-        DsBuf elems[64];
+        /* List syntax: [e0, e1, ...] (SROA for <=64, bytes-backed for 65..65536) */
+        int ecap = 64;
+        DsBuf *elems = (DsBuf *)malloc((size_t)ecap * sizeof(DsBuf));
+        if (!elems) {
+            p->no_struct_lit = saved_nsl;
+            ds_buf_free(&e0_pre); ds_buf_free(&e0);
+            ds_err(p, "E6001", bt, "out of memory");
+            return -1;
+        }
         int nelems = 0;
         if (e0_pre.len > 0u) ds_buf_append(out, e0_pre.data, e0_pre.len);
         ds_buf_free(&e0_pre);
@@ -2909,17 +3590,34 @@ static int ds_parse_let(DsParser *p, DsBuf *out) {
         while (ds_peek(p)->kind == DS_COMMA) {
             ds_bump(p);
             if (ds_peek(p)->kind == DS_RBRACK) break;
-            if (nelems >= 64) {
+            if (nelems >= 65536) {
                 p->no_struct_lit = saved_nsl;
-                ds_err(p, "E2001", ds_peek(p), "fixed array literal exceeds max 64 elements");
+                ds_err(p, "E2001", ds_peek(p), "fixed array literal exceeds max 65536 elements");
                 for (int k = 0; k < nelems; k++) ds_buf_free(&elems[k]);
+                free(elems);
                 return -1;
+            }
+            if (nelems >= ecap) {
+                int ncap = ecap * 2;
+                if (ncap > 65536) ncap = 65536;
+                DsBuf *ne = (DsBuf *)realloc(elems, (size_t)ncap * sizeof(DsBuf));
+                if (!ne) {
+                    p->no_struct_lit = saved_nsl;
+                    ds_err(p, "E6001", ds_peek(p), "out of memory");
+                    for (int k = 0; k < nelems; k++) ds_buf_free(&elems[k]);
+                    free(elems);
+                    return -1;
+                }
+                elems = ne;
+                ecap = ncap;
             }
             DsBuf ep, ex; ds_buf_init(&ep); ds_buf_init(&ex); DsType et;
             if (ds_parse_expr(p, &ep, &ex, &et) != 0) {
                 p->no_struct_lit = saved_nsl;
+                p->expected_ty_kind = saved_exp;
                 ds_buf_free(&ep); ds_buf_free(&ex);
                 for (int k = 0; k < nelems; k++) ds_buf_free(&elems[k]);
+                free(elems);
                 return -1;
             }
             if (ep.len > 0u) ds_buf_append(out, ep.data, ep.len);
@@ -2927,15 +3625,18 @@ static int ds_parse_let(DsParser *p, DsBuf *out) {
             elems[nelems++] = ex;
         }
         p->no_struct_lit = saved_nsl;
+        p->expected_ty_kind = saved_exp;
         if (ds_expect(p, DS_RBRACK, "']'") != 0 ||
             ds_expect(p, DS_SEMI, "';' after array let declaration") != 0) {
             for (int k = 0; k < nelems; k++) ds_buf_free(&elems[k]);
+            free(elems);
             return -1;
         }
         if (has_ann && (ann_ty.kind != DS_TY_ARRAY || ann_ty.arr_len != nelems)) {
             ds_err(p, "E2001", bt, "array type annotation mismatch (expected length %d, got %d)",
                    ann_ty.arr_len, nelems);
             for (int k = 0; k < nelems; k++) ds_buf_free(&elems[k]);
+            free(elems);
             return -1;
         }
         DsType aty;
@@ -2947,16 +3648,30 @@ static int ds_parse_let(DsParser *p, DsBuf *out) {
         char canon[64];
         if (ds_add_var(p, nt->ptr, nt->len, aty, nt, canon) != 0) {
             for (int k = 0; k < nelems; k++) ds_buf_free(&elems[k]);
+            free(elems);
             return -1;
         }
-        for (int k = 0; k < nelems; k++) {
-            ds_buf_cstr(out, "let ");
-            ds_emit_arr_slot(out, canon, k);
-            ds_buf_cstr(out, "=(");
-            ds_buf_append(out, elems[k].data, elems[k].len);
-            ds_buf_cstr(out, ");\n");
-            ds_buf_free(&elems[k]);
+        if (nelems > 64) {
+            ds_buf_fmt(out, "let %s=bytes_new_u16(%d);\n", canon, nelems);
+            for (int k = 0; k < nelems; k++) {
+                if (!(elems[k].len == 1u && elems[k].data[0] == '0')) {
+                    ds_buf_fmt(out, "bytes_set_u16(%s,%d,(", canon, k);
+                    ds_buf_append(out, elems[k].data, elems[k].len);
+                    ds_buf_cstr(out, "));\n");
+                }
+                ds_buf_free(&elems[k]);
+            }
+        } else {
+            for (int k = 0; k < nelems; k++) {
+                ds_buf_cstr(out, "let ");
+                ds_emit_arr_slot(out, canon, k);
+                ds_buf_cstr(out, "=(");
+                ds_buf_append(out, elems[k].data, elems[k].len);
+                ds_buf_cstr(out, ");\n");
+                ds_buf_free(&elems[k]);
+            }
         }
+        free(elems);
         return 0;
     }
 
@@ -3024,6 +3739,13 @@ static int ds_parse_let(DsParser *p, DsBuf *out) {
                     ds_emit_struct_slot(out, srcv.canon, sd->fields[f].name);
                     ds_buf_cstr(out, ";\n");
                 }
+            } else if (srcv.ty.arr_len > 64) {
+                int cid = p->tmp_seq++;
+                ds_buf_fmt(out,
+                    "let %s=bytes_new_u16(%d);\nlet _ac%d=0;\nwhile _ac%d<%d{\n"
+                    "bytes_set_u16(%s,_ac%d,bytes_get_u16(%s,_ac%d));\n_ac%d+=1;\n}\n",
+                    canon, srcv.ty.arr_len, cid, cid, srcv.ty.arr_len,
+                    canon, cid, srcv.canon, cid, cid);
             } else {
                 for (int k = 0; k < srcv.ty.arr_len; k++) {
                     ds_buf_cstr(out, "let ");
@@ -3048,7 +3770,7 @@ static int ds_parse_let(DsParser *p, DsBuf *out) {
         direct_name[nl] = '\0';
         int can_direct = 1;
         for (int ui = 0; ui < p->n_used; ui++) {
-            if (strcmp(p->used_names[ui], direct_name) == 0 && p->used_kinds[ui] != DS_TY_WORD && p->used_kinds[ui] != DS_TY_STR) {
+            if (strcmp(p->used_names[ui], direct_name) == 0 && !ds_ty_is_scalar(p->used_kinds[ui])) {
                 can_direct = 0; break;
             }
         }
@@ -3084,9 +3806,12 @@ static int ds_parse_let(DsParser *p, DsBuf *out) {
     ds_buf_init(&expr);
     DsType ety;
     int saved_nsl = p->no_struct_lit;
+    DsTyKind saved_exp = p->expected_ty_kind;
     p->no_struct_lit = 0;
+    p->expected_ty_kind = has_ann ? ann_ty.kind : DS_TY_WORD;
     int rc = ds_parse_expr(p, &pre, &expr, &ety);
     p->no_struct_lit = saved_nsl;
+    p->expected_ty_kind = saved_exp;
     if (rc != 0) { ds_buf_free(&pre); ds_buf_free(&expr); return -1; }
     if (ds_expect(p, DS_SEMI, "';' after let declaration") != 0) {
         ds_buf_free(&pre); ds_buf_free(&expr); return -1;
@@ -3128,6 +3853,7 @@ static int ds_parse_while(DsParser *p, DsBuf *out) {
         has_max = 1;
     }
 
+    if (p->loop_depth < 64) p->loop_scope_depth[p->loop_depth] = p->scope_depth + 1;
     p->loop_depth++;
     if (cpre.len == 0u) {
         ds_buf_cstr(out, "while ");
@@ -3188,6 +3914,7 @@ static int ds_parse_for(DsParser *p, DsBuf *out) {
         if (ds_add_var(p, vt->ptr, vt->len, vty, vt, canon) != 0) { ds_scope_pop(p); return -1; }
         ds_buf_fmt(out, "for %s in %llu%s%llu{\n",
                    canon, (unsigned long long)cs, incl ? "..=" : "..", (unsigned long long)ce);
+        if (p->loop_depth < 64) p->loop_scope_depth[p->loop_depth] = p->scope_depth + 1;
         p->loop_depth++;
         int rc = ds_parse_block(p, out, NULL, NULL, NULL, 0);
         p->loop_depth--;
@@ -3218,6 +3945,9 @@ static int ds_parse_for(DsParser *p, DsBuf *out) {
         return -1;
     }
 
+    int is_signed_range = (sty.kind == DS_TY_I64 || ety.kind == DS_TY_I64);
+    if (is_signed_range) vty.kind = DS_TY_I64;
+
     int fid = p->tmp_seq++;
     ds_scope_push(p);
     char canon[64];
@@ -3233,11 +3963,17 @@ static int ds_parse_for(DsParser *p, DsBuf *out) {
     ds_buf_append(out, sexpr.data, sexpr.len);
     ds_buf_fmt(out, ");\nlet _fe%d=(", fid);
     ds_buf_append(out, eexpr.data, eexpr.len);
-    ds_buf_fmt(out, ");\nlet _ff%d=0;\nwhile 1{\nif _ff%d{%s+=1;}\n_ff%d=1;\nif %s%s_fe%d{break;}\n",
-               fid, fid, canon, fid, canon, incl ? ">" : ">=", fid);
+    if (is_signed_range) {
+        ds_buf_fmt(out, ");\nlet _ff%d=0;\nwhile 1{\nif _ff%d{%s+=1;}\n_ff%d=1;\nif %s(%s,_fe%d){break;}\n",
+                   fid, fid, canon, fid, incl ? "i64_gt" : "i64_ge", canon, fid);
+    } else {
+        ds_buf_fmt(out, ");\nlet _ff%d=0;\nwhile 1{\nif _ff%d{%s+=1;}\n_ff%d=1;\nif %s%s_fe%d{break;}\n",
+                   fid, fid, canon, fid, canon, incl ? ">" : ">=", fid);
+    }
     ds_buf_free(&spre); ds_buf_free(&sexpr);
     ds_buf_free(&epre); ds_buf_free(&eexpr);
 
+    if (p->loop_depth < 64) p->loop_scope_depth[p->loop_depth] = p->scope_depth + 1;
     p->loop_depth++;
     rc = ds_parse_block(p, out, NULL, NULL, NULL, 0);
     p->loop_depth--;
@@ -3252,10 +3988,15 @@ static int ds_parse_stmt(
     int is_tail_pos,
     const char *assign_target,
     int *out_assigned,
-    DsType *out_ty
+    DsType *out_ty,
+    int *out_tail_freed
 ) {
     const DsTok *t = ds_peek(p);
     if (t->kind == DS_SEMI) { ds_bump(p); return 0; }
+    if (t->kind == DS_KW_IMPORT) {
+        ds_err(p, "E2003", t, "'import' is only allowed at top level");
+        return -1;
+    }
     if (t->kind == DS_KW_LET) return ds_parse_let(p, out);
     if (t->kind == DS_KW_WHILE) return ds_parse_while(p, out);
     if (t->kind == DS_KW_FOR) return ds_parse_for(p, out);
@@ -3266,7 +4007,12 @@ static int ds_parse_stmt(
         }
         ds_bump(p);
         if (ds_expect(p, DS_SEMI, "';' after 'break'") != 0) return -1;
+        if (p->loop_depth <= 64) {
+            int lmin = p->loop_scope_depth[p->loop_depth - 1];
+            ds_emit_free_large_arrays_from_depth(p, out, lmin);
+        }
         ds_buf_cstr(out, "break;\n");
+        if (out_tail_freed && ds_peek(p)->kind == DS_RBRACE) *out_tail_freed = 1;
         return 0;
     }
     if (t->kind == DS_KW_CONTINUE) {
@@ -3276,31 +4022,51 @@ static int ds_parse_stmt(
         }
         ds_bump(p);
         if (ds_expect(p, DS_SEMI, "';' after 'continue'") != 0) return -1;
+        if (p->loop_depth <= 64) {
+            int lmin = p->loop_scope_depth[p->loop_depth - 1];
+            ds_emit_free_large_arrays_from_depth(p, out, lmin);
+        }
         ds_buf_cstr(out, "continue;\n");
+        if (out_tail_freed && ds_peek(p)->kind == DS_RBRACE) *out_tail_freed = 1;
         return 0;
     }
     if (t->kind == DS_KW_RETURN) {
         ds_bump(p);
         if (ds_peek(p)->kind == DS_SEMI) {
             ds_bump(p);
+            ds_emit_free_large_arrays_from_depth(p, out, 1);
             ds_buf_cstr(out, "return 0;\n");
+            if (out_tail_freed && ds_peek(p)->kind == DS_RBRACE) *out_tail_freed = 1;
             return 0;
         }
         DsBuf pre, expr; ds_buf_init(&pre); ds_buf_init(&expr); DsType ety;
         int saved_nsl = p->no_struct_lit;
+        DsTyKind saved_exp = p->expected_ty_kind;
         p->no_struct_lit = 0;
+        p->expected_ty_kind = p->cur_fn_ret_kind;
         int rc = ds_parse_expr(p, &pre, &expr, &ety);
         p->no_struct_lit = saved_nsl;
+        p->expected_ty_kind = saved_exp;
         if (rc != 0) { ds_buf_free(&pre); ds_buf_free(&expr); return -1; }
         if (ds_expect(p, DS_SEMI, "';' after return expression") != 0) {
             ds_buf_free(&pre); ds_buf_free(&expr); return -1;
         }
         if (pre.len > 0u) ds_buf_append(out, pre.data, pre.len);
-        ds_buf_cstr(out, "return ");
-        ds_buf_append(out, expr.data, expr.len);
-        ds_buf_cstr(out, ";\n");
+        if (ds_has_large_arrays_from_depth(p, 1)) {
+            int rid = p->tmp_seq++;
+            ds_buf_fmt(out, "let _rv%d=(", rid);
+            ds_buf_append(out, expr.data, expr.len);
+            ds_buf_cstr(out, ");\n");
+            ds_emit_free_large_arrays_from_depth(p, out, 1);
+            ds_buf_fmt(out, "return _rv%d;\n", rid);
+        } else {
+            ds_buf_cstr(out, "return ");
+            ds_buf_append(out, expr.data, expr.len);
+            ds_buf_cstr(out, ";\n");
+        }
         ds_buf_free(&pre);
         ds_buf_free(&expr);
+        if (out_tail_freed && ds_peek(p)->kind == DS_RBRACE) *out_tail_freed = 1;
         return 0;
     }
     if (t->kind == DS_KW_IF) {
@@ -3320,6 +4086,10 @@ static int ds_parse_stmt(
             if (assigned && ds_peek(p)->kind == DS_RBRACE) {
                 ds_buf_fmt(out, "let %s=0;\n", dst);
                 ds_buf_append(out, tmp.data, tmp.len);
+                if (ds_has_large_arrays_from_depth(p, p->scope_depth)) {
+                    ds_emit_free_large_arrays_from_depth(p, out, p->scope_depth);
+                    if (out_tail_freed) *out_tail_freed = 1;
+                }
                 ds_buf_fmt(out, "%s\n", dst);
             } else if (assigned) {
                 ds_buf_fmt(out, "let %s=0;\n", dst);
@@ -3351,6 +4121,10 @@ static int ds_parse_stmt(
             if (assigned && ds_peek(p)->kind == DS_RBRACE) {
                 ds_buf_fmt(out, "let %s=0;\n", dst);
                 ds_buf_append(out, tmp.data, tmp.len);
+                if (ds_has_large_arrays_from_depth(p, p->scope_depth)) {
+                    ds_emit_free_large_arrays_from_depth(p, out, p->scope_depth);
+                    if (out_tail_freed) *out_tail_freed = 1;
+                }
                 ds_buf_fmt(out, "%s\n", dst);
             } else if (assigned) {
                 ds_buf_fmt(out, "let %s=0;\n", dst);
@@ -3440,20 +4214,21 @@ static int ds_parse_stmt(
             }
             DsBuf pre, expr; ds_buf_init(&pre); ds_buf_init(&expr); DsType ety;
             int saved_nsl = p->no_struct_lit;
+            DsTyKind saved_exp = p->expected_ty_kind;
             p->no_struct_lit = 0;
+            p->expected_ty_kind = lhs.ty.kind;
             int rc = ds_parse_expr(p, &pre, &expr, &ety);
             p->no_struct_lit = saved_nsl;
+            p->expected_ty_kind = saved_exp;
             if (rc != 0) { ds_buf_free(&pre); ds_buf_free(&expr); return -1; }
             if (ds_expect(p, DS_SEMI, "';' after assignment") != 0) {
                 ds_buf_free(&pre); ds_buf_free(&expr); return -1;
             }
             if (pre.len > 0u) ds_buf_append(out, pre.data, pre.len);
-            ds_buf_fmt(out, "%s%s(", lhs.canon, op1);
-            ds_buf_append(out, expr.data, expr.len);
-            ds_buf_cstr(out, ");\n");
+            int arc = ds_emit_typed_assign(p, t, out, lhs.canon, lhs.ty.kind, opk, expr.data, expr.len);
             ds_buf_free(&pre);
             ds_buf_free(&expr);
-            return 0;
+            return arc;
         }
 
         /* 2) ident.field op= expr; or self.field op= expr; */
@@ -3478,25 +4253,27 @@ static int ds_parse_stmt(
                        (int)ft->len, ft->ptr, sd->name);
                 return -1;
             }
-            const char *op_s = ds_assign_op_str(ds_peek_at(p, 3u)->kind);
+            DsTokKind fopk = ds_peek_at(p, 3u)->kind;
             ds_bump(p); ds_bump(p); ds_bump(p); ds_bump(p);
             DsBuf pre, expr; ds_buf_init(&pre); ds_buf_init(&expr); DsType ety;
             int saved_nsl = p->no_struct_lit;
+            DsTyKind saved_exp = p->expected_ty_kind;
             p->no_struct_lit = 0;
+            p->expected_ty_kind = sd->fields[fi].kind;
             int rc = ds_parse_expr(p, &pre, &expr, &ety);
             p->no_struct_lit = saved_nsl;
+            p->expected_ty_kind = saved_exp;
             if (rc != 0) { ds_buf_free(&pre); ds_buf_free(&expr); return -1; }
             if (ds_expect(p, DS_SEMI, "';' after field assignment") != 0) {
                 ds_buf_free(&pre); ds_buf_free(&expr); return -1;
             }
             if (pre.len > 0u) ds_buf_append(out, pre.data, pre.len);
-            ds_emit_struct_slot(out, lhs.canon, sd->fields[fi].name);
-            ds_buf_fmt(out, "%s(", op_s);
-            ds_buf_append(out, expr.data, expr.len);
-            ds_buf_cstr(out, ");\n");
+            char slot[80];
+            snprintf(slot, sizeof(slot), "_s_%.24s_%.24s", lhs.canon, sd->fields[fi].name);
+            int arc = ds_emit_typed_assign(p, ft, out, slot, sd->fields[fi].kind, fopk, expr.data, expr.len);
             ds_buf_free(&pre);
             ds_buf_free(&expr);
-            return 0;
+            return arc;
         }
 
         /* 3) ident[idx] op= expr; (lookahead past balanced [...] for assign op) */
@@ -3510,6 +4287,7 @@ static int ds_parse_stmt(
             }
             const char *aop = (depth == 0 && scan < p->n_toks) ? ds_assign_op_str(p->toks[scan].kind) : NULL;
             if (aop) {
+                DsTokKind aopk = p->toks[scan].kind;
                 int vi = ds_find_var(p, t->ptr, t->len);
                 if (vi < 0) {
                     ds_err(p, "E3002", t, "undefined variable '%.*s'", (int)t->len, t->ptr);
@@ -3524,7 +4302,7 @@ static int ds_parse_stmt(
                 ds_bump(p); /* [ */
                 uint64_t cidx = 0ULL;
                 size_t idx_save = p->pos;
-                int is_const_idx = (ds_try_eval_const(p, &cidx) == 0 && ds_peek(p)->kind == DS_RBRACK);
+                int is_const_idx = (arr.ty.arr_len <= 64 && ds_try_eval_const(p, &cidx) == 0 && ds_peek(p)->kind == DS_RBRACK);
                 DsBuf ipre, iexpr; ds_buf_init(&ipre); ds_buf_init(&iexpr);
                 if (is_const_idx) {
                     ds_bump(p); /* ] */
@@ -3542,9 +4320,12 @@ static int ds_parse_stmt(
                 ds_bump(p); /* op= */
                 DsBuf vpre, vexpr; ds_buf_init(&vpre); ds_buf_init(&vexpr); DsType vty;
                 int saved_nsl = p->no_struct_lit;
+                DsTyKind saved_exp = p->expected_ty_kind;
                 p->no_struct_lit = 0;
+                p->expected_ty_kind = arr.ty.elem_kind;
                 int rc = ds_parse_expr(p, &vpre, &vexpr, &vty);
                 p->no_struct_lit = saved_nsl;
+                p->expected_ty_kind = saved_exp;
                 if (rc != 0 || ds_expect(p, DS_SEMI, "';' after array assignment") != 0) {
                     ds_buf_free(&ipre); ds_buf_free(&iexpr);
                     ds_buf_free(&vpre); ds_buf_free(&vexpr);
@@ -3552,12 +4333,51 @@ static int ds_parse_stmt(
                 }
                 if (ipre.len > 0u) ds_buf_append(out, ipre.data, ipre.len);
                 if (vpre.len > 0u) ds_buf_append(out, vpre.data, vpre.len);
-                if (is_const_idx) {
-                    if (cidx < (uint64_t)arr.ty.arr_len) {
-                        ds_emit_arr_slot(out, arr.canon, (int)cidx);
-                        ds_buf_fmt(out, "%s(", aop);
+                int arc = 0;
+                if (arr.ty.arr_len > 64) {
+                    /* Large array (65..65536): bytes_set_u16 + typed read-modify-write via __idx_k */
+                    if (aopk == DS_ASSIGN) {
+                        ds_buf_fmt(out, "bytes_set_u16(%s,(", arr.canon);
+                        ds_buf_append(out, iexpr.data, iexpr.len);
+                        ds_buf_cstr(out, "),(");
+                        ds_buf_append(out, vexpr.data, vexpr.len);
+                        ds_buf_cstr(out, "));\n");
+                    } else {
+                        int id = p->tmp_seq++;
+                        ds_buf_fmt(out, "let __idx_%d=(", id);
+                        ds_buf_append(out, iexpr.data, iexpr.len);
+                        ds_buf_fmt(out, ");\nlet __val_%d=(", id);
                         ds_buf_append(out, vexpr.data, vexpr.len);
                         ds_buf_cstr(out, ");\n");
+                        if (arr.ty.elem_kind == DS_TY_F64) {
+                            const char *fn = NULL;
+                            if (aopk == DS_ADD_EQ) fn = "f64_add";
+                            else if (aopk == DS_SUB_EQ) fn = "f64_sub";
+                            else if (aopk == DS_MUL_EQ) fn = "f64_mul";
+                            else if (aopk == DS_DIV_EQ) fn = "f64_div";
+                            else {
+                                ds_err(p, "E2001", t, "compound modulo '%%=' is not supported on [f64; N]");
+                                arc = -1;
+                            }
+                            if (arc == 0) {
+                                ds_buf_fmt(out, "bytes_set_u16(%s,__idx_%d,%s(bytes_get_u16(%s,__idx_%d),__val_%d));\n",
+                                           arr.canon, id, fn, arr.canon, id, id);
+                            }
+                        } else if (arr.ty.elem_kind == DS_TY_I64 && (aopk == DS_DIV_EQ || aopk == DS_MOD_EQ)) {
+                            const char *fn = (aopk == DS_DIV_EQ) ? "i64_div" : "i64_mod";
+                            ds_buf_fmt(out, "bytes_set_u16(%s,__idx_%d,%s(bytes_get_u16(%s,__idx_%d),__val_%d));\n",
+                                       arr.canon, id, fn, arr.canon, id, id);
+                        } else {
+                            char binop = (aopk == DS_ADD_EQ) ? '+' : (aopk == DS_SUB_EQ ? '-' : (aopk == DS_MUL_EQ ? '*' : (aopk == DS_DIV_EQ ? '/' : '%')));
+                            ds_buf_fmt(out, "bytes_set_u16(%s,__idx_%d,(bytes_get_u16(%s,__idx_%d)%c__val_%d));\n",
+                                       arr.canon, id, arr.canon, id, binop, id);
+                        }
+                    }
+                } else if (is_const_idx) {
+                    if (cidx < (uint64_t)arr.ty.arr_len) {
+                        char slot[80];
+                        snprintf(slot, sizeof(slot), "_a_%.28s_%d", arr.canon, (int)cidx);
+                        arc = ds_emit_typed_assign(p, t, out, slot, arr.ty.elem_kind, aopk, vexpr.data, vexpr.len);
                     } else {
                         int did = p->tmp_seq++;
                         ds_buf_fmt(out, "let _d%d=(", did);
@@ -3574,12 +4394,12 @@ static int ds_parse_stmt(
                     ds_buf_fmt(out, ");\nlet %s=(", vvar);
                     ds_buf_append(out, vexpr.data, vexpr.len);
                     ds_buf_fmt(out, ");\nif %s<%d{\n", ivar, arr.ty.arr_len);
-                    ds_emit_arr_write_tree(out, arr.canon, ivar, vvar, aop, 0, arr.ty.arr_len);
+                    arc = ds_emit_arr_write_tree(p, t, out, arr.canon, arr.ty.elem_kind, aopk, ivar, vvar, 0, arr.ty.arr_len);
                     ds_buf_cstr(out, "}\n");
                 }
                 ds_buf_free(&ipre); ds_buf_free(&iexpr);
                 ds_buf_free(&vpre); ds_buf_free(&vexpr);
-                return 0;
+                return arc;
             }
         }
     }
@@ -3587,9 +4407,14 @@ static int ds_parse_stmt(
     /* Expression statement OR tail expression */
     DsBuf pre, expr; ds_buf_init(&pre); ds_buf_init(&expr); DsType ety;
     int saved_nsl = p->no_struct_lit;
+    DsTyKind saved_exp = p->expected_ty_kind;
     p->no_struct_lit = 0;
+    if (is_tail_pos && !assign_target && p->cur_fn_has_ret) {
+        p->expected_ty_kind = p->cur_fn_ret_kind;
+    }
     int rc = ds_parse_expr(p, &pre, &expr, &ety);
     p->no_struct_lit = saved_nsl;
+    p->expected_ty_kind = saved_exp;
     if (rc != 0) { ds_buf_free(&pre); ds_buf_free(&expr); return -1; }
 
     if (ds_peek(p)->kind == DS_SEMI) {
@@ -3599,11 +4424,24 @@ static int ds_parse_stmt(
         ds_buf_cstr(out, ";\n");
     } else if (ds_peek(p)->kind == DS_RBRACE && is_tail_pos) {
         if (pre.len > 0u) ds_buf_append(out, pre.data, pre.len);
+        int has_la = ds_has_large_arrays_from_depth(p, p->scope_depth);
         if (assign_target) {
             ds_buf_fmt(out, "%s=(", assign_target);
             ds_buf_append(out, expr.data, expr.len);
             ds_buf_cstr(out, ");\n");
+            if (has_la) {
+                ds_emit_free_large_arrays_from_depth(p, out, p->scope_depth);
+                if (out_tail_freed) *out_tail_freed = 1;
+            }
             if (out_assigned) *out_assigned = 1;
+        } else if (has_la) {
+            int rid = p->tmp_seq++;
+            ds_buf_fmt(out, "let _rv%d=(", rid);
+            ds_buf_append(out, expr.data, expr.len);
+            ds_buf_cstr(out, ");\n");
+            ds_emit_free_large_arrays_from_depth(p, out, p->scope_depth);
+            ds_buf_fmt(out, "_rv%d\n", rid);
+            if (out_tail_freed) *out_tail_freed = 1;
         } else {
             ds_buf_append(out, expr.data, expr.len);
             ds_buf_ch(out, '\n');
@@ -3631,11 +4469,15 @@ static int ds_parse_block(
 ) {
     if (ds_expect(p, DS_LBRACE, "'{'") != 0) return -1;
     ds_scope_push(p);
+    int tail_freed = 0;
     while (ds_peek(p)->kind != DS_RBRACE && ds_peek(p)->kind != DS_EOF) {
-        if (ds_parse_stmt(p, out, allow_tail, assign_target, out_assigned, out_ty) != 0) {
+        if (ds_parse_stmt(p, out, allow_tail, assign_target, out_assigned, out_ty, &tail_freed) != 0) {
             ds_scope_pop(p);
             return -1;
         }
+    }
+    if (!tail_freed && ds_has_large_arrays_from_depth(p, p->scope_depth)) {
+        ds_emit_free_large_arrays_from_depth(p, out, p->scope_depth);
     }
     ds_scope_pop(p);
     return ds_expect(p, DS_RBRACE, "'}'");
@@ -3652,6 +4494,10 @@ static int ds_emit_fn_def(DsParser *p, int impl_struct_idx, DsBuf *out) {
     p->rename_seq = 0;
     p->loop_depth = 0;
     p->cur_fn_has_ret = sig.has_ret;
+    p->cur_fn_ret_kind = sig.has_ret ? sig.ret_ty.kind : DS_TY_VOID;
+    p->expected_ty_kind = DS_TY_WORD;
+    p->in_fn = 1;
+    snprintf(p->cur_fn_name, sizeof(p->cur_fn_name), "%s", sig.mangled);
 
     ds_scope_push(p);
 
@@ -3696,6 +4542,8 @@ static int ds_emit_fn_def(DsParser *p, int impl_struct_idx, DsBuf *out) {
 
     int rc = ds_parse_block(p, out, NULL, NULL, NULL, sig.has_ret ? 1 : 0);
     ds_scope_pop(p);
+    p->in_fn = 0;
+    p->cur_fn_name[0] = '\0';
     if (rc != 0) return -1;
     ds_buf_cstr(out, "}\n");
     return 0;
@@ -3750,8 +4598,465 @@ static int ds_pass2_emit(DsParser *p, DsBuf *out) {
             if (ds_expect(p, DS_RBRACE, "'}'") != 0) return -1;
             continue;
         }
-        if (ds_parse_stmt(p, out, 1, NULL, NULL, NULL) != 0) return -1;
+        if (ds_parse_stmt(p, out, 1, NULL, NULL, NULL, NULL) != 0) return -1;
     }
+    if (ds_has_large_arrays_from_depth(p, 0)) {
+        ds_emit_free_large_arrays_from_depth(p, out, 0);
+    }
+    return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Multi-File `import "rel/path.jds";` Resolver (v1.6.0)
+ * ------------------------------------------------------------------------- */
+typedef struct {
+    char path[4096];
+    int has_stat;
+    dev_t dev;
+    ino_t ino;
+} DsFileId;
+
+typedef struct {
+    DsFileId loaded[64];
+    int n_loaded;
+    DsFileId stack[16];
+    int depth;
+    char word_name[16];
+    int word_declared;
+    DsBuf body;
+    FirSurfaceDiag *diag;
+} DsImportCtx;
+
+typedef struct {
+    size_t start;
+    size_t end;
+} DsByteRange;
+
+static uint8_t *ds_read_file_bytes(const char *path, size_t *out_len) {
+    *out_len = 0u;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NULL; }
+    long sz = ftell(fp);
+    if (sz < 0) { fclose(fp); return NULL; }
+    rewind(fp);
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz + 1u);
+    if (!buf) { fclose(fp); return NULL; }
+    size_t nr = (sz > 0) ? fread(buf, 1u, (size_t)sz, fp) : 0u;
+    fclose(fp);
+    buf[nr] = 0u;
+    *out_len = nr;
+    return buf;
+}
+
+static void ds_normalize_abs_path(const char *in_path, char out[4096]) {
+    char raw[4096];
+    if (!in_path || !in_path[0]) {
+        snprintf(out, 4096u, ".");
+        return;
+    }
+    if (in_path[0] == '/') {
+        snprintf(raw, sizeof(raw), "%s", in_path);
+    } else {
+        char cwd[2048];
+        if (getcwd(cwd, sizeof(cwd)) != NULL) {
+            snprintf(raw, sizeof(raw), "%s/%s", cwd, in_path);
+        } else {
+            snprintf(raw, sizeof(raw), "%s", in_path);
+        }
+    }
+    /* Collapse /./, //, and a/.. segments cleanly */
+    const char *segs[256];
+    size_t seg_lens[256];
+    int nsegs = 0;
+    int is_abs = (raw[0] == '/');
+    const char *p = raw;
+    while (*p) {
+        while (*p == '/' || *p == '\\') p++;
+        if (!*p) break;
+        const char *st = p;
+        while (*p && *p != '/' && *p != '\\') p++;
+        size_t sl = (size_t)(p - st);
+        if (sl == 1u && st[0] == '.') continue;
+        if (sl == 2u && st[0] == '.' && st[1] == '.') {
+            if (nsegs > 0) nsegs--;
+            continue;
+        }
+        if (nsegs < 256) {
+            segs[nsegs] = st;
+            seg_lens[nsegs] = sl;
+            nsegs++;
+        }
+    }
+    size_t pos = 0u;
+    if (is_abs && pos + 1u < 4096u) out[pos++] = '/';
+    for (int i = 0; i < nsegs; i++) {
+        if (i > 0 && pos + 1u < 4096u) out[pos++] = '/';
+        size_t copy = seg_lens[i];
+        if (pos + copy >= 4096u) copy = 4095u - pos;
+        memcpy(out + pos, segs[i], copy);
+        pos += copy;
+    }
+    if (pos == 0u) out[pos++] = is_abs ? '/' : '.';
+    out[pos] = '\0';
+}
+
+static void ds_make_file_id(const char *path, DsFileId *fid) {
+    memset(fid, 0, sizeof(*fid));
+    ds_normalize_abs_path(path, fid->path);
+    struct stat st;
+    if (path && path[0] && stat(path, &st) == 0) {
+        fid->has_stat = 1;
+        fid->dev = st.st_dev;
+        fid->ino = st.st_ino;
+    }
+}
+
+static int ds_file_id_eq(const DsFileId *a, const DsFileId *b) {
+    if (a->has_stat && b->has_stat) {
+        return (a->dev == b->dev && a->ino == b->ino);
+    }
+    return strcmp(a->path, b->path) == 0;
+}
+
+static int ds_unquote_import_path(const DsTok *tok, char out[1024], FirSurfaceDiag *diag) {
+    if (!tok || tok->kind != DS_STR || tok->len < 2u) {
+        ds_set_diag(diag, "E2003", tok ? tok->line : 1u, tok ? tok->col : 1u,
+                    "expected string literal path after 'import'");
+        return -1;
+    }
+    size_t o = 0u;
+    for (size_t i = 1u; i + 1u < tok->len; i++) {
+        char c = tok->ptr[i];
+        if (c == '\\') {
+            ds_set_diag(diag, "E2003", tok->line, tok->col, "invalid escape or backslash in import path");
+            return -1;
+        }
+        if (o + 1u >= 1024u) {
+            ds_set_diag(diag, "E2003", tok->line, tok->col, "import path too long");
+            return -1;
+        }
+        out[o++] = c;
+    }
+    out[o] = '\0';
+    if (o == 0u) {
+        ds_set_diag(diag, "E2003", tok->line, tok->col, "empty import path");
+        return -1;
+    }
+    if (out[0] == '/' || out[0] == '\\' ||
+        (isalpha((unsigned char)out[0]) && out[1] == ':')) {
+        ds_set_diag(diag, "E2003", tok->line, tok->col, "absolute import path '%s' is not allowed", out);
+        return -1;
+    }
+    /* Reject '..' traversal in any path segment */
+    const char *p = out;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *st = p;
+        while (*p && *p != '/') p++;
+        if ((size_t)(p - st) == 2u && st[0] == '.' && st[1] == '.') {
+            ds_set_diag(diag, "E2003", tok->line, tok->col,
+                        "path traversal '..' in import '%s' is not allowed", out);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static void ds_resolve_rel_import(const char *cur_path, const char *rel, char out[4096]) {
+    if (!cur_path || !cur_path[0]) {
+        snprintf(out, 4096u, "%s", rel);
+        return;
+    }
+    const char *sl = strrchr(cur_path, '/');
+    const char *bs = strrchr(cur_path, '\\');
+    if (bs && (!sl || bs > sl)) sl = bs;
+    if (!sl) {
+        snprintf(out, 4096u, "%s", rel);
+        return;
+    }
+    size_t dlen = (size_t)(sl - cur_path);
+    if (dlen == 0u) {
+        snprintf(out, 4096u, "/%s", rel);
+        return;
+    }
+    if (dlen > 3000u) dlen = 3000u;
+    snprintf(out, 4096u, "%.*s/%s", (int)dlen, cur_path, rel);
+}
+
+static int ds_import_process_file(
+    DsImportCtx *ctx,
+    const char *file_path,
+    const uint8_t *src,
+    size_t src_len,
+    const DsTok *import_site_tok
+) {
+    DsFileId fid;
+    ds_make_file_id(file_path, &fid);
+
+    for (int i = 0; i < ctx->depth; i++) {
+        if (ds_file_id_eq(&ctx->stack[i], &fid)) {
+            ds_set_diag(ctx->diag, "E2003",
+                        import_site_tok ? import_site_tok->line : 1u,
+                        import_site_tok ? import_site_tok->col : 1u,
+                        "circular import detected involving '%s'", file_path ? file_path : "<input>");
+            return -1;
+        }
+    }
+    for (int i = 0; i < ctx->n_loaded; i++) {
+        if (ds_file_id_eq(&ctx->loaded[i], &fid)) {
+            return 0; /* diamond import deduplication */
+        }
+    }
+    if (ctx->depth >= 16) {
+        ds_set_diag(ctx->diag, "E2003",
+                    import_site_tok ? import_site_tok->line : 1u,
+                    import_site_tok ? import_site_tok->col : 1u,
+                    "import nesting depth exceeds maximum (16)");
+        return -1;
+    }
+    if (ctx->n_loaded >= 64) {
+        ds_set_diag(ctx->diag, "E2003",
+                    import_site_tok ? import_site_tok->line : 1u,
+                    import_site_tok ? import_site_tok->col : 1u,
+                    "imported file count exceeds maximum (64)");
+        return -1;
+    }
+
+    ctx->stack[ctx->depth++] = fid;
+
+    DsTokVec tv;
+    if (ds_lex(src, src_len, &tv, ctx->diag) != 0) {
+        ctx->depth--;
+        return -1;
+    }
+
+    DsByteRange strips[128];
+    int n_strips = 0;
+    size_t import_tok_idx[64];
+    int n_imports = 0;
+
+    /* Pass A: Scan top-level word headers & import statements in this file */
+    int bdepth = 0;
+    int at_stmt_start = 1;
+    for (size_t i = 0u; i < tv.count && tv.items[i].kind != DS_EOF; i++) {
+        DsTokKind k = tv.items[i].kind;
+        if (k == DS_LBRACE) { bdepth++; at_stmt_start = 0; continue; }
+        if (k == DS_RBRACE) {
+            if (bdepth > 0) bdepth--;
+            if (bdepth == 0) at_stmt_start = 1;
+            continue;
+        }
+        if (bdepth != 0) continue;
+        if (k == DS_SEMI) { at_stmt_start = 1; continue; }
+        if (k == DS_KW_PUB && at_stmt_start) continue;
+        if (!at_stmt_start) continue;
+
+        if (k == DS_KW_WORD) {
+            if (i + 2u >= tv.count || tv.items[i + 1u].kind != DS_IDENT || tv.items[i + 2u].kind != DS_SEMI) {
+                ds_set_diag(ctx->diag, "E2001", tv.items[i].line, tv.items[i].col,
+                            "malformed 'word' declaration");
+                free(tv.items);
+                ctx->depth--;
+                return -1;
+            }
+            const DsTok *wt = &tv.items[i + 1u];
+            char wn[16];
+            if (ds_tok_eq(wt, "u8")) snprintf(wn, sizeof(wn), "u8");
+            else if (ds_tok_eq(wt, "u16")) snprintf(wn, sizeof(wn), "u16");
+            else if (ds_tok_eq(wt, "u32")) snprintf(wn, sizeof(wn), "u32");
+            else if (ds_tok_eq(wt, "u64")) snprintf(wn, sizeof(wn), "u64");
+            else {
+                ds_set_diag(ctx->diag, "E2001", wt->line, wt->col,
+                            "unsupported word width '%.*s'", (int)wt->len, wt->ptr);
+                free(tv.items);
+                ctx->depth--;
+                return -1;
+            }
+            if (ctx->word_declared) {
+                if (strcmp(ctx->word_name, wn) != 0) {
+                    ds_set_diag(ctx->diag, "E2003", wt->line, wt->col,
+                                "word width mismatch in '%s': expected 'word %s;', found 'word %s;'",
+                                file_path ? file_path : "<input>", ctx->word_name, wn);
+                    free(tv.items);
+                    ctx->depth--;
+                    return -1;
+                }
+            } else {
+                ctx->word_declared = 1;
+                snprintf(ctx->word_name, sizeof(ctx->word_name), "%s", wn);
+            }
+            if (n_strips < 128) {
+                strips[n_strips].start = (size_t)(tv.items[i].ptr - (const char *)src);
+                strips[n_strips].end = (size_t)(tv.items[i + 2u].ptr - (const char *)src) + tv.items[i + 2u].len;
+                n_strips++;
+            }
+            i += 2u;
+            at_stmt_start = 1;
+            continue;
+        }
+        if (k == DS_KW_IMPORT) {
+            if (i + 2u >= tv.count || tv.items[i + 1u].kind != DS_STR || tv.items[i + 2u].kind != DS_SEMI) {
+                ds_set_diag(ctx->diag, "E2003", tv.items[i].line, tv.items[i].col,
+                            "expected `import \"rel/path.jds\";`");
+                free(tv.items);
+                ctx->depth--;
+                return -1;
+            }
+            if (n_imports >= 64) {
+                ds_set_diag(ctx->diag, "E2003", tv.items[i].line, tv.items[i].col,
+                            "too many import statements in single file (max 64)");
+                free(tv.items);
+                ctx->depth--;
+                return -1;
+            }
+            import_tok_idx[n_imports++] = i;
+            if (n_strips < 128) {
+                strips[n_strips].start = (size_t)(tv.items[i].ptr - (const char *)src);
+                strips[n_strips].end = (size_t)(tv.items[i + 2u].ptr - (const char *)src) + tv.items[i + 2u].len;
+                n_strips++;
+            }
+            i += 2u;
+            at_stmt_start = 1;
+            continue;
+        }
+        at_stmt_start = 0;
+    }
+
+    /* Pass B: Recursively resolve all imported files BEFORE emitting this file's declarations */
+    for (int ii = 0; ii < n_imports; ii++) {
+        size_t ti = import_tok_idx[ii];
+        const DsTok *ptok = &tv.items[ti + 1u];
+        char rel[1024];
+        if (ds_unquote_import_path(ptok, rel, ctx->diag) != 0) {
+            free(tv.items);
+            ctx->depth--;
+            return -1;
+        }
+        char resolved[4096];
+        ds_resolve_rel_import(file_path, rel, resolved);
+        size_t ilen = 0u;
+        uint8_t *ibuf = ds_read_file_bytes(resolved, &ilen);
+        if (!ibuf) {
+            ds_set_diag(ctx->diag, "E2003", ptok->line, ptok->col,
+                        "cannot open imported file '%s' (resolved '%s')", rel, resolved);
+            free(tv.items);
+            ctx->depth--;
+            return -1;
+        }
+        uint8_t *vsrc = NULL;
+        size_t vlen = 0u;
+        if (fir_variant_preprocess_surface(resolved, ibuf, ilen, &vsrc, &vlen) != 0) {
+            free(ibuf);
+            ds_set_diag(ctx->diag, "E2003", ptok->line, ptok->col,
+                        "variant dialect preprocessing failed for imported file '%s'", rel);
+            free(tv.items);
+            ctx->depth--;
+            return -1;
+        }
+        if (vsrc) {
+            free(ibuf);
+            ibuf = vsrc;
+            ilen = vlen;
+        }
+        int rrc = ds_import_process_file(ctx, resolved, ibuf, ilen, ptok);
+        free(ibuf);
+        if (rrc != 0) {
+            free(tv.items);
+            ctx->depth--;
+            return -1;
+        }
+    }
+
+    free(tv.items);
+
+    /* Pass C: Append this file's bytes with `word ...;` and `import ...;` ranges stripped */
+    size_t cursor = 0u;
+    if (src_len >= 3u && src[0] == 0xEFu && src[1] == 0xBBu && src[2] == 0xBFu) cursor = 3u;
+    for (int si = 0; si < n_strips; si++) {
+        if (strips[si].start > cursor && strips[si].start <= src_len) {
+            ds_buf_append(&ctx->body, (const char *)(src + cursor), strips[si].start - cursor);
+        }
+        if (strips[si].end > cursor && strips[si].end <= src_len) {
+            cursor = strips[si].end;
+        }
+    }
+    if (cursor < src_len) {
+        ds_buf_append(&ctx->body, (const char *)(src + cursor), src_len - cursor);
+    }
+    ds_buf_ch(&ctx->body, '\n');
+
+    ctx->depth--;
+    if (ctx->n_loaded < 64) {
+        ctx->loaded[ctx->n_loaded++] = fid;
+    }
+    return ctx->body.oom ? -1 : 0;
+}
+
+/* Returns 0 with *out_merged == NULL if file has no top-level imports (fast path),
+ * 0 with *out_merged != NULL if imports were resolved & inlined, -1 on error. */
+static int ds_resolve_imports_if_needed(
+    const char *in_path,
+    const uint8_t *src,
+    size_t src_len,
+    uint8_t **out_merged,
+    size_t *out_len,
+    FirSurfaceDiag *diag
+) {
+    *out_merged = NULL;
+    *out_len = 0u;
+
+    /* Quick lexical check: only allocate DsImportCtx when a top-level `import` exists */
+    DsTokVec quick;
+    if (ds_lex(src, src_len, &quick, diag) != 0) return -1;
+    int has_import = 0;
+    int bdepth = 0;
+    for (size_t i = 0u; i < quick.count && quick.items[i].kind != DS_EOF; i++) {
+        if (quick.items[i].kind == DS_LBRACE) bdepth++;
+        else if (quick.items[i].kind == DS_RBRACE) { if (bdepth > 0) bdepth--; }
+        else if (bdepth == 0 && quick.items[i].kind == DS_KW_IMPORT) {
+            has_import = 1;
+            break;
+        }
+    }
+    free(quick.items);
+    if (!has_import) return 0;
+
+    DsImportCtx *ctx = (DsImportCtx *)calloc(1u, sizeof(DsImportCtx));
+    if (!ctx) {
+        ds_set_diag(diag, "E6001", 1u, 1u, "out of memory during import resolution");
+        return -1;
+    }
+    ds_buf_init(&ctx->body);
+    ctx->diag = diag;
+
+    int rc = ds_import_process_file(ctx, in_path, src, src_len, NULL);
+    if (rc != 0 || ctx->body.oom) {
+        if (ctx->body.oom && diag && !diag->msg[0]) {
+            ds_set_diag(diag, "E6001", 1u, 1u, "out of memory during import resolution");
+        }
+        ds_buf_free(&ctx->body);
+        free(ctx);
+        return -1;
+    }
+
+    DsBuf combined;
+    ds_buf_init(&combined);
+    if (ctx->word_declared) {
+        ds_buf_fmt(&combined, "word %s;\n", ctx->word_name);
+    }
+    ds_buf_append(&combined, ctx->body.data, ctx->body.len);
+    ds_buf_free(&ctx->body);
+    free(ctx);
+
+    if (combined.oom) {
+        ds_buf_free(&combined);
+        ds_set_diag(diag, "E6001", 1u, 1u, "out of memory assembling imports");
+        return -1;
+    }
+    *out_merged = (uint8_t *)combined.data;
+    *out_len = combined.len;
     return 0;
 }
 
@@ -3786,14 +5091,24 @@ static int fir_surface_desugar_jds(
         return 0;
     }
 
+    uint8_t *merged = NULL;
+    size_t merged_len = 0u;
+    if (ds_resolve_imports_if_needed(in_path, src, src_len, &merged, &merged_len, diag) != 0) {
+        return -1;
+    }
+    const uint8_t *work_src = merged ? merged : src;
+    size_t work_len = merged ? merged_len : src_len;
+
     DsTokVec tv;
-    if (ds_lex(src, src_len, &tv, diag) != 0) {
+    if (ds_lex(work_src, work_len, &tv, diag) != 0) {
+        free(merged);
         return -1;
     }
 
     DsParser *p = (DsParser *)calloc(1u, sizeof(DsParser));
     if (!p) {
         free(tv.items);
+        free(merged);
         ds_set_diag(diag, "E6001", 1u, 1u, "out of memory");
         return -1;
     }
@@ -3814,8 +5129,10 @@ static int fir_surface_desugar_jds(
         ds_set_diag(diag, "E6001", 1u, 1u, "out of memory during desugaring");
     }
 
+    free(p->findings);
     free(p);
     free(tv.items);
+    free(merged);
 
     if (failed) {
         ds_buf_free(&out);
@@ -3825,4 +5142,501 @@ static int fir_surface_desugar_jds(
     *out_buf = (uint8_t *)out.data;
     *out_len = out.len;
     return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Chunked Surface Normalization (lifts 65,534-byte .jds limit cleanly!)
+ * ------------------------------------------------------------------------- */
+static int ds_is_canonical_jud_buf(const uint8_t *src, size_t len) {
+    if (!src || len == 0u) return 0;
+    size_t i = 0u;
+    if (len >= 3u && src[0] == 0xEFu && src[1] == 0xBBu && src[2] == 0xBFu) i = 3u;
+    while (i < len) {
+        uint8_t b = src[i];
+        if (b == ' ' || b == '\t' || b == '\r' || b == '\n') { i++; continue; }
+        if (b == '/' && i + 1u < len && src[i + 1u] == '/') {
+            i += 2u; while (i < len && src[i] != '\n') i++; continue;
+        }
+        if (b == '/' && i + 1u < len && src[i + 1u] == '*') {
+            i += 2u; while (i + 1u < len && !(src[i] == '*' && src[i + 1u] == '/')) i++;
+            i = (i + 1u < len) ? (i + 2u) : len; continue;
+        }
+        break;
+    }
+    return (i < len && (src[i] == '%' || src[i] == ':')) ? 1 : 0;
+}
+
+static size_t ds_strip_jud_word_header(const uint8_t *jud, size_t len) {
+    size_t i = 0u;
+    while (i < len && (jud[i] == ' ' || jud[i] == '\t' || jud[i] == '\r' || jud[i] == '\n')) i++;
+    if (i < len && jud[i] == '%') {
+        size_t j = i + 1u;
+        while (j < len && ds_is_ident_cont(jud[j])) j++;
+        while (j < len && (jud[j] == ' ' || jud[j] == '\t')) j++;
+        if (j < len && jud[j] == ';') {
+            j++;
+            while (j < len && (jud[j] == '\r' || jud[j] == '\n')) j++;
+            return j;
+        }
+    }
+    return 0u;
+}
+
+typedef struct {
+    size_t start;
+    size_t end;
+    size_t tok_count;
+} DsChunkItem;
+
+FIR_DS_MAYBE_UNUSED
+static int fir_surface_normalize_chunked(
+    const char *in_path,
+    const uint8_t *jds_src,
+    size_t jds_len,
+    uint8_t **out_jud,
+    size_t *out_len,
+    FirSurfaceDiag *diag
+) {
+    *out_jud = NULL;
+    *out_len = 0u;
+    if (judecca_fn_surface_normalize_to_jud == NULL) {
+        ds_set_diag(diag, "E2001", 1u, 1u, "surface normalizer is not linked in this binary");
+        return -1;
+    }
+
+    /* Lex once to measure exact token count & top-level boundaries.
+     * Note: self-hosted fir_surface_5tier.jud caps a single call at:
+     *   - 6000 lexer tokens (30004-byte token table)
+     *   - 40960-byte normalized .jud output buffer
+     *   - 128 top-level declarations
+     * Fast path calls normalizer once whenever comfortably under all three limits;
+     * otherwise splits cleanly at top-level fn/stmt boundaries. */
+    if (jds_len < 12000u) {
+        if (compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, jds_src, jds_len, out_jud, out_len) != 0) {
+            ds_set_diag(diag, "E2001", 1u, 1u, "surface normalization failed for '%s'", in_path ? in_path : "<input>");
+            return -1;
+        }
+        return 0;
+    }
+
+    DsTokVec tv;
+    if (ds_lex(jds_src, jds_len, &tv, diag) != 0) return -1;
+
+    DsBuf header;
+    ds_buf_init(&header);
+    size_t header_toks = 0u;
+
+    DsChunkItem *items = NULL;
+    size_t n_items = 0u, cap_items = 0u;
+
+    size_t i = 0u;
+    while (i < tv.count && tv.items[i].kind != DS_EOF) {
+        size_t item_start_tok = i;
+        if (tv.items[i].kind == DS_KW_PUB && i + 1u < tv.count) i++;
+        DsTokKind k = tv.items[i].kind;
+
+        if (k == DS_KW_WORD || k == DS_KW_CONST) {
+            size_t j = i;
+            while (j < tv.count && tv.items[j].kind != DS_SEMI && tv.items[j].kind != DS_EOF) j++;
+            if (j < tv.count && tv.items[j].kind == DS_SEMI) {
+                size_t s_off = (size_t)(tv.items[item_start_tok].ptr - (const char *)jds_src);
+                size_t e_off = (size_t)(tv.items[j].ptr - (const char *)jds_src) + tv.items[j].len;
+                ds_buf_append(&header, (const char *)(jds_src + s_off), e_off - s_off);
+                ds_buf_ch(&header, '\n');
+                header_toks += (j + 1u) - item_start_tok;
+                i = j + 1u;
+                continue;
+            }
+        }
+
+        size_t s_off = (size_t)(tv.items[item_start_tok].ptr - (const char *)jds_src);
+        size_t j = i;
+        if (k == DS_KW_FN) {
+            while (j < tv.count && tv.items[j].kind != DS_LBRACE && tv.items[j].kind != DS_EOF) j++;
+            if (j < tv.count && tv.items[j].kind == DS_LBRACE) {
+                int depth = 1;
+                j++;
+                while (j < tv.count && depth > 0 && tv.items[j].kind != DS_EOF) {
+                    if (tv.items[j].kind == DS_LBRACE) depth++;
+                    else if (tv.items[j].kind == DS_RBRACE) depth--;
+                    j++;
+                }
+            }
+        } else {
+            /* Top-level statement(s): advance to ';' or closing '}' at depth 0 */
+            int depth = 0;
+            while (j < tv.count && tv.items[j].kind != DS_EOF) {
+                if (tv.items[j].kind == DS_LBRACE) depth++;
+                else if (tv.items[j].kind == DS_RBRACE) {
+                    if (depth > 0) depth--;
+                    if (depth == 0) { j++; break; }
+                } else if (depth == 0 && tv.items[j].kind == DS_SEMI) {
+                    j++;
+                    break;
+                }
+                j++;
+            }
+        }
+        size_t next_i = (j > item_start_tok) ? j : (item_start_tok + 1u);
+        size_t e_off = (next_i > item_start_tok && next_i - 1u < tv.count && tv.items[next_i - 1u].kind != DS_EOF)
+            ? ((size_t)(tv.items[next_i - 1u].ptr - (const char *)jds_src) + tv.items[next_i - 1u].len)
+            : jds_len;
+        if (n_items >= cap_items) {
+            size_t ncap = cap_items ? cap_items * 2u : 64u;
+            DsChunkItem *ni = (DsChunkItem *)realloc(items, ncap * sizeof(DsChunkItem));
+            if (!ni) {
+                free(items); ds_buf_free(&header); free(tv.items);
+                ds_set_diag(diag, "E6001", 1u, 1u, "out of memory splitting surface chunks");
+                return -1;
+            }
+            items = ni; cap_items = ncap;
+        }
+        items[n_items].start = s_off;
+        items[n_items].end = e_off;
+        items[n_items].tok_count = next_i - item_start_tok;
+        n_items++;
+        i = next_i;
+    }
+    size_t total_toks = tv.count;
+    free(tv.items);
+
+    /* Single-shot fast path when safely below all 3 normalizer limits */
+    if (jds_len < 20000u && total_toks < 4500u && n_items < 64u) {
+        free(items);
+        ds_buf_free(&header);
+        if (compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, jds_src, jds_len, out_jud, out_len) != 0) {
+            ds_set_diag(diag, "E2001", 1u, 1u, "surface normalization failed for '%s'", in_path ? in_path : "<input>");
+            return -1;
+        }
+        return 0;
+    }
+
+    if (header.oom || header.len >= 16000u || header_toks >= 2000u) {
+        free(items); ds_buf_free(&header);
+        ds_set_diag(diag, "E2001", 1u, 1u, "surface header exceeds chunk normalization limit");
+        return -1;
+    }
+
+    DsBuf final_jud;
+    ds_buf_init(&final_jud);
+    size_t idx = 0u;
+    int chunk_no = 0;
+    while (idx < n_items) {
+        DsBuf chunk;
+        ds_buf_init(&chunk);
+        if (header.len > 0u) ds_buf_append(&chunk, header.data, header.len);
+        size_t chunk_toks = header_toks;
+        size_t added = 0u;
+        while (idx < n_items) {
+            size_t ilen = items[idx].end - items[idx].start;
+            size_t itoks = items[idx].tok_count;
+            size_t proj_bytes = chunk.len + ilen + 1u;
+            size_t proj_toks = chunk_toks + itoks;
+            if (added > 0u && (proj_bytes >= 20000u || proj_toks >= 4200u || added >= 60u)) break;
+            if (added == 0u && (proj_bytes >= 55000u || proj_toks >= 5800u)) {
+                ds_buf_free(&chunk); ds_buf_free(&final_jud); free(items); ds_buf_free(&header);
+                ds_set_diag(diag, "E2001", 1u, 1u,
+                            "single top-level function (%zu bytes, %zu tokens) exceeds surface normalizer chunk limit",
+                            ilen, itoks);
+                return -1;
+            }
+            ds_buf_append(&chunk, (const char *)(jds_src + items[idx].start), ilen);
+            ds_buf_ch(&chunk, '\n');
+            chunk_toks = proj_toks;
+            added++;
+            idx++;
+        }
+        if (chunk.oom) {
+            ds_buf_free(&chunk); ds_buf_free(&final_jud); free(items); ds_buf_free(&header);
+            ds_set_diag(diag, "E6001", 1u, 1u, "out of memory building surface chunk");
+            return -1;
+        }
+        uint8_t *cjud = NULL;
+        size_t cjud_len = 0u;
+        if (compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud,
+                                 (const uint8_t *)chunk.data, chunk.len, &cjud, &cjud_len) != 0) {
+            ds_buf_free(&chunk); ds_buf_free(&final_jud); free(items); ds_buf_free(&header);
+            ds_set_diag(diag, "E2001", 1u, 1u,
+                        "surface normalization failed on chunk %d of '%s'",
+                        chunk_no + 1, in_path ? in_path : "<input>");
+            return -1;
+        }
+        ds_buf_free(&chunk);
+        size_t skip = (chunk_no > 0) ? ds_strip_jud_word_header(cjud, cjud_len) : 0u;
+        if (skip < cjud_len) {
+            ds_buf_append(&final_jud, (const char *)(cjud + skip), cjud_len - skip);
+            ds_buf_ch(&final_jud, '\n');
+        }
+        free(cjud);
+        chunk_no++;
+    }
+
+    free(items);
+    ds_buf_free(&header);
+    if (final_jud.oom) {
+        ds_buf_free(&final_jud);
+        ds_set_diag(diag, "E6001", 1u, 1u, "out of memory assembling normalized .jud chunks");
+        return -1;
+    }
+    *out_jud = (uint8_t *)final_jud.data;
+    *out_len = final_jud.len;
+    return 0;
+}
+
+FIR_DS_MAYBE_UNUSED
+static int fir_surface_normalize_to_jud_any_size(
+    const char *in_path,
+    const uint8_t *src,
+    size_t src_len,
+    uint8_t **out_jud,
+    size_t *out_len,
+    FirSurfaceDiag *diag
+) {
+    *out_jud = NULL;
+    *out_len = 0u;
+    if (diag) memset(diag, 0, sizeof(*diag));
+
+    uint8_t *dsrc = NULL;
+    size_t dlen = 0u;
+    if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, diag) != 0) {
+        return -1;
+    }
+
+    const uint8_t *wbuf = dsrc ? dsrc : src;
+    size_t wlen = dsrc ? dlen : src_len;
+    int was_jds = (dsrc != NULL);
+
+    /* Canonical .jud passes straight through at any size (including when normalizer is absent) */
+    if (!was_jds && ds_is_canonical_jud_buf(wbuf, wlen)) {
+        if (judecca_fn_surface_normalize_to_jud != NULL && wlen > 0u && wlen < 60000u) {
+            int rc = compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, wbuf, wlen, out_jud, out_len);
+            if (rc == 0) return 0;
+        }
+        uint8_t *cp = (uint8_t *)malloc(wlen + 1u);
+        if (!cp) {
+            ds_set_diag(diag, "E6001", 1u, 1u, "out of memory");
+            return -1;
+        }
+        if (wlen > 0u) memcpy(cp, wbuf, wlen);
+        cp[wlen] = 0u;
+        *out_jud = cp;
+        *out_len = wlen;
+        return 0;
+    }
+
+    if (judecca_fn_surface_normalize_to_jud == NULL) {
+        free(dsrc);
+        ds_set_diag(diag, "E2001", 1u, 1u, "surface normalizer is not linked in this binary");
+        return -1;
+    }
+
+    int rc = 0;
+    if (was_jds) {
+        rc = fir_surface_normalize_chunked(in_path, wbuf, wlen, out_jud, out_len, diag);
+    } else if (wlen > 0u && wlen < 65535u) {
+        if (compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, wbuf, wlen, out_jud, out_len) != 0) {
+            ds_set_diag(diag, "E2001", 1u, 1u, "surface normalization failed for '%s'", in_path ? in_path : "<input>");
+            rc = -1;
+        }
+    } else {
+        ds_set_diag(diag, "E2001", 1u, 1u,
+                    "source size (%zu bytes) exceeds 65534-byte surface limit for non-.jds input", wlen);
+        rc = -1;
+    }
+    free(dsrc);
+    return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * Compile-Time Low-Entropy Secret Auditor (W4001 / E4001)
+ * ------------------------------------------------------------------------- */
+static void ds_print_json_str(const char *s) {
+    putchar('"');
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            if (*p == '"') fputs("\\\"", stdout);
+            else if (*p == '\\') fputs("\\\\", stdout);
+            else if (*p == '\n') fputs("\\n", stdout);
+            else if (*p == '\r') fputs("\\r", stdout);
+            else if (*p == '\t') fputs("\\t", stdout);
+            else if (*p < 0x20u) printf("\\u%04x", (unsigned)*p);
+            else putchar((int)*p);
+        }
+    }
+    putchar('"');
+}
+
+FIR_DS_MAYBE_UNUSED
+static int fir_surface_security_audit(const char *in_path, int json_mode) {
+    if (!in_path || !in_path[0]) {
+        if (json_mode) printf("{\"ok\":false,\"error\":\"missing input path\"}\n");
+        else fprintf(stderr, "error[E2001]: missing input path for security audit\n");
+        return 1;
+    }
+    size_t src_len = 0u;
+    uint8_t *src = ds_read_file_bytes(in_path, &src_len);
+    if (!src) {
+        if (json_mode) {
+            printf("{\"ok\":false,\"file\":");
+            ds_print_json_str(in_path);
+            printf(",\"error\":\"failed to read source file\"}\n");
+        } else {
+            fprintf(stderr, "error[E2001] %s:1:1: failed to read source file\n", in_path);
+        }
+        return 1;
+    }
+
+    uint8_t *vsrc = NULL;
+    size_t vlen = 0u;
+    if (fir_variant_preprocess_surface(in_path, src, src_len, &vsrc, &vlen) != 0) {
+        free(src);
+        if (json_mode) printf("{\"ok\":false,\"error\":\"variant preprocessing failed\"}\n");
+        else fprintf(stderr, "error[E2001] %s:1:1: variant preprocessing failed\n", in_path);
+        return 1;
+    }
+    if (vsrc) {
+        free(src);
+        src = vsrc;
+        src_len = vlen;
+    }
+
+    FirSurfaceDiag diag;
+    memset(&diag, 0, sizeof(diag));
+
+    uint8_t *merged = NULL;
+    size_t merged_len = 0u;
+    if (ds_resolve_imports_if_needed(in_path, src, src_len, &merged, &merged_len, &diag) != 0) {
+        free(src);
+        if (json_mode) {
+            printf("{\"ok\":false,\"file\":");
+            ds_print_json_str(in_path);
+            printf(",\"code\":"); ds_print_json_str(diag.code);
+            printf(",\"line\":%u,\"col\":%u,\"error\":", (unsigned)diag.line, (unsigned)diag.col);
+            ds_print_json_str(diag.msg);
+            printf("}\n");
+        } else {
+            fir_surface_print_diag(in_path, &diag);
+        }
+        return 1;
+    }
+    const uint8_t *work_src = merged ? merged : src;
+    size_t work_len = merged ? merged_len : src_len;
+
+    DsTokVec tv;
+    if (ds_lex(work_src, work_len, &tv, &diag) != 0) {
+        free(merged);
+        free(src);
+        if (json_mode) {
+            printf("{\"ok\":false,\"file\":");
+            ds_print_json_str(in_path);
+            printf(",\"code\":"); ds_print_json_str(diag.code);
+            printf(",\"line\":%u,\"col\":%u,\"error\":", (unsigned)diag.line, (unsigned)diag.col);
+            ds_print_json_str(diag.msg);
+            printf("}\n");
+        } else {
+            fir_surface_print_diag(in_path, &diag);
+        }
+        return 1;
+    }
+
+    DsParser *p = (DsParser *)calloc(1u, sizeof(DsParser));
+    if (!p) {
+        free(tv.items); free(merged); free(src);
+        return 1;
+    }
+    p->toks = tv.items;
+    p->n_toks = tv.count;
+    p->diag = &diag;
+    p->audit_collect = 1;
+
+    DsBuf dummy_out;
+    ds_buf_init(&dummy_out);
+
+    int rc = ds_pass1_scan(p);
+    if (rc == 0 && !p->has_err) {
+        rc = ds_pass2_emit(p, &dummy_out);
+    }
+    ds_buf_free(&dummy_out);
+
+    if (rc != 0 || p->has_err) {
+        if (json_mode) {
+            printf("{\"ok\":false,\"file\":");
+            ds_print_json_str(in_path);
+            printf(",\"code\":"); ds_print_json_str(diag.code);
+            printf(",\"line\":%u,\"col\":%u,\"error\":", (unsigned)diag.line, (unsigned)diag.col);
+            ds_print_json_str(diag.msg);
+            printf("}\n");
+        } else {
+            fir_surface_print_diag(in_path, &diag);
+        }
+        free(p->findings); free(p); free(tv.items); free(merged); free(src);
+        return 1;
+    }
+
+    int strict_fail = (ds_strict_secret_entropy_enabled() && p->n_findings > 0) ? 1 : 0;
+
+    if (json_mode) {
+        printf("{\"ok\":%s,\"file\":", strict_fail ? "false" : "true");
+        ds_print_json_str(in_path);
+        printf(",\"warning_count\":%d,\"warnings\":[", p->n_findings);
+        for (int i = 0; i < p->n_findings; i++) {
+            const DsAuditFinding *f = &p->findings[i];
+            if (i > 0) putchar(',');
+            char msg[384];
+            snprintf(msg, sizeof(msg),
+                     "function '%s' compares against low-entropy constant %llu (<=16-bit); "
+                     "vulnerable to offline brute-force in Tier 1 --fir. "
+                     "Use a >=64-bit secret or move to Tier 3 --fir-enclave.",
+                     f->fn_name, (unsigned long long)f->val);
+            printf("{\"code\":\"W4001\",\"file\":");
+            ds_print_json_str(in_path);
+            printf(",\"line\":%u,\"col\":%u,\"function\":", (unsigned)f->line, (unsigned)f->col);
+            ds_print_json_str(f->fn_name);
+            printf(",\"constant\":%llu,\"op\":\"%s\",\"message\":",
+                   (unsigned long long)f->val, f->is_ne ? "!=" : "==");
+            ds_print_json_str(msg);
+            putchar('}');
+        }
+        printf("],\"functions\":[");
+        for (int fi = 0; fi < p->n_fns; fi++) {
+            int fcnt = 0;
+            for (int k = 0; k < p->n_findings; k++) {
+                if (strcmp(p->findings[k].fn_name, p->fns[fi].mangled) == 0) fcnt++;
+            }
+            if (fi > 0) putchar(',');
+            printf("{\"name\":");
+            ds_print_json_str(p->fns[fi].mangled);
+            printf(",\"warnings\":%d,\"recommendation\":\"%s\"}",
+                   fcnt, fcnt > 0 ? "tier3-enclave-or-64bit-secret" : "tier1-fir-safe");
+        }
+        printf("]}\n");
+    } else {
+        for (int i = 0; i < p->n_findings; i++) {
+            const DsAuditFinding *f = &p->findings[i];
+            printf("warning[W4001] %s:%u:%u: function '%s' compares against low-entropy constant %llu (<=16-bit); "
+                   "vulnerable to offline brute-force in Tier 1 --fir. "
+                   "Use a >=64-bit secret or move to Tier 3 --fir-enclave.\n",
+                   in_path, (unsigned)f->line, (unsigned)f->col, f->fn_name, (unsigned long long)f->val);
+        }
+        printf("audit summary (%s): %d function(s), %d warning(s)\n", in_path, p->n_fns, p->n_findings);
+        for (int fi = 0; fi < p->n_fns; fi++) {
+            int fcnt = 0;
+            for (int k = 0; k < p->n_findings; k++) {
+                if (strcmp(p->findings[k].fn_name, p->fns[fi].mangled) == 0) fcnt++;
+            }
+            if (fcnt > 0) {
+                printf("  fn %s: WARN (%d low-entropy comparison(s)) -> use >=64-bit secret or Tier 3 --fir-enclave\n",
+                       p->fns[fi].mangled, fcnt);
+            } else {
+                printf("  fn %s: OK (Tier 1 --fir safe)\n", p->fns[fi].mangled);
+            }
+        }
+    }
+
+    free(p->findings);
+    free(p);
+    free(tv.items);
+    free(merged);
+    free(src);
+    return strict_fail ? 1 : 0;
 }

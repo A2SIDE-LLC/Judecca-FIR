@@ -108,8 +108,13 @@ typedef struct {
     int hit_count;
 } FirlWebRateBucket;
 
-#define FIRL_WEB_RPC_MAX_DIST    32
-#define FIRL_WEB_RPC_ENUM_THRESH 15
+#define FIRL_WEB_RPC_MAX_DIST        32
+#define FIRL_WEB_RPC_ENUM_THRESH     15
+#define FIRL_WEB_PROBE_WIN_SEC       60
+#define FIRL_WEB_PROBE_MAX_TRACK     512
+#define FIRL_WEB_PROBE_DEFAULT_LIMIT 32
+#define FIRL_WEB_PROBE_LOCK_BASE_S   60
+#define FIRL_WEB_PROBE_LOCK_MAX_S    600
 
 typedef struct {
     uint64_t h;
@@ -124,6 +129,12 @@ typedef struct {
     int hit_count;
     FirlWebRpcDistEntry dist[FIRL_WEB_RPC_MAX_DIST];
     int dist_count;
+    FirlWebRpcDistEntry probe_dist[FIRL_WEB_PROBE_MAX_TRACK];
+    int probe_count;
+    long probe_extra_unseen;
+    time_t lockout_until_sec;
+    time_t last_lockout_sec;
+    int lockout_strikes;
     time_t last_warn_sec;
 } FirlWebRpcBucket;
 
@@ -152,6 +163,7 @@ typedef struct {
     int ttl_sec;
     int rate_limit;
     int rpc_rate_limit;
+    int enclave_probe_limit;
     uint32_t allow_fns[FIRL_WEB_MAX_ALLOW_FNS];
     size_t allow_fn_count;
 } FirlWebState;
@@ -647,7 +659,20 @@ static FirlWebRpcBucket *firl_web_rpc_find_or_alloc(
         }
         cur->dist_count = dkept;
 
-        if (kept == 0 && dkept == 0) {
+        int pkept = 0;
+        for (int j = 0; j < cur->probe_count; j++) {
+            if (now >= cur->probe_dist[j].sec &&
+                (now - cur->probe_dist[j].sec) < FIRL_WEB_PROBE_WIN_SEC) {
+                cur->probe_dist[pkept++] = cur->probe_dist[j];
+            }
+        }
+        if (pkept == 0) cur->probe_extra_unseen = 0;
+        cur->probe_count = pkept;
+
+        int lock_active = (now < cur->lockout_until_sec);
+        int strikes_recent = (cur->lockout_strikes > 0 && now >= cur->last_lockout_sec &&
+                              (now - cur->last_lockout_sec) < 3600);
+        if (kept == 0 && dkept == 0 && pkept == 0 && !lock_active && !strikes_recent) {
             cur->in_use = 0;
             continue;
         }
@@ -660,6 +685,16 @@ static FirlWebRpcBucket *firl_web_rpc_find_or_alloc(
             if (!slots[i].in_use) {
                 b = &slots[i];
                 break;
+            }
+        }
+        if (!b) {
+            for (int k = 0; k < FIRL_WEB_MAX_IPS; k++) {
+                int cand = (*evict_idx + k) % FIRL_WEB_MAX_IPS;
+                if (now >= slots[cand].lockout_until_sec) {
+                    b = &slots[cand];
+                    *evict_idx = (cand + 1) % FIRL_WEB_MAX_IPS;
+                    break;
+                }
             }
         }
         if (!b) {
@@ -691,8 +726,10 @@ static void firl_web_rpc_record_hit(FirlWebRpcBucket *b, time_t now) {
 
 static int firl_web_check_rpc_rate_limit(
     FirlWebState *st, uint64_t client_key, const char *user_id,
-    uint32_t fn_id, const uint64_t *args, uint32_t nargs, time_t now
+    uint32_t fn_id, const uint64_t *args, uint32_t nargs, time_t now,
+    long *out_lockout_rem
 ) {
+    if (out_lockout_rem) *out_lockout_rem = 0;
     uint8_t ip_key[32];
     {
         uint8_t ibuf[11] = { 'i', 'p', ':', 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -730,6 +767,52 @@ static int firl_web_check_rpc_rate_limit(
             for (size_t k = 0; k < 8u; k++) {
                 call_h ^= (uint64_t)a8[k];
                 call_h *= 0x100000001B3ULL;
+            }
+        }
+    }
+
+    /* Tier 3 Adaptive Brute-Force / Oracle-Scan Lockout (60s sliding unique-arg tracker) */
+    if (st->enclave_probe_limit > 0) {
+        if (now < ab->lockout_until_sec) {
+            if (out_lockout_rem) *out_lockout_rem = (long)(ab->lockout_until_sec - now);
+            return -1;
+        }
+        int pseen = 0;
+        for (int j = 0; j < ab->probe_count; j++) {
+            if (ab->probe_dist[j].h == call_h) {
+                ab->probe_dist[j].sec = now;
+                pseen = 1;
+                break;
+            }
+        }
+        if (!pseen) {
+            long unique_now = (long)ab->probe_count + ab->probe_extra_unseen;
+            if (unique_now >= (long)st->enclave_probe_limit) {
+                ab->lockout_strikes++;
+                int shift = ab->lockout_strikes - 1;
+                if (shift > 4) shift = 4;
+                time_t dur = (time_t)FIRL_WEB_PROBE_LOCK_BASE_S << shift;
+                if (dur > FIRL_WEB_PROBE_LOCK_MAX_S) dur = FIRL_WEB_PROBE_LOCK_MAX_S;
+                ab->lockout_until_sec = now + dur;
+                ab->last_lockout_sec = now;
+                ab->probe_count = 0;
+                ab->probe_extra_unseen = 0;
+                if (out_lockout_rem) *out_lockout_rem = (long)dur;
+                fprintf(stderr,
+                        "[firl-web-serve] enclave_probe_lockout: acct_fp=%02x%02x%02x%02x exceeded %d distinct (fn_id,args) probes in %ds (strike %d, lockout %lds)\n",
+                        (unsigned)acct_key[0], (unsigned)acct_key[1],
+                        (unsigned)acct_key[2], (unsigned)acct_key[3],
+                        st->enclave_probe_limit, FIRL_WEB_PROBE_WIN_SEC,
+                        ab->lockout_strikes, (long)dur);
+                fflush(stderr);
+                return -1;
+            }
+            if (ab->probe_count < FIRL_WEB_PROBE_MAX_TRACK) {
+                ab->probe_dist[ab->probe_count].h = call_h;
+                ab->probe_dist[ab->probe_count].sec = now;
+                ab->probe_count++;
+            } else {
+                ab->probe_extra_unseen++;
             }
         }
     }
@@ -1881,7 +1964,18 @@ static void firl_web_handle_client(FirlWebState *st, int cfd, const struct socka
             return;
         }
 
-        if (!firl_web_check_rpc_rate_limit(st, client_key, user_id, fn_id, args, nargs, now)) {
+        long lockout_rem = 0;
+        int rl_rc = firl_web_check_rpc_rate_limit(st, client_key, user_id, fn_id, args, nargs, now, &lockout_rem);
+        if (rl_rc < 0) {
+            char ra_hdr[64];
+            if (lockout_rem < 1) lockout_rem = 1;
+            snprintf(ra_hdr, sizeof(ra_hdr), "Retry-After: %ld\r\n", lockout_rem);
+            firl_web_send_json(cfd, 429, "Too Many Requests", cors_allow,
+                               ra_hdr,
+                               "{\"ok\":false,\"error\":\"enclave_probe_lockout\"}");
+            return;
+        }
+        if (rl_rc == 0) {
             firl_web_send_json(cfd, 429, "Too Many Requests", cors_allow,
                                "Retry-After: 10\r\n",
                                "{\"ok\":false,\"error\":\"rpc_rate_limited\"}");
@@ -1945,6 +2039,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     int ttl_sec = 5;
     int rate_limit = 20;
     int rpc_rate_limit = 20;
+    int enclave_probe_limit = FIRL_WEB_PROBE_DEFAULT_LIMIT;
     char key_buf[256];
     memset(key_buf, 0, sizeof(key_buf));
     int have_cli_key = 0;
@@ -1989,6 +2084,9 @@ int cmd_firl_web_serve(int argc, char **argv) {
         } else if (strcmp(argv[i], "--rpc-rate-limit") == 0 && i + 1 < argc) {
             rpc_rate_limit = atoi(argv[++i]);
             if (rpc_rate_limit < 0) rpc_rate_limit = 0;
+        } else if (strcmp(argv[i], "--enclave-probe-limit") == 0 && i + 1 < argc) {
+            enclave_probe_limit = atoi(argv[++i]);
+            if (enclave_probe_limit < 0) enclave_probe_limit = 0;
         } else if (strcmp(argv[i], "--enclave") == 0 && i + 1 < argc) {
             const char *ef = argv[++i];
             if (num_enclave_files >= 64u) {
@@ -2099,7 +2197,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
             fir_2fa_memzero(proof_buf, sizeof(proof_buf));
             fir_2fa_memzero(enclave_sign_key_buf, sizeof(enclave_sign_key_buf));
             printf("Usage: firl-web-serve [--bind 127.0.0.1] [--port 9460] --origin <https://app.example.com> "
-                   "[--allow-wildcard-origin] [--trust-proxy-header <hdr>] [--ttl 5] [--rate-limit 20] [--rpc-rate-limit 20] "
+                   "[--allow-wildcard-origin] [--trust-proxy-header <hdr>] [--ttl 5] [--rate-limit 20] [--rpc-rate-limit 20] [--enclave-probe-limit 32] "
                    "[--key-hex <32-or-64-hex> | --key-file <path>] [--proof-secret <64-hex>] "
                    "[--wasm-bundle <file.firwasm>] [--wasm-dir <dir>] [--allow-static-key-lease] "
                    "[--enclave <file.firsrv>] [--enclave-dir <dir>] "
@@ -2401,6 +2499,7 @@ int cmd_firl_web_serve(int argc, char **argv) {
     st->ttl_sec = ttl_sec;
     st->rate_limit = rate_limit;
     st->rpc_rate_limit = rpc_rate_limit;
+    st->enclave_probe_limit = enclave_probe_limit;
     for (size_t i = 0; i < num_allow_fns; i++) {
         st->allow_fns[i] = allow_fns[i];
     }

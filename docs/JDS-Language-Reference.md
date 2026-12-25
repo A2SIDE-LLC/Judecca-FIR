@@ -1,11 +1,12 @@
-# JDS Language Reference (Tier 1 — Heaven, `v1.5.2`)
+# JDS Language Reference (Tier 1 — Heaven, `v1.6.0`)
 
-`.jds` is the primary human-friendly syntax for Judecca FIR. If you have ever read Rust, TypeScript, C, or JavaScript, you will feel at home in 5 minutes. In **`v1.5.2`**, the surface desugarer (`runtime/fir_surface_desugar.c`) delivers complete support for `struct`/`impl` (zero-overhead SROA), `enum`/`match`, stack-expanded fixed arrays (`N <= 64`) + built-in `bytes_*_u16` dynamic buffers, true short-circuit `&&`/`||`, `assert(cond)`, type-aware `print(...)`, and strict semantic diagnostics (`file:line:col`, `E3001`, `E3002`).
+`.jds` is the primary human-friendly syntax for Judecca FIR. If you have ever read Rust, TypeScript, C, or JavaScript, you will feel at home in 5 minutes. In **`v1.6.0`**, `.jds` adds **first-class signed `i64`**, **zero-`libm` IEEE-754 `f64`**, **large fixed arrays (`N > 64`, up to `65,536`)** without needing `--with-stdlib`, and **multi-file relative `import` + >65KB chunked surface normalization** — while preserving 100% backward compatibility with unsigned `word u64`/`u8`, zero-overhead SROA `struct`/`impl`, `enum`/`match`, `bytes_*_u16`, true short-circuit `&&`/`||`, `assert(cond)`, type-aware `print(...)`, and strict semantic diagnostics (`file:line:col`, `E3001`, `E3002`).
 
 ---
 
-## 1. Word Width & Unsigned Arithmetic (`word u8;` vs `word u64;`)
+## 1. Numeric Types: Unsigned `word` (`u8`/`u64`), Signed `i64` & IEEE-754 `f64` (`v1.6.0`)
 
+### Unsigned `word` (`word u8;` vs `word u64;`)
 By default, a `.jds` file uses **unsigned 8-bit `word`** (`0..255`, modulo-256 wraparound arithmetic).  
 For normal apps, coordinates, colors, or large numbers, put **`word u64;`** on **line 1** (**unsigned 64-bit wraparound arithmetic**, `0..2^64-1`):
 
@@ -21,7 +22,40 @@ fn main() -> word {
 
 > **Tip:** If you see `E1001: ... 0..255`, you forgot `word u64;` at the top of your file!
 >
-> **Arithmetic Semantics:** Both `word u8;` and `word u64;` use **unsigned wraparound arithmetic** (e.g., `0 - 1` wraps to `255` in `u8` or `0xFFFF_FFFF_FFFF_FFFF` in `u64`). Division and modulo by zero are **safe and return `0`** (`7 / 0 == 0`, `7 % 0 == 0`) instead of crashing.
+> **Unsigned Semantics:** Both `word u8;` and `word u64;` preserve 100% backward-compatible **unsigned wraparound arithmetic** (e.g., `0 - 1` wraps to `255` in `u8` or `0xFFFF_FFFF_FFFF_FFFF` in `u64`). Division and modulo by zero are **safe and return `0`** (`7 / 0 == 0`, `7 % 0 == 0`) instead of crashing.
+
+### First-Class Signed `i64` & Zero-`libm` IEEE-754 `f64` (`v1.6.0`)
+In **`v1.6.0`**, `.jds` supports first-class signed 64-bit integers (**`i64`**) and IEEE-754 double-precision floats (**`f64`**) directly in the surface language with **zero `libm` dependency**:
+
+```rust
+word u64;
+
+fn main() -> word {
+    // First-class signed i64: negative literals, signed < <= > >= / % >>, safe div/mod-by-zero & UB-free INT64_MIN
+    let x: i64 = -42;
+    let q: i64 = x / 7;        // -6
+    let r: i64 = x % 5;        // -2
+    assert(x < 0 && q == -6);
+    print(x);                  // prints "-42"
+
+    // First-class IEEE-754 f64 (zero libm dependency): + - * / == != < <= > >=, unary -
+    let pi: f64 = 3.14;
+    let neg_pi: f64 = -pi;
+    let area: f64 = pi * 2.0 * 2.0;
+    assert(neg_pi < 0.0 && area > 12.5);
+    print(pi);                 // prints "3.14"
+
+    // Explicit numeric casts: f64(), i64(), u64()
+    let as_f: f64 = f64(x);    // -42.0
+    let as_i: i64 = i64(area); // 12
+    let as_u: word = u64(as_i);
+    assert(as_f < 0.0 && as_u == 12);
+    return as_u;
+}
+```
+
+- **Signed `i64`**: Supports negative literals, unary `-`, signed comparisons (`<`, `<=`, `>`, `>=`), signed division/modulo (`/`, `%`), and arithmetic right shift (`>>`). `print(x)` formats signed values cleanly (e.g., `-42`). Division/modulo by zero safely returns `0`, and `INT64_MIN` edge cases (`INT64_MIN / -1`, `INT64_MIN % -1`, `-INT64_MIN`) are handled **UB-free**.
+- **IEEE-754 `f64`**: Supports floating-point literals, `+`, `-`, `*`, `/`, comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), unary `-`, explicit casts (`f64()`, `i64()`, `u64()`), and `print(pi)` (e.g., `3.14`) — with **zero `libm` dependency**.
 
 ---
 
@@ -43,9 +77,9 @@ fn example() -> word {
 
 ---
 
-## 3. Functions, Type-Aware `print` & `assert` (`v1.5.2`)
+## 3. Functions, Type-Aware `print` & `assert` (`v1.5.2`–`v1.6.0`)
 
-Every parameter and return type must specify its type (usually `word` or a declared `struct`):
+Every parameter and return type must specify its type (`word`, `i64`, `f64`, or a declared `struct`):
 
 ```rust
 word u64;
@@ -71,7 +105,7 @@ fn main() -> word {
 }
 ```
 
-- **Type-aware `print(...)` (`v1.5.2`)**: `print("hello")` prints the actual string text (`hello`), while `print(n)` prints integer values.
+- **Type-aware `print(...)` (`v1.5.2`–`v1.6.0`)**: `print("hello")` prints actual string text (`hello`), `print(n)` prints unsigned `word` integers, `print(x)` for `i64` prints signed integers (`-42`), and `print(pi)` for `f64` prints floating-point values (`3.14`).
 - **`assert(cond)` built-in (`v1.5.2`)**: Evaluates `cond`; if `0` (false), prints the failing source line to `stderr` and exits with a non-zero exit code. Works identically in native builds and `--fir` Poly-VM builds.
 
 ---
@@ -149,19 +183,20 @@ fn enemy_points(s: word) -> word {
 
 ---
 
-## 5. Operators & Short-Circuit Semantics (`v1.5.2`)
+## 5. Operators & Short-Circuit Semantics (`v1.5.2`–`v1.6.0`)
 
 | Category | Operators |
 |---|---|
-| Arithmetic | `+`, `-`, `*`, `/`, `%` (unsigned wraparound; `x / 0 == 0`, `x % 0 == 0`) |
-| Bitwise | `&`, `|`, `^`, `<<`, `>>` |
-| Comparison | `==`, `!=`, `<`, `<=`, `>`, `>=` |
-| Logical | `&&`, `||`, `!` (**true short-circuiting** in `v1.5.2`) |
+| Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `-` (`word`: unsigned wraparound; `i64`: signed, safe div/mod-by-zero `0`, UB-free `INT64_MIN`; `f64`: IEEE-754 `+ - * /` and unary `-`, zero `libm`) |
+| Bitwise | `&`, `|`, `^`, `<<`, `>>` (`>>` is logical shift on `word`, signed arithmetic right shift on `i64`) |
+| Comparison | `==`, `!=`, `<`, `<=`, `>`, `>=` (unsigned for `word`, signed for `i64`, IEEE-754 for `f64`) |
+| Casts (`v1.6.0`) | `f64(expr)`, `i64(expr)`, `u64(expr)` |
+| Logical | `&&`, `||`, `!` (**true short-circuiting** in `v1.5.2`+) |
 | Compound Assignment | `+=`, `-=`, `*=`, `/=`, `%=` |
 
-> **Notes (`v1.5.2`):**
+> **Notes (`v1.5.2`–`v1.6.0`):**
 > - **True short-circuit `&&` and `||`**: The right-hand operand is **never evaluated** when the left-hand operand already determines the result (safe for guard conditions and side-effecting expressions).
-> - **Unsigned wraparound & safe division**: `word u64;` (and `word u8;`) perform unsigned wraparound arithmetic, and division or modulo by `0` safely evaluates to `0` (`7 / 0 == 0`) rather than crashing.
+> - **Safe integer arithmetic**: `word u64;` (and `word u8;`) perform unsigned wraparound arithmetic; `i64` performs signed 64-bit arithmetic with UB-free `INT64_MIN` handling; division or modulo by `0` safely evaluates to `0` (`7 / 0 == 0`) rather than crashing.
 
 ---
 
@@ -200,10 +235,10 @@ fn demo() -> word {
 
 ---
 
-## 7. Fixed-Size Arrays (`N <= 64`) & Built-In Dynamic Buffers (`v1.5.2`)
+## 7. Fixed-Size Arrays (`N <= 64` SROA & Large `N <= 65,536` Buffers) & Dynamic Buffers (`v1.5.2`–`v1.6.0`)
 
-### Stack Fixed-Size Arrays (`N <= 64`, Bounds-Safe)
-Fixed-size arrays are scalar-expanded directly on the stack with bounds-safe indexing (up to **`N <= 64`** elements):
+### Small Stack Fixed-Size Arrays (`N <= 64`, Zero-Heap Scalar SROA)
+Fixed-size arrays up to **`N <= 64`** elements keep **zero-heap scalar SROA** directly on the stack with bounds-safe indexing:
 
 ```rust
 word u64;
@@ -217,8 +252,24 @@ fn sum_arr() -> word {
 }
 ```
 
+### Large Fixed-Size Arrays (`N > 64`, Up to `65,536` — No `--with-stdlib` Required, `v1.6.0`)
+In **`v1.6.0`**, fixed arrays larger than 64 elements — up to **`65,536`** elements — automatically lower to standalone bounds-checked buffers **without requiring `--with-stdlib`**, supporting `word`, `i64`, and `f64` elements:
+
+```rust
+word u64;
+
+fn big_buf_demo() -> word {
+    let mut grid = [0; 1024];
+    let mut weights = [0.0; 4096];
+    grid[1023] = 77;
+    weights[4095] = 3.5;
+    assert(grid.len() == 1024 && weights.len() == 4096);
+    return grid[1023]; // 77
+}
+```
+
 ### Built-In Dynamic Byte Buffers (`bytes_*_u16` — No `--with-stdlib` Required)
-For runtime-sized or `N > 64` buffers, use the built-in `bytes_new_u16` / `bytes_get_u16` / `bytes_set_u16` / `bytes_len_u16` intrinsics (available in `v1.5.2` even **without** `--with-stdlib`):
+For runtime-sized buffers, use the built-in `bytes_new_u16` / `bytes_get_u16` / `bytes_set_u16` / `bytes_len_u16` intrinsics (available even **without** `--with-stdlib`):
 
 ```rust
 word u64;
@@ -241,20 +292,24 @@ fn buf_demo() -> word {
 
 ---
 
-## 9. Cross-Syntax Imports
+## 9. Multi-File Relative `import`, Cross-Syntax Imports & >65KB Surface Support (`v1.6.0`)
 
-A `.jds` file can directly import functions written in `.jds`, `.jai`, `.jud`, or `.j9`:
+A `.jds` file can split logic across multiple relative `.jds` modules or directly import `.jai`, `.jud`, or `.j9` files:
 
 ```rust
+import "lib/math.jds";
 import "math_util.jai";
 import "secret.j9";
 ```
+
+- **Multi-file relative imports (`v1.6.0`)**: Resolves `import "rel/path.jds";` relative to the importing file with **path-traversal rejection** (blocking `..` escapes), **import-cycle rejection**, and **diamond deduplication** (shared transitive modules are included once).
+- **>65KB chunked surface normalization (`v1.6.0`)**: Lifts the previous 65,534-byte single-file surface normalization limit so large `.jds` source files and multi-file projects compile cleanly.
 
 ---
 
 ## 10. Reserved Keywords (Avoid as Variable Names!)
 
-Do not name variables or parameters after these keywords:
-`fn`, `let`, `mut`, `const`, `return`, `if`, `else`, `while`, `for`, `in`, `step`, `match`, `struct`, `enum`, `impl`, `type`, `word`, `print`, `import`, `dynamic`, `repeat`, `snapshot`, `true`, `false`, `break`, `continue`, `assert`.
+Do not name variables or parameters after these keywords or built-in type names:
+`fn`, `let`, `mut`, `const`, `return`, `if`, `else`, `while`, `for`, `in`, `step`, `match`, `struct`, `enum`, `impl`, `type`, `word`, `i64`, `f64`, `u64`, `print`, `import`, `dynamic`, `repeat`, `snapshot`, `true`, `false`, `break`, `continue`, `assert`.
 
 *(For example, use `vel` or `stride` instead of `step`!)*

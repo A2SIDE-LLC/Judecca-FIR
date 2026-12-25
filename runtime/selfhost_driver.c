@@ -1084,8 +1084,16 @@ static int fir_surface_desugar_jds(
     size_t *out_len,
     FirSurfaceDiag *diag
 );
+static int fir_surface_normalize_to_jud_any_size(
+    const char *in_path,
+    const uint8_t *src,
+    size_t src_len,
+    uint8_t **out_jud,
+    size_t *out_len,
+    FirSurfaceDiag *diag
+);
 
-static int fir_driver_ext_eq_ci(const char *a, const char *b) {
+__attribute__((unused)) static int fir_driver_ext_eq_ci(const char *a, const char *b) {
     if (!a || !b) return 0;
     while (*a && *b) {
         if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
@@ -1094,7 +1102,7 @@ static int fir_driver_ext_eq_ci(const char *a, const char *b) {
     return (*a == '\0' && *b == '\0');
 }
 
-static int fir_driver_is_surface_ext(const char *path) {
+__attribute__((unused)) static int fir_driver_is_surface_ext(const char *path) {
     if (!path) return 0;
     const char *base = strrchr(path, '/');
     const char *base_bs = strrchr(path, '\\');
@@ -1117,13 +1125,7 @@ static int cmd_compile_single(void *fn, const char *in_path, const char *out_pat
     size_t src_len = 0;
     uint8_t *src = read_entire_file(in_path, &src_len);
     if (!src) return 1;
-    if (auto_normalize && src_len >= 65535u && fir_driver_is_surface_ext(in_path)) {
-        fprintf(stderr, "error: %s (%zu bytes) requires .jds/.jjs surface normalization but exceeds 65534-byte limit\n",
-                in_path, src_len);
-        free(src);
-        return 1;
-    }
-    if (auto_normalize) {
+    if (auto_normalize && src_len > 0u) {
         uint8_t *vsrc = NULL;
         size_t vlen = 0u;
         if (fir_variant_preprocess_surface(in_path, src, src_len, &vsrc, &vlen) != 0) {
@@ -1135,31 +1137,19 @@ static int cmd_compile_single(void *fn, const char *in_path, const char *out_pat
             src = vsrc;
             src_len = vlen;
         }
-        uint8_t *dsrc = NULL;
-        size_t dlen = 0u;
-        FirSurfaceDiag sdiag;
-        if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, &sdiag) != 0) {
-            fir_surface_print_diag(in_path, &sdiag);
+        if (judecca_fn_surface_normalize_to_jud != NULL) {
+            uint8_t *norm = NULL;
+            size_t norm_len = 0u;
+            FirSurfaceDiag sdiag;
+            if (fir_surface_normalize_to_jud_any_size(in_path, src, src_len, &norm, &norm_len, &sdiag) != 0) {
+                fir_surface_print_diag(in_path, &sdiag);
+                free(src);
+                return 1;
+            }
             free(src);
-            return 1;
+            src = norm;
+            src_len = norm_len;
         }
-        if (dsrc) {
-            free(src);
-            src = dsrc;
-            src_len = dlen;
-        }
-    }
-    if (auto_normalize && judecca_fn_surface_normalize_to_jud != NULL && src_len > 0 && src_len < 65535u) {
-        uint8_t *norm = NULL;
-        size_t norm_len = 0;
-        if (compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, src, src_len, &norm, &norm_len) != 0) {
-            fprintf(stderr, "surface normalization failed for %s\n", in_path);
-            free(src);
-            return 1;
-        }
-        free(src);
-        src = norm;
-        src_len = norm_len;
     }
     uint8_t *obj = NULL;
     size_t obj_len = 0;
@@ -1185,11 +1175,6 @@ static int cmd_normalize(const char *in_path, const char *out_path) {
     size_t src_len = 0;
     uint8_t *src = read_entire_file(in_path, &src_len);
     if (!src) return 1;
-    if (src_len >= 65535u) {
-        fprintf(stderr, "error: %s (%zu bytes) exceeds 65534-byte surface normalization limit\n", in_path, src_len);
-        free(src);
-        return 1;
-    }
     {
         uint8_t *vsrc = NULL;
         size_t vlen = 0u;
@@ -1202,26 +1187,14 @@ static int cmd_normalize(const char *in_path, const char *out_path) {
             src = vsrc;
             src_len = vlen;
         }
-        uint8_t *dsrc = NULL;
-        size_t dlen = 0u;
-        FirSurfaceDiag sdiag;
-        if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, &sdiag) != 0) {
-            fir_surface_print_diag(in_path, &sdiag);
-            free(src);
-            return 1;
-        }
-        if (dsrc) {
-            free(src);
-            src = dsrc;
-            src_len = dlen;
-        }
     }
     uint8_t *jud = NULL;
     size_t jud_len = 0;
-    int rc = compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, src, src_len, &jud, &jud_len);
+    FirSurfaceDiag sdiag;
+    int rc = fir_surface_normalize_to_jud_any_size(in_path, src, src_len, &jud, &jud_len, &sdiag);
     free(src);
     if (rc != 0) {
-        fprintf(stderr, "normalize failed for %s\n", in_path);
+        fir_surface_print_diag(in_path, &sdiag);
         return 1;
     }
     int wr = write_entire_file(out_path, jud, jud_len);
@@ -1237,11 +1210,6 @@ static int cmd_transpile(const char *in_path, const char *target, const char *ou
     size_t src_len = 0;
     uint8_t *src = read_entire_file(in_path, &src_len);
     if (!src) return 1;
-    if (src_len >= 65535u) {
-        fprintf(stderr, "error: %s (%zu bytes) exceeds 65534-byte surface normalization limit\n", in_path, src_len);
-        free(src);
-        return 1;
-    }
     {
         uint8_t *vsrc = NULL;
         size_t vlen = 0u;
@@ -1254,26 +1222,14 @@ static int cmd_transpile(const char *in_path, const char *target, const char *ou
             src = vsrc;
             src_len = vlen;
         }
-        uint8_t *dsrc = NULL;
-        size_t dlen = 0u;
-        FirSurfaceDiag sdiag;
-        if (fir_surface_desugar_jds(in_path, src, src_len, &dsrc, &dlen, &sdiag) != 0) {
-            fir_surface_print_diag(in_path, &sdiag);
-            free(src);
-            return 1;
-        }
-        if (dsrc) {
-            free(src);
-            src = dsrc;
-            src_len = dlen;
-        }
     }
     uint8_t *jud = NULL;
     size_t jud_len = 0;
-    int rc = compile_source_bytes((void *)judecca_fn_surface_normalize_to_jud, src, src_len, &jud, &jud_len);
+    FirSurfaceDiag sdiag;
+    int rc = fir_surface_normalize_to_jud_any_size(in_path, src, src_len, &jud, &jud_len, &sdiag);
     free(src);
     if (rc != 0) {
-        fprintf(stderr, "transpile normalize step failed for %s\n", in_path);
+        fir_surface_print_diag(in_path, &sdiag);
         return 1;
     }
 
@@ -1637,6 +1593,7 @@ static int cmd_compile_self(
 #include "fir_variant.c"
 #include "fir_surface_desugar.c"
 #include "fir_x25519.c"
+#include "fir_ed25519.c"
 #include "fir_stdlib_bridge.c"
 #include "fir_wasm_emit.c"
 #include "selfhost_firl_web.c"
@@ -2006,12 +1963,12 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s forge-bind <in> <out> --seed <64-hex> [--standard-domain]\n"
         "  %s forge-unbind <in> <out> --seed <64-hex> [--standard-domain]\n"
         "  %s forge-2fa-init <vault_path> --pin <pin> [--label <name>]\n"
-        "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] [--vm-fast] [--wrap-every-op] [--fir-only <fn1,fn2,...> | --fir-exclude <fn1,fn2,...>] -o <out>\n"
-        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--vm-fast] [--wrap-every-op] [--fir-only <fn1,fn2,...> | --fir-exclude <fn1,fn2,...>] [--external-key [--key-out <path>]] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex> [--lease-bundle-out <path.firbin>]] [--fir-enclave [<host:port>] [--server-pub-hex <64-hex>] --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>] [--enclave-sign-key-hex <64-hex>] [--key-out <path>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--wasm-bundle-out <path.firwasm>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
-        "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--shield=max] [--vm-fast] [--wrap-every-op] [--fir-only <fn,...> | --fir-exclude <fn,...>]\n"
+        "  %s build <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--enc-strings] [--shield=max] [--vm-fast] [--wrap-every-op] [--anti-step] [--strict-secret-entropy] [--fir-only <fn1,fn2,...> | --fir-exclude <fn1,fn2,...>] -o <out>\n"
+        "  %s build <in> -o <out> --fir [--with-stdlib] [--print-result] [--vm-fast] [--wrap-every-op] [--anti-step] [--strict-secret-entropy] [--fir-only <fn1,fn2,...> | --fir-exclude <fn1,fn2,...>] [--external-key [--key-out <path>]] [--fir-lease <host:port> --server-pub-hex <64-hex> --fir-key-hex <64-hex> [--lease-bundle-out <path.firbin>]] [--fir-enclave [<host:port>] [--server-pub-hex <64-hex>] --enclave-out <path.firsrv> [--enclave-export <fn1,fn2,...>] [--enclave-sign-key-hex <64-hex>] [--key-out <path>]] [--target linux-x86_64|windows-x86_64|aarch64-linux|aarch64-macos|wasm32] [--web-out <dir>] [--wasm-bundle-out <path.firwasm>] [--2fa-local <vault> --pin <pin> --totp <6-digit> | --2fa-discord <host:port>] [--enc-strings] [--shield=max]\n"
+        "  %s run <in> [--with-stdlib] [--function <name>] [--print-result] [--seed <64-hex>] [--shield=max] [--vm-fast] [--wrap-every-op] [--anti-step] [--strict-secret-entropy] [--fir-only <fn,...> | --fir-exclude <fn,...>]\n"
         "  %s stdlib-table <seed-hex>\n"
         "  %s firl-keygen\n"
-        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32> (restrict RPC to listed fn_id(s), intersection with public exports)] [--lease-bundle <file.firbin>] [--lease-dir <dir>] [--allow-static-key-lease] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] [--max-requests N] [--rpc-rate-limit N]\n"
+        "  %s firl-serve --bind <addr:port> [--key-hex <64-hex>] [--server-key-hex <64-hex>] (--user-token <tok@bin_id> | --user-tokens-file <path>) [--allow-unbound-tokens] [--allow-fn <u32> (restrict RPC to listed fn_id(s), intersection with public exports)] [--lease-bundle <file.firbin>] [--lease-dir <dir>] [--allow-static-key-lease] [--enclave <file.firsrv>] [--enclave-dir <dir>] [--enclave-sign-key-hex <64-hex>] [--allow-unsigned-enclave] [--max-requests N] [--rpc-rate-limit N] [--enclave-probe-limit N]\n"
         "  %s firl-trace-watermark --bundle <app.firbin|app.firwasm> --key-hex <64-hex> [--enclave-sign-key-hex <64-hex>] [--tokens-file <path>] [--user <id1,id2,...>] <leaked_file>\n"
         "  %s check <file> [--json]\n"
         "  %s fmt <file> [-w|--write]\n"
@@ -2020,6 +1977,10 @@ static void print_usage(FILE *out, const char *prog) {
         "  %s variant-init <out.jvar> [--name <id>] [--ext <.ext>] [--dialect auto|none] [--topology 0..3|auto] [--hash 0..2|auto] [--bc-framing 0..3|auto]\n"
         "  %s spawn-variant --out-dir <dir> [--variant <file.jvar>] [--name <id>] [--ext <.ext>] [--dialect auto|none] [--no-source-export]\n"
         "  %s migrate <in> -o <out> [--reverse] [--variant <file.jvar>]\n"
+        "  %s sig-keygen --priv-out <key.ed25519> --pub-out <key.pub>\n"
+        "  %s sig-sign <file> --key <key.ed25519> -o <file.sig>\n"
+        "  %s sig-verify <file> <file.sig> --pub <key.pub|64-hex>\n"
+        "  %s security-audit <in.jds> [--json] [--strict-secret-entropy]\n"
         "  %s pkg <init|add|remove|install|list|search|publish|register|serve|build|run> ...\n"
         "  %s lsp\n"
         "  %s gui [--web] [--port <port>] [--lang ko|en|ja]\n"
@@ -2029,7 +1990,7 @@ static void print_usage(FILE *out, const char *prog) {
         prog, prog, prog, prog, prog, prog, prog, prog,
         prog, prog, prog, prog, prog, prog, prog, prog,
         prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog,
-        prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
@@ -2061,6 +2022,44 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "lsp") == 0) {
         return cmd_lsp(argc, argv);
+    }
+    if (strcmp(argv[1], "sig-keygen") == 0) {
+        return cmd_sig_keygen(argc, argv);
+    }
+    if (strcmp(argv[1], "sig-sign") == 0) {
+        return cmd_sig_sign(argc, argv);
+    }
+    if (strcmp(argv[1], "sig-verify") == 0) {
+        return cmd_sig_verify(argc, argv);
+    }
+    if (strcmp(argv[1], "security-audit") == 0 || strcmp(argv[1], "audit") == 0) {
+        const char *in_p = NULL;
+        int json_m = 0;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--json") == 0) {
+                json_m = 1;
+            } else if (strcmp(argv[i], "--strict-secret-entropy") == 0) {
+                g_fir_strict_secret_entropy = 1;
+            } else if (argv[i][0] == '-') {
+                fprintf(stderr, "unknown option for security-audit: %s\n", argv[i]);
+                g_fir_strict_secret_entropy = 0;
+                return 2;
+            } else if (!in_p) {
+                in_p = argv[i];
+            } else {
+                fprintf(stderr, "unexpected argument for security-audit: %s\n", argv[i]);
+                g_fir_strict_secret_entropy = 0;
+                return 2;
+            }
+        }
+        if (!in_p) {
+            fprintf(stderr, "usage: %s security-audit <in.jds> [--json] [--strict-secret-entropy]\n", prog);
+            g_fir_strict_secret_entropy = 0;
+            return 2;
+        }
+        int arc = fir_surface_security_audit(in_p, json_m);
+        g_fir_strict_secret_entropy = 0;
+        return arc;
     }
     {
         int cli_rc = dispatch_cli_tools(argc, argv);
@@ -2293,6 +2292,10 @@ int main(int argc, char **argv) {
                 g_fir_vm_fast_on = 1;
             } else if (strcmp(argv[i], "--wrap-every-op") == 0) {
                 g_fir_wrap_every_op_on = 1;
+            } else if (strcmp(argv[i], "--anti-step") == 0) {
+                g_fir_anti_step = 1;
+            } else if (strcmp(argv[i], "--strict-secret-entropy") == 0) {
+                g_fir_strict_secret_entropy = 1;
             } else if (strcmp(argv[i], "--fir-only") == 0 || strncmp(argv[i], "--fir-only=", 11) == 0) {
                 const char *val = (argv[i][10] == '=') ? (argv[i] + 11) : ((i + 1 < argc) ? argv[++i] : NULL);
                 if (!val || val[0] == '\0') {
@@ -2653,6 +2656,8 @@ int main(int argc, char **argv) {
             g_fir_shield_seed_set = 0;
             g_fir_vm_fast_on = 0;
             g_fir_wrap_every_op_on = 0;
+            g_fir_anti_step = 0;
+            g_fir_strict_secret_entropy = 0;
             g_fir_only_csv = NULL;
             g_fir_exclude_csv = NULL;
             fir_2fa_memzero(cli_fir_key_buf, sizeof(cli_fir_key_buf));
@@ -2961,21 +2966,13 @@ int main(int argc, char **argv) {
             fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
             return 1;
         }
-        if (fir_driver_is_surface_ext(in_path)) {
-            struct stat st_in;
-            if (stat(in_path, &st_in) == 0 && st_in.st_size >= 65535L) {
-                fprintf(stderr, "error: %s (%lld bytes) requires .jds/.jjs surface normalization but exceeds 65534-byte limit\n",
-                        in_path, (long long)st_in.st_size);
-                fir_cleanup_tmp_file_and_dir(fbind_tmp);
-                fir_cleanup_tmp_file_and_dir(sym_dict_tmp);
-                return 1;
-            }
-        }
         int brc = cmd_build_or_run(do_run, in_path, out_path, with_stdlib, entry_fn, print_result, explicit_seed, has_explicit_seed);
         fir_2fa_memzero(g_fir_shield_seed, sizeof(g_fir_shield_seed));
         g_fir_shield_seed_set = 0;
         g_fir_vm_fast_on = 0;
         g_fir_wrap_every_op_on = 0;
+        g_fir_anti_step = 0;
+        g_fir_strict_secret_entropy = 0;
         g_fir_only_csv = NULL;
         g_fir_exclude_csv = NULL;
         if (brc == 0 && !do_run && out_path && (embed_note_text || embed_note_file)) {

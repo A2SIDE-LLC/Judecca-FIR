@@ -13,6 +13,7 @@ extern void judecca_fn_pkg_hash_update(void) __attribute__((weak));
 extern void judecca_fn_pkg_parse_dep_line(void) __attribute__((weak));
 
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/wait.h>
@@ -29,11 +30,21 @@ extern void judecca_fn_pkg_parse_dep_line(void) __attribute__((weak));
 #define PKG_TAR_MAX_ENTRIES      2048
 #define PKG_MAX_USERS            4096
 #define PKG_REGISTER_MAX_BODY    512U
-#define PKG_SERVE_MAX_CHILDREN   64
+#define PKG_SERVE_MAX_CLIENTS    128
+#define PKG_SERVE_MAX_CHILDREN   PKG_SERVE_MAX_CLIENTS
 #define PKG_SERVE_MAX_PER_IP     4
+#define PKG_SERVE_MAX_PER_SUBNET 8
 #define PKG_SERVE_HDR_TIMEOUT_S  2
+#define PKG_SERVE_EVICT_IDLE_S   0.5
 
 static int g_pkg_allow_unsigned = 0;
+static int g_pkg_has_pin_pubkey = 0;
+static char g_pkg_pin_pubkey[65] = {0};
+static int g_pkg_has_pin_sha256 = 0;
+static char g_pkg_pin_sha256[65] = {0};
+static int g_pkg_require_pinned_key = 0;
+static int g_pkg_last_fetch_pin_satisfied = 0;
+static char g_pkg_last_fetch_archive_sha[65] = {0};
 
 static void pkg_sha256_bytes(const uint8_t *data, size_t len, uint8_t out_digest[32]) {
     fir_2fa_sha256_ctx ctx;
@@ -950,6 +961,9 @@ static int pkg_hash_directory(const char *dir_path, char out_hex[65]) {
 typedef struct {
     int status_code;
     char digest[128];
+    char version[64];
+    char styx_sig[160];
+    char styx_pubkey[80];
     char content_type[128];
     uint8_t *body;
     size_t body_len;
@@ -1252,6 +1266,148 @@ static int pkg_credentials_load(char *out, size_t cap) {
     return found ? 0 : -1;
 }
 
+/* =========================================================================
+ * H8: Local TOFU & Explicit Trust Store ($HOME/.styx/trusted_keys, 0600)
+ *   Entries:
+ *     registry <registry_url> <64-hex-ed25519-pubkey>
+ *     pkg <pkg_name>@<version> <64-hex-sha256>
+ * ========================================================================= */
+
+static int pkg_trust_store_path(char *out, size_t cap) {
+    const char *home = getenv("HOME");
+    if (!home || home[0] == '\0') return -1;
+    int n = snprintf(out, cap, "%s/.styx/trusted_keys", home);
+    if (n <= 0 || (size_t)n >= cap) return -1;
+    return 0;
+}
+
+static int pkg_trust_key_is_safe(const char *s) {
+    if (!s || s[0] == '\0') return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p <= 0x20u || *p >= 0x7fu) return 0;
+    }
+    return 1;
+}
+
+/* Returns 1 if found (normalized 64-hex in out_hex), 0 if not found, -1 on error. */
+static int pkg_trust_lookup(const char *kind, const char *key, char out_hex[65]) {
+    if (out_hex) out_hex[0] = '\0';
+    if (!kind || !key || !key[0] || !out_hex) return -1;
+
+    char path[4200];
+    if (pkg_trust_store_path(path, sizeof(path)) != 0) return 0;
+
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return (errno == ENOENT) ? 0 : -1;
+    }
+    if (!S_ISREG(st.st_mode)) return -1;
+
+    size_t len = 0;
+    uint8_t *buf = pkg_read_regular_nofollow(path, 1048576U, &len);
+    if (!buf) return -1;
+
+    int found = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t start = pos;
+        while (pos < len && buf[pos] != '\n') pos++;
+        size_t llen = pos - start;
+        if (llen > 0 && buf[start + llen - 1] == '\r') llen--;
+        if (pos < len && buf[pos] == '\n') pos++;
+
+        const char *line = (const char *)(buf + start);
+        while (llen > 0 && (*line == ' ' || *line == '\t')) { line++; llen--; }
+        while (llen > 0 && (line[llen - 1] == ' ' || line[llen - 1] == '\t')) llen--;
+        if (llen == 0 || line[0] == '#') continue;
+
+        /* Tokenize up to 3 whitespace-separated tokens */
+        char tok[3][1024];
+        int ntok = 0;
+        size_t p = 0;
+        while (p < llen && ntok < 3) {
+            while (p < llen && (line[p] == ' ' || line[p] == '\t')) p++;
+            if (p >= llen) break;
+            size_t ts = p;
+            while (p < llen && line[p] != ' ' && line[p] != '\t') p++;
+            size_t tl = p - ts;
+            if (tl >= sizeof(tok[0])) { ntok = 0; break; }
+            memcpy(tok[ntok], line + ts, tl);
+            tok[ntok][tl] = '\0';
+            ntok++;
+        }
+        if (ntok == 3 && strcmp(tok[0], kind) == 0 && strcmp(tok[1], key) == 0 &&
+            pkg_is_valid_sha256_hex(tok[2])) {
+            pkg_normalize_hex64(tok[2], out_hex);
+            found = 1;
+            break;
+        }
+        if (ntok == 2 && strcmp(tok[0], key) == 0 && pkg_is_valid_sha256_hex(tok[1])) {
+            pkg_normalize_hex64(tok[1], out_hex);
+            found = 1;
+            break;
+        }
+    }
+    free(buf);
+    return found;
+}
+
+/* Records (kind, key, hex64) atomically in $HOME/.styx/trusted_keys (0600).
+ * Never silently overwrites a conflicting existing entry (returns -1 on conflict). */
+static int pkg_trust_record(const char *kind, const char *key, const char *hex64) {
+    if (!kind || !pkg_trust_key_is_safe(kind) || !pkg_trust_key_is_safe(key) ||
+        !pkg_is_valid_sha256_hex(hex64)) {
+        return -1;
+    }
+    char norm[65];
+    pkg_normalize_hex64(hex64, norm);
+
+    char existing[65];
+    int lrc = pkg_trust_lookup(kind, key, existing);
+    if (lrc < 0) return -1;
+    if (lrc == 1) {
+        return pkg_ct_sha256_hex_eq(existing, norm) ? 0 : -1;
+    }
+
+    const char *home = getenv("HOME");
+    if (!home || home[0] == '\0') return -1;
+    char dir_path[4096];
+    int dn = snprintf(dir_path, sizeof(dir_path), "%s/.styx", home);
+    if (dn <= 0 || (size_t)dn >= sizeof(dir_path)) return -1;
+    if (cli_mkdir_p(dir_path) != 0) return -1;
+    struct stat dst;
+    if (lstat(dir_path, &dst) != 0 || !S_ISDIR(dst.st_mode)) return -1;
+    (void)chmod(dir_path, 0700);
+
+    char path[4200];
+    if (pkg_trust_store_path(path, sizeof(path)) != 0) return -1;
+
+    StrBuf sb;
+    sb_init(&sb);
+    size_t old_len = 0;
+    uint8_t *old_buf = pkg_read_regular_nofollow(path, 1048576U, &old_len);
+    if (old_buf) {
+        if (old_len > 0) {
+            sb_append(&sb, (const char *)old_buf, old_len);
+            if (old_buf[old_len - 1] != '\n') sb_append_cstr(&sb, "\n");
+        }
+        free(old_buf);
+    }
+    sb_appendf(&sb, "%s %s %s\n", kind, key, norm);
+    int rc = pkg_write_atomic_0600(path, (const uint8_t *)sb.data, sb.len);
+    free(sb.data);
+    return rc;
+}
+
+static void pkg_normalize_hex_n(const char *in, size_t n, char *out) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c >= 'A' && c <= 'F') c = (unsigned char)(c - 'A' + 'a');
+        out[i] = (char)c;
+    }
+    out[n] = '\0';
+}
+
 static int pkg_resolve_registry_url(const char *explicit_url, char *out, size_t cap) {
     const char *raw = (explicit_url && explicit_url[0] != '\0')
                           ? explicit_url
@@ -1441,7 +1597,7 @@ static int pkg_https_request_curl(
     argv[argc++] = "-X";
     argv[argc++] = (char *)method;
     argv[argc++] = "-A";
-    argv[argc++] = "styx/1.5.2";
+    argv[argc++] = "styx/1.6.0";
     argv[argc++] = "-D";
     argv[argc++] = hdr_tmp;
     argv[argc++] = "-o";
@@ -1522,6 +1678,21 @@ static int pkg_https_request_curl(
             size_t cpy = vlen < sizeof(out_resp->digest) - 1 ? vlen : sizeof(out_resp->digest) - 1;
             memcpy(out_resp->digest, val, cpy);
             out_resp->digest[cpy] = '\0';
+                } else if (klen == 17 && pkg_ascii_strncasecmp(h, "X-Judecca-Version", 17) == 0) {
+            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t' || val[vlen - 1] == '\r')) vlen--;
+            size_t cpy = vlen < sizeof(out_resp->version) - 1 ? vlen : sizeof(out_resp->version) - 1;
+            memcpy(out_resp->version, val, cpy);
+            out_resp->version[cpy] = '\0';
+        } else if (klen == 10 && pkg_ascii_strncasecmp(h, "X-Styx-Sig", 10) == 0) {
+            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t' || val[vlen - 1] == '\r')) vlen--;
+            size_t cpy = vlen < sizeof(out_resp->styx_sig) - 1 ? vlen : sizeof(out_resp->styx_sig) - 1;
+            memcpy(out_resp->styx_sig, val, cpy);
+            out_resp->styx_sig[cpy] = '\0';
+        } else if (klen == 13 && pkg_ascii_strncasecmp(h, "X-Styx-Pubkey", 13) == 0) {
+            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t' || val[vlen - 1] == '\r')) vlen--;
+            size_t cpy = vlen < sizeof(out_resp->styx_pubkey) - 1 ? vlen : sizeof(out_resp->styx_pubkey) - 1;
+            memcpy(out_resp->styx_pubkey, val, cpy);
+            out_resp->styx_pubkey[cpy] = '\0';
         } else if (klen == 12 && pkg_ascii_strncasecmp(h, "Content-Type", 12) == 0) {
             size_t cpy = vlen < sizeof(out_resp->content_type) - 1 ? vlen : sizeof(out_resp->content_type) - 1;
             memcpy(out_resp->content_type, val, cpy);
@@ -1649,7 +1820,7 @@ static int pkg_http_request(
     snprintf(line, sizeof(line),
              "%s %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
-             "User-Agent: styx/1.5.2\r\n"
+             "User-Agent: styx/1.6.0\r\n"
              "Connection: close\r\n",
              method, full_path, host, port);
     sb_append_cstr(&req, line);
@@ -1768,6 +1939,21 @@ static int pkg_http_request(
             size_t cpy = vlen < sizeof(out_resp->digest) - 1 ? vlen : sizeof(out_resp->digest) - 1;
             memcpy(out_resp->digest, val, cpy);
             out_resp->digest[cpy] = '\0';
+                } else if (klen == 17 && pkg_ascii_strncasecmp(h, "X-Judecca-Version", 17) == 0) {
+            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t' || val[vlen - 1] == '\r')) vlen--;
+            size_t cpy = vlen < sizeof(out_resp->version) - 1 ? vlen : sizeof(out_resp->version) - 1;
+            memcpy(out_resp->version, val, cpy);
+            out_resp->version[cpy] = '\0';
+        } else if (klen == 10 && pkg_ascii_strncasecmp(h, "X-Styx-Sig", 10) == 0) {
+            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t' || val[vlen - 1] == '\r')) vlen--;
+            size_t cpy = vlen < sizeof(out_resp->styx_sig) - 1 ? vlen : sizeof(out_resp->styx_sig) - 1;
+            memcpy(out_resp->styx_sig, val, cpy);
+            out_resp->styx_sig[cpy] = '\0';
+        } else if (klen == 13 && pkg_ascii_strncasecmp(h, "X-Styx-Pubkey", 13) == 0) {
+            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t' || val[vlen - 1] == '\r')) vlen--;
+            size_t cpy = vlen < sizeof(out_resp->styx_pubkey) - 1 ? vlen : sizeof(out_resp->styx_pubkey) - 1;
+            memcpy(out_resp->styx_pubkey, val, cpy);
+            out_resp->styx_pubkey[cpy] = '\0';
         } else if (klen == 12 && pkg_ascii_strncasecmp(h, "Content-Type", 12) == 0) {
             size_t cpy = vlen < sizeof(out_resp->content_type) - 1 ? vlen : sizeof(out_resp->content_type) - 1;
             memcpy(out_resp->content_type, val, cpy);
@@ -1857,36 +2043,46 @@ static int pkg_versions_append(const char *reg_dir, const char *pkg_name, const 
     return ok ? 0 : -1;
 }
 
-static int pkg_meta_write(
+static int pkg_meta_write_ex(
     const char *meta_path,
     const char *version,
     const char *digest,
     size_t size,
-    const char *owner
+    const char *owner,
+    const char *styx_pubkey,
+    const char *styx_sig
 ) {
     char safe_owner[128];
     pkg_sanitize_owner(owner, safe_owner, sizeof(safe_owner));
-    char buf[768];
-    int n;
-    if (safe_owner[0] != '\0') {
-        n = snprintf(buf, sizeof(buf),
-                     "version = \"%s\"\n"
-                     "digest = \"%s\"\n"
-                     "size = \"%zu\"\n"
-                     "owner = \"%s\"\n",
-                     version, digest, size, safe_owner);
-    } else {
-        n = snprintf(buf, sizeof(buf),
+    char buf[1280];
+    int n = snprintf(buf, sizeof(buf),
                      "version = \"%s\"\n"
                      "digest = \"%s\"\n"
                      "size = \"%zu\"\n",
                      version, digest, size);
-    }
     if (n < 0 || (size_t)n >= sizeof(buf)) return -1;
-    return pkg_write_atomic_0600(meta_path, (const uint8_t *)buf, (size_t)n);
+    size_t off = (size_t)n;
+    if (safe_owner[0] != '\0') {
+        n = snprintf(buf + off, sizeof(buf) - off, "owner = \"%s\"\n", safe_owner);
+        if (n < 0 || off + (size_t)n >= sizeof(buf)) return -1;
+        off += (size_t)n;
+    }
+    if (styx_pubkey && styx_sig &&
+        pkg_is_valid_hex_n(styx_pubkey, 64u) && pkg_is_valid_hex_n(styx_sig, 128u)) {
+        char norm_pk[65], norm_sig[129];
+        pkg_normalize_hex_n(styx_pubkey, 64u, norm_pk);
+        pkg_normalize_hex_n(styx_sig, 128u, norm_sig);
+        n = snprintf(buf + off, sizeof(buf) - off,
+                     "pubkey = \"%s\"\n"
+                     "sig = \"%s\"\n",
+                     norm_pk, norm_sig);
+        if (n < 0 || off + (size_t)n >= sizeof(buf)) return -1;
+        off += (size_t)n;
+    }
+    return pkg_write_atomic_0600(meta_path, (const uint8_t *)buf, off);
 }
 
-static int pkg_meta_read(
+static int pkg_meta_read_ex(
     const char *meta_path,
     char *out_version,
     size_t vcap,
@@ -1894,12 +2090,18 @@ static int pkg_meta_read(
     size_t dcap,
     size_t *out_size,
     char *out_owner,
-    size_t ocap
+    size_t ocap,
+    char *out_pubkey,
+    size_t pkcap,
+    char *out_sig,
+    size_t scap
 ) {
     pkg_copy_str(out_version, vcap, "0.1.0");
     if (dcap > 0) out_digest[0] = '\0';
     if (out_size) *out_size = 0;
     if (out_owner && ocap > 0) out_owner[0] = '\0';
+    if (out_pubkey && pkcap > 0) out_pubkey[0] = '\0';
+    if (out_sig && scap > 0) out_sig[0] = '\0';
 
     size_t len = 0;
     uint8_t *buf = pkg_read_regular_nofollow(meta_path, 65536U, &len);
@@ -1924,6 +2126,10 @@ static int pkg_meta_read(
                 *out_size = (size_t)strtoull(v, NULL, 10);
             } else if (strcmp(k, "owner") == 0 && out_owner) {
                 pkg_sanitize_owner(v, out_owner, ocap);
+            } else if (strcmp(k, "pubkey") == 0 && out_pubkey) {
+                if (pkg_is_valid_hex_n(v, 64u)) pkg_copy_str(out_pubkey, pkcap, v);
+            } else if (strcmp(k, "sig") == 0 && out_sig) {
+                if (pkg_is_valid_hex_n(v, 128u)) pkg_copy_str(out_sig, scap, v);
             }
         } else if (out_owner && llen > 6 && strncmp(line, "owner=", 6) == 0) {
             char raw_owner[128];
@@ -1936,6 +2142,20 @@ static int pkg_meta_read(
     }
     free(buf);
     return 0;
+}
+
+static int pkg_meta_read(
+    const char *meta_path,
+    char *out_version,
+    size_t vcap,
+    char *out_digest,
+    size_t dcap,
+    size_t *out_size,
+    char *out_owner,
+    size_t ocap
+) {
+    return pkg_meta_read_ex(meta_path, out_version, vcap, out_digest, dcap,
+                            out_size, out_owner, ocap, NULL, 0, NULL, 0);
 }
 
 static int pkg_build_index_json(const char *reg_dir, const char *query, StrBuf *out_json) {
@@ -2336,8 +2556,13 @@ static void pkg_serve_handle_client(
     const char *reg_dir,
     const char *token,
     const char *a2id_url,
-    int disable_register
+    int disable_register,
+    const uint8_t *server_sign_sk,
+    const uint8_t *pre_hdr,
+    size_t pre_len,
+    size_t pre_hdr_end
 ) {
+    (void)server_sign_sk;
     double now_sec = pkg_monotonic_sec();
     double hdr_deadline = now_sec + (double)PKG_SERVE_HDR_TIMEOUT_S;
     double deadline = now_sec + 10.0;
@@ -2352,7 +2577,14 @@ static void pkg_serve_handle_client(
     size_t hdr_end = 0;
     int found_sep = 0;
 
-    while (received < PKG_HTTP_MAX_HEADERS) {
+    if (pre_hdr && pre_len > 0 && pre_len <= PKG_HTTP_MAX_HEADERS) {
+        memcpy(hdr_buf, pre_hdr, pre_len);
+        received = pre_len;
+        hdr_end = pre_hdr_end;
+        found_sep = 1;
+    }
+
+    while (!found_sep && received < PKG_HTTP_MAX_HEADERS) {
         if (pkg_monotonic_sec() > hdr_deadline) {
             pkg_serve_send_json(client_fd, 408, "Request Timeout", "{\"error\":\"request deadline exceeded\"}");
             return;
@@ -2407,9 +2639,13 @@ static void pkg_serve_handle_client(
     int seen_auth = 0;
     int seen_dig = 0;
     int seen_ver = 0;
+    int seen_styx_sig = 0;
+    int seen_styx_pk = 0;
     char auth_hdr[512] = {0};
     char ver_hdr[64] = {0};
     char dig_hdr[128] = {0};
+    char styx_sig_hdr[160] = {0};
+    char styx_pk_hdr[80] = {0};
     int expect_continue = 0;
 
     size_t pos = first_eol ? (size_t)(first_eol - (char *)hdr_buf) + 2 : hdr_end;
@@ -2497,6 +2733,24 @@ static void pkg_serve_handle_client(
             seen_dig = 1;
             memcpy(dig_hdr, val, vlen);
             dig_hdr[vlen] = '\0';
+        } else if (klen == 10 && pkg_ascii_strncasecmp(h, "X-Styx-Sig", 10) == 0) {
+            if (seen_styx_sig || vlen >= sizeof(styx_sig_hdr)) {
+                fir_2fa_memzero(auth_hdr, sizeof(auth_hdr));
+                pkg_serve_send_json(client_fd, 400, "Bad Request", "{\"error\":\"invalid or duplicate X-Styx-Sig header\"}");
+                return;
+            }
+            seen_styx_sig = 1;
+            memcpy(styx_sig_hdr, val, vlen);
+            styx_sig_hdr[vlen] = '\0';
+        } else if (klen == 13 && pkg_ascii_strncasecmp(h, "X-Styx-Pubkey", 13) == 0) {
+            if (seen_styx_pk || vlen >= sizeof(styx_pk_hdr)) {
+                fir_2fa_memzero(auth_hdr, sizeof(auth_hdr));
+                pkg_serve_send_json(client_fd, 400, "Bad Request", "{\"error\":\"invalid or duplicate X-Styx-Pubkey header\"}");
+                return;
+            }
+            seen_styx_pk = 1;
+            memcpy(styx_pk_hdr, val, vlen);
+            styx_pk_hdr[vlen] = '\0';
         } else if (klen == 6 && pkg_ascii_strncasecmp(h, "Expect", 6) == 0) {
             if (vlen >= 12 && pkg_ascii_strncasecmp(val, "100-continue", 12) == 0) {
                 expect_continue = 1;
@@ -2803,24 +3057,86 @@ static void pkg_serve_handle_client(
         } else {
             char ver[64];
             char dig[128];
+            char pk_hex[80];
+            char sig_hex[160];
             size_t msz = 0;
-            if (pkg_meta_read(meta_path, ver, sizeof(ver), dig, sizeof(dig), &msz, NULL, 0) != 0 ||
+            pk_hex[0] = '\0';
+            sig_hex[0] = '\0';
+            if (pkg_meta_read_ex(meta_path, ver, sizeof(ver), dig, sizeof(dig), &msz,
+                                 NULL, 0, pk_hex, sizeof(pk_hex), sig_hex, sizeof(sig_hex)) != 0 ||
                 !pkg_is_valid_sha256_hex(dig)) {
                 pkg_sha256_hex(tbuf, tlen, dig);
             }
-            char extra[192];
-            snprintf(extra, sizeof(extra), "X-Judecca-Digest: %s\r\n", dig);
+#ifdef FIR_ED25519_C_INCLUDED
+            if ((pk_hex[0] == '\0' || sig_hex[0] == '\0') && server_sign_sk != NULL) {
+                uint8_t sha_b[32], pk_b[32], sig_b[64], msg_b[47];
+                pkg_sha256_bytes(tbuf, tlen, sha_b);
+                fir_ed25519_pubkey(pk_b, server_sign_sk);
+                fir_ed25519_build_v1_msg(msg_b, sha_b);
+                fir_ed25519_sign(sig_b, msg_b, sizeof(msg_b), server_sign_sk, pk_b);
+                (void)fir_2fa_hex_encode(pk_b, 32u, pk_hex, sizeof(pk_hex));
+                (void)fir_2fa_hex_encode(sig_b, 64u, sig_hex, sizeof(sig_hex));
+            }
+#endif
+            char extra[640];
+            if (pkg_is_valid_hex_n(pk_hex, 64u) && pkg_is_valid_hex_n(sig_hex, 128u)) {
+                snprintf(extra, sizeof(extra),
+                         "X-Judecca-Digest: %s\r\n"
+                         "X-Judecca-Version: %s\r\n"
+                         "X-Styx-Pubkey: %s\r\n"
+                         "X-Styx-Sig: %s\r\n",
+                         dig, ver, pk_hex, sig_hex);
+            } else {
+                snprintf(extra, sizeof(extra),
+                         "X-Judecca-Digest: %s\r\n"
+                         "X-Judecca-Version: %s\r\n",
+                         dig, ver);
+            }
             pkg_serve_send_response(client_fd, 200, "OK", "application/gzip", extra, tbuf, tlen);
             free(tbuf);
         }
     } else if (route == PKG_ROUTE_PKG_PUT) {
+        uint8_t computed_sha_bytes[32];
         char computed_dig[65];
-        pkg_sha256_hex(body, body_len, computed_dig);
+        pkg_sha256_bytes(body, body_len, computed_sha_bytes);
+        fir_2fa_hex_encode(computed_sha_bytes, sizeof(computed_sha_bytes), computed_dig, sizeof(computed_dig));
 
         if (!pkg_ct_sha256_hex_eq(dig_hdr, computed_dig)) {
             pkg_serve_send_json(client_fd, 400, "Bad Request", "{\"error\":\"digest mismatch\"}");
             free(body);
             return;
+        }
+
+        if (seen_styx_sig != seen_styx_pk) {
+            pkg_serve_send_json(client_fd, 400, "Bad Request",
+                                "{\"error\":\"X-Styx-Pubkey and X-Styx-Sig must be provided together\"}");
+            free(body);
+            return;
+        }
+        if (seen_styx_sig) {
+            if (!pkg_is_valid_hex_n(styx_pk_hdr, 64u) || !pkg_is_valid_hex_n(styx_sig_hdr, 128u)) {
+                pkg_serve_send_json(client_fd, 400, "Bad Request",
+                                    "{\"error\":\"invalid hex in X-Styx-Pubkey or X-Styx-Sig\"}");
+                free(body);
+                return;
+            }
+#ifdef FIR_ED25519_C_INCLUDED
+            uint8_t pub_b[32], sig_b[64], msg_b[47];
+            if (fir_ed25519_parse_hex(styx_pk_hdr, 32u, pub_b) != 0 ||
+                fir_ed25519_parse_hex(styx_sig_hdr, 64u, sig_b) != 0) {
+                pkg_serve_send_json(client_fd, 400, "Bad Request",
+                                    "{\"error\":\"malformed Ed25519 header bytes\"}");
+                free(body);
+                return;
+            }
+            fir_ed25519_build_v1_msg(msg_b, computed_sha_bytes);
+            if (fir_ed25519_verify(sig_b, msg_b, sizeof(msg_b), pub_b) != 0) {
+                pkg_serve_send_json(client_fd, 400, "Bad Request",
+                                    "{\"error\":\"invalid Ed25519 signature in X-Styx-Sig\"}");
+                free(body);
+                return;
+            }
+#endif
         }
 
         char tar_path[4608];
@@ -2947,7 +3263,9 @@ static void pkg_serve_handle_client(
             stored_owner = existing_owner;
         }
 
-        if (pkg_meta_write(meta_path, safe_ver, computed_dig, body_len, stored_owner) != 0) {
+        if (pkg_meta_write_ex(meta_path, safe_ver, computed_dig, body_len, stored_owner,
+                              seen_styx_pk ? styx_pk_hdr : NULL,
+                              seen_styx_sig ? styx_sig_hdr : NULL) != 0) {
             pkg_serve_lock_release(plock);
             pkg_serve_send_json(client_fd, 500, "Internal Server Error", "{\"error\":\"failed to store metadata\"}");
             free(body);
@@ -3268,8 +3586,12 @@ static int pkg_fetch_from_registry(const char *spec, const char *out_dir) {
     }
 
     /* Verify tarball digest via SHA-256 + constant-time fir_2fa_ct_eq (required unless --allow-unsigned) */
+    uint8_t computed_sha_bytes[32];
     char computed_dig[65];
-    pkg_sha256_hex(resp.body, resp.body_len, computed_dig);
+    pkg_sha256_bytes(resp.body, resp.body_len, computed_sha_bytes);
+    fir_2fa_hex_encode(computed_sha_bytes, sizeof(computed_sha_bytes), computed_dig, sizeof(computed_dig));
+    memcpy(g_pkg_last_fetch_archive_sha, computed_dig, 65u);
+
     if (resp.digest[0] == '\0') {
         if (!g_pkg_allow_unsigned) {
             fprintf(stderr, "E5013: registry response for '%s' missing required X-Judecca-Digest header (use --allow-unsigned to override)\n",
@@ -3282,6 +3604,125 @@ static int pkg_fetch_from_registry(const char *spec, const char *out_dir) {
                 pkg_name, resp.digest, computed_dig);
         pkg_http_response_free(&resp);
         return -1;
+    }
+
+    /* H8: Ed25519 publisher/registry signature verification + TOFU & explicit pinning */
+    int has_sig_hdr = (resp.styx_sig[0] != '\0' || resp.styx_pubkey[0] != '\0');
+    int sig_verified = 0;
+    char norm_resp_pk[65];
+    norm_resp_pk[0] = '\0';
+
+    if (has_sig_hdr) {
+        if (!pkg_is_valid_hex_n(resp.styx_pubkey, 64u) || !pkg_is_valid_hex_n(resp.styx_sig, 128u)) {
+            fprintf(stderr, "E5031: malformed X-Styx-Pubkey or X-Styx-Sig header for '%s'\n", pkg_name);
+            pkg_http_response_free(&resp);
+            return -1;
+        }
+        pkg_normalize_hex64(resp.styx_pubkey, norm_resp_pk);
+#ifdef FIR_ED25519_C_INCLUDED
+        {
+            uint8_t pk_b[32], sig_b[64], msg_b[47];
+            if (fir_ed25519_parse_hex(resp.styx_pubkey, 32u, pk_b) != 0 ||
+                fir_ed25519_parse_hex(resp.styx_sig, 64u, sig_b) != 0) {
+                fprintf(stderr, "E5031: failed to decode Ed25519 signature headers for '%s'\n", pkg_name);
+                pkg_http_response_free(&resp);
+                return -1;
+            }
+            fir_ed25519_build_v1_msg(msg_b, computed_sha_bytes);
+            if (fir_ed25519_verify(sig_b, msg_b, sizeof(msg_b), pk_b) != 0) {
+                fprintf(stderr, "E5031: invalid Ed25519 signature for '%s' (pubkey=%s)\n",
+                        pkg_name, norm_resp_pk);
+                pkg_http_response_free(&resp);
+                return -1;
+            }
+            sig_verified = 1;
+        }
+#else
+        if (g_pkg_has_pin_pubkey) {
+            fprintf(stderr, "E5031: Ed25519 verification is not enabled in this build\n");
+            pkg_http_response_free(&resp);
+            return -1;
+        }
+#endif
+    }
+
+    char pkg_ver[64];
+    if (resp.version[0] != '\0') {
+        pkg_sanitize_version(resp.version, pkg_ver, sizeof(pkg_ver));
+    } else {
+        pkg_copy_str(pkg_ver, sizeof(pkg_ver), "latest");
+    }
+    char pkg_trust_key[256];
+    snprintf(pkg_trust_key, sizeof(pkg_trust_key), "%s@%s", pkg_name, pkg_ver);
+
+    char pinned_reg_pk[65];
+    char pinned_pkg_sha[65];
+    int has_pinned_reg_pk = pkg_trust_lookup("registry", reg_url, pinned_reg_pk);
+    int has_pinned_pkg_sha = pkg_trust_lookup("pkg", pkg_trust_key, pinned_pkg_sha);
+    if (has_pinned_reg_pk < 0 || has_pinned_pkg_sha < 0) {
+        fprintf(stderr, "E5032: failed to read ~/.styx/trusted_keys safely\n");
+        pkg_http_response_free(&resp);
+        return -1;
+    }
+
+    /* Check explicit --pin-pubkey (E5031) */
+    if (g_pkg_has_pin_pubkey) {
+        if (!sig_verified || !pkg_ct_sha256_hex_eq(norm_resp_pk, g_pkg_pin_pubkey)) {
+            fprintf(stderr,
+                    "E5031: --pin-pubkey verification failed for '%s' (expected %s, got %s)\n",
+                    pkg_name, g_pkg_pin_pubkey,
+                    sig_verified ? norm_resp_pk : "<unsigned>");
+            pkg_http_response_free(&resp);
+            return -1;
+        }
+    }
+
+    /* Check TOFU pinned registry pubkey for key rotation / MITM (E5032) */
+    if (has_pinned_reg_pk == 1) {
+        if (!has_sig_hdr || !sig_verified) {
+            fprintf(stderr,
+                    "E5032: key downgrade / MITM alert for registry '%s' (pinned pubkey %s, but response is unsigned)\n",
+                    reg_url, pinned_reg_pk);
+            pkg_http_response_free(&resp);
+            return -1;
+        }
+        if (!pkg_ct_sha256_hex_eq(norm_resp_pk, pinned_reg_pk)) {
+            fprintf(stderr,
+                    "E5032: key rotation / MITM alert for registry '%s' (pinned pubkey %s, received %s)\n",
+                    reg_url, pinned_reg_pk, norm_resp_pk);
+            pkg_http_response_free(&resp);
+            return -1;
+        }
+    }
+
+    /* Check TOFU pinned package digest for unexpected silent tampering (E5032) */
+    if (has_pinned_pkg_sha == 1) {
+        int explicitly_overridden = (g_pkg_has_pin_sha256 && pkg_ct_sha256_hex_eq(computed_dig, g_pkg_pin_sha256));
+        if (!explicitly_overridden && !pkg_ct_sha256_hex_eq(computed_dig, pinned_pkg_sha)) {
+            fprintf(stderr,
+                    "E5032: pinned package digest mismatch for '%s' (trusted_keys=%s, received=%s)\n",
+                    pkg_trust_key, pinned_pkg_sha, computed_dig);
+            pkg_http_response_free(&resp);
+            return -1;
+        }
+    }
+
+    int archive_sha_pinned_ok = (g_pkg_has_pin_sha256 && pkg_ct_sha256_hex_eq(computed_dig, g_pkg_pin_sha256));
+    g_pkg_last_fetch_pin_satisfied = archive_sha_pinned_ok;
+
+    /* Check --require-pinned-key / STYX_REQUIRE_PINNED=1 (E5033) */
+    {
+        int has_trust_anchor = g_pkg_has_pin_pubkey || g_pkg_has_pin_sha256 ||
+                               (has_pinned_reg_pk == 1 && sig_verified) ||
+                               (has_pinned_pkg_sha == 1);
+        if (g_pkg_require_pinned_key && !has_trust_anchor) {
+            fprintf(stderr,
+                    "E5033: refusing unpinned first install of '%s' from '%s' (--require-pinned-key / STYX_REQUIRE_PINNED=1); "
+                    "pass --pin-pubkey, --pin-sha256, or pre-pin in ~/.styx/trusted_keys\n",
+                    pkg_name, reg_url);
+            pkg_http_response_free(&resp);
+            return -1;
+        }
     }
 
     char tmp_dir[] = "/tmp/judecca_pkg_XXXXXX";
@@ -3334,6 +3775,45 @@ static int pkg_fetch_from_registry(const char *spec, const char *out_dir) {
     if (pkg_reject_nonregular_tree(out_dir) != 0) {
         cli_rm_rf(out_dir);
         return -1;
+    }
+
+    /* If --pin-sha256 did not match archive SHA-256, check extracted tree SHA-256 before failing closed (E5030). */
+    if (g_pkg_has_pin_sha256 && !archive_sha_pinned_ok) {
+        char tree_dig[65];
+        if (pkg_hash_directory(out_dir, tree_dig) != 0 ||
+            !pkg_ct_sha256_hex_eq(tree_dig, g_pkg_pin_sha256)) {
+            cli_rm_rf(out_dir);
+            fprintf(stderr,
+                    "E5030: --pin-sha256 mismatch for '%s' (expected %s, archive %s)\n",
+                    pkg_name, g_pkg_pin_sha256, computed_dig);
+            return -1;
+        }
+        g_pkg_last_fetch_pin_satisfied = 1;
+    }
+
+    /* Record TOFU entries cleanly after all verification & extraction checks pass */
+    if (has_pinned_reg_pk == 0 && sig_verified) {
+        (void)pkg_trust_record("registry", reg_url, norm_resp_pk);
+    }
+    if (has_pinned_pkg_sha == 0) {
+        (void)pkg_trust_record("pkg", pkg_trust_key, computed_dig);
+    }
+    if (has_pinned_reg_pk == 0 && has_pinned_pkg_sha == 0 &&
+        !g_pkg_has_pin_pubkey && !g_pkg_has_pin_sha256) {
+        char tpath[4200];
+        if (pkg_trust_store_path(tpath, sizeof(tpath)) != 0) {
+            pkg_copy_str(tpath, sizeof(tpath), "~/.styx/trusted_keys");
+        }
+        if (sig_verified) {
+            fprintf(stderr,
+                    "[styx TOFU] first install of '%s' from %s (sha256=%s, pubkey=%s) -- pinned in %s\n",
+                    pkg_trust_key, reg_url, computed_dig, norm_resp_pk, tpath);
+        } else {
+            fprintf(stderr,
+                    "[styx TOFU] first install of '%s' from %s (sha256=%s) -- recorded in %s\n",
+                    pkg_trust_key, reg_url, computed_dig, tpath);
+        }
+        fflush(stderr);
     }
     return 0;
 }
@@ -3829,11 +4309,40 @@ static int cmd_pkg_remove(int argc, char **argv) {
 static int cmd_pkg_install(int argc, char **argv) {
     int update_lock = 0;
     g_pkg_allow_unsigned = 0;
+    g_pkg_has_pin_pubkey = 0;
+    g_pkg_pin_pubkey[0] = '\0';
+    g_pkg_has_pin_sha256 = 0;
+    g_pkg_pin_sha256[0] = '\0';
+    g_pkg_require_pinned_key = 0;
+    {
+        const char *env_req = getenv("STYX_REQUIRE_PINNED");
+        if (env_req && strcmp(env_req, "1") == 0) {
+            g_pkg_require_pinned_key = 1;
+        }
+    }
     for (int i = 3; i < argc; i++) {
         if (strcmp(argv[i], "--update-lock") == 0) {
             update_lock = 1;
         } else if (strcmp(argv[i], "--allow-unsigned") == 0) {
             g_pkg_allow_unsigned = 1;
+        } else if (strcmp(argv[i], "--pin-pubkey") == 0 && i + 1 < argc) {
+            const char *pk = argv[++i];
+            if (!pkg_is_valid_sha256_hex(pk)) {
+                fprintf(stderr, "E5031: --pin-pubkey must be 64 hex characters\n");
+                return 2;
+            }
+            pkg_normalize_hex64(pk, g_pkg_pin_pubkey);
+            g_pkg_has_pin_pubkey = 1;
+        } else if (strcmp(argv[i], "--pin-sha256") == 0 && i + 1 < argc) {
+            const char *sh = argv[++i];
+            if (!pkg_is_valid_sha256_hex(sh)) {
+                fprintf(stderr, "E5030: --pin-sha256 must be 64 hex characters\n");
+                return 2;
+            }
+            pkg_normalize_hex64(sh, g_pkg_pin_sha256);
+            g_pkg_has_pin_sha256 = 1;
+        } else if (strcmp(argv[i], "--require-pinned-key") == 0) {
+            g_pkg_require_pinned_key = 1;
         } else {
             fprintf(stderr, "Unknown pkg install option: %s\n", argv[i]);
             return 2;
@@ -3872,6 +4381,8 @@ static int cmd_pkg_install(int argc, char **argv) {
             return 1;
         }
         char dep_dir[4608];
+        g_pkg_last_fetch_pin_satisfied = 0;
+        g_pkg_last_fetch_archive_sha[0] = '\0';
         if (pkg_fetch_dep(name, spec, dep_dir, sizeof(dep_dir)) != 0) {
             return 1;
         }
@@ -3879,6 +4390,15 @@ static int cmd_pkg_install(int argc, char **argv) {
         if (pkg_hash_directory(dep_dir, digest) != 0) {
             fprintf(stderr, "E5003: failed to compute SHA-256 digest for '%s'\n", name);
             return 1;
+        }
+        if (g_pkg_has_pin_sha256 && !g_pkg_last_fetch_pin_satisfied) {
+            if (!pkg_ct_sha256_hex_eq(digest, g_pkg_pin_sha256)) {
+                cli_rm_rf(dep_dir);
+                fprintf(stderr,
+                        "E5030: --pin-sha256 mismatch for '%s' (expected %s, got %s)\n",
+                        name, g_pkg_pin_sha256, digest);
+                return 1;
+            }
         }
         if (has_lock && !update_lock) {
             const char *expected = pkg_lock_find(&existing_lk, name);
@@ -4117,10 +4637,55 @@ typedef struct {
     uint32_t peer_ip;
 } PkgChildSlot;
 
+typedef struct {
+    int fd;
+    uint32_t peer_ip;
+    double connected_at;
+    double last_activity;
+    uint8_t *hdr_buf;
+    size_t received;
+} PkgPendingConn;
+
+static int pkg_fd_set_nonblock(int fd, int enable) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    if (enable) flags |= O_NONBLOCK;
+    else flags &= ~O_NONBLOCK;
+    return fcntl(fd, F_SETFL, flags);
+}
+
+static void pkg_send_best_effort(int fd, const char *data, size_t len) {
+    if (fd < 0 || !data || len == 0) return;
+    int sflags = 0;
+#ifdef MSG_NOSIGNAL
+    sflags |= MSG_NOSIGNAL;
+#endif
+#ifdef MSG_DONTWAIT
+    sflags |= MSG_DONTWAIT;
+#endif
+    (void)send(fd, data, len, sflags);
+}
+
+static void pkg_pending_close(PkgPendingConn *p, int *active_pending, const char *opt_resp) {
+    if (!p || p->fd < 0) return;
+    if (opt_resp) {
+        pkg_send_best_effort(p->fd, opt_resp, strlen(opt_resp));
+    }
+    close(p->fd);
+    free(p->hdr_buf);
+    p->hdr_buf = NULL;
+    p->fd = -1;
+    p->peer_ip = 0;
+    p->received = 0;
+    p->connected_at = 0.0;
+    p->last_activity = 0.0;
+    if (active_pending && *active_pending > 0) (*active_pending)--;
+}
+
 static void pkg_reap_children(PkgChildSlot *children, int *active) {
     pid_t done;
     while ((done = waitpid(-1, NULL, WNOHANG)) > 0) {
-        for (int i = 0; i < PKG_SERVE_MAX_CHILDREN; i++) {
+        for (int i = 0; i < PKG_SERVE_MAX_CLIENTS; i++) {
             if (children[i].pid == done) {
                 children[i].pid = 0;
                 children[i].peer_ip = 0;
@@ -4148,6 +4713,73 @@ static uint32_t pkg_sockaddr_peer_ip(const struct sockaddr_storage *ss) {
     return 0;
 }
 
+static void pkg_serve_count_peer(
+    const PkgPendingConn *pending,
+    const PkgChildSlot *children,
+    uint32_t peer_ip,
+    int *out_per_ip,
+    int *out_per_subnet,
+    int *out_total
+) {
+    int ip_cnt = 0;
+    int sub_cnt = 0;
+    int tot = 0;
+    uint32_t prefix24 = peer_ip & 0xFFFFFF00u;
+    for (int i = 0; i < PKG_SERVE_MAX_CLIENTS; i++) {
+        if (pending[i].fd >= 0) {
+            tot++;
+            if (pending[i].peer_ip == peer_ip) ip_cnt++;
+            if ((pending[i].peer_ip & 0xFFFFFF00u) == prefix24) sub_cnt++;
+        }
+        if (children[i].pid != 0) {
+            tot++;
+            if (children[i].peer_ip == peer_ip) ip_cnt++;
+            if ((children[i].peer_ip & 0xFFFFFF00u) == prefix24) sub_cnt++;
+        }
+    }
+    if (out_per_ip) *out_per_ip = ip_cnt;
+    if (out_per_subnet) *out_per_subnet = sub_cnt;
+    if (out_total) *out_total = tot;
+}
+
+/* Evicts the oldest incomplete-header pending connection older than min_age_s.
+ * If filter_subnet != 0, restricts candidates to subnet_prefix (/24).
+ * If exclude_ip != 0, skips connections matching exclude_ip.
+ * Returns 1 if a connection was evicted, 0 otherwise. */
+static int pkg_serve_evict_oldest_slow(
+    PkgPendingConn *pending,
+    int *active_pending,
+    double now,
+    double min_age_s,
+    int filter_subnet,
+    uint32_t subnet_prefix,
+    uint32_t exclude_ip
+) {
+    static const char TIMEOUT_408[] =
+        "HTTP/1.1 408 Request Timeout\r\n"
+        "Content-Type: application/json\r\n"
+        "Connection: close\r\n\r\n"
+        "{\"ok\":false,\"error\":\"slow request header evicted\"}\n";
+    int victim = -1;
+    double oldest_ts = 0.0;
+    for (int i = 0; i < PKG_SERVE_MAX_CLIENTS; i++) {
+        if (pending[i].fd < 0) continue;
+        if (filter_subnet && (pending[i].peer_ip & 0xFFFFFF00u) != subnet_prefix) continue;
+        if (exclude_ip != 0u && pending[i].peer_ip == exclude_ip) continue;
+        double age = now - pending[i].connected_at;
+        if (age < min_age_s) continue;
+        if (victim < 0 || pending[i].connected_at < oldest_ts) {
+            victim = i;
+            oldest_ts = pending[i].connected_at;
+        }
+    }
+    if (victim >= 0) {
+        pkg_pending_close(&pending[victim], active_pending, TIMEOUT_408);
+        return 1;
+    }
+    return 0;
+}
+
 static int cmd_pkg_serve(int argc, char **argv) {
     const char *bind_addr = "127.0.0.1:8080";
     const char *reg_dir = ".judecca_registry";
@@ -4157,6 +4789,11 @@ static int cmd_pkg_serve(int argc, char **argv) {
     const char *a2id_url = NULL;
     int max_requests = 0;
     int disable_register = 0;
+    int max_per_subnet = PKG_SERVE_MAX_PER_SUBNET;
+    const char *sign_key_path = NULL;
+    uint8_t server_sign_sk[32];
+    memset(server_sign_sk, 0, sizeof(server_sign_sk));
+    int has_sign_key = 0;
 
     for (int i = 3; i < argc; i++) {
         if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
@@ -4172,6 +4809,11 @@ static int cmd_pkg_serve(int argc, char **argv) {
             a2id_url = argv[++i];
         } else if (strcmp(argv[i], "--max-requests") == 0 && i + 1 < argc) {
             max_requests = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--max-per-subnet") == 0 && i + 1 < argc) {
+            max_per_subnet = atoi(argv[++i]);
+            if (max_per_subnet < 0) max_per_subnet = 0;
+        } else if (strcmp(argv[i], "--sign-key") == 0 && i + 1 < argc) {
+            sign_key_path = argv[++i];
         } else if (strcmp(argv[i], "--disable-register") == 0) {
             disable_register = 1;
         } else {
@@ -4190,16 +4832,35 @@ static int cmd_pkg_serve(int argc, char **argv) {
             has_token = 1;
         }
     }
+    if (sign_key_path) {
+#ifdef FIR_ED25519_C_INCLUDED
+        if (fir_ed25519_read_hex_file(sign_key_path, 32u, server_sign_sk) != 0) {
+            fir_2fa_memzero(token_buf, sizeof(token_buf));
+            fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
+            fprintf(stderr, "E5010: failed to read Ed25519 signing key from '%s'\n", sign_key_path);
+            return 2;
+        }
+        has_sign_key = 1;
+#else
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fprintf(stderr, "E5010: --sign-key requires Ed25519 support compiled in\n");
+        return 2;
+#endif
+    }
     const char *token = has_token ? token_buf : NULL;
 
     const char *colon = strrchr(bind_addr, ':');
     if (!colon || colon == bind_addr || colon[1] == '\0') {
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
         fprintf(stderr, "E5010: --bind must be <addr:port> (got '%s')\n", bind_addr);
         return 2;
     }
     char host[256];
     size_t hlen = (size_t)(colon - bind_addr);
     if (hlen >= sizeof(host)) {
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
         fprintf(stderr, "E5010: bind address too long\n");
         return 2;
     }
@@ -4208,11 +4869,15 @@ static int cmd_pkg_serve(int argc, char **argv) {
     const char *port_str = colon + 1;
     int port = atoi(port_str);
     if (port <= 0 || port > 65535) {
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
         fprintf(stderr, "E5010: invalid port in --bind '%s'\n", bind_addr);
         return 2;
     }
 
     if (cli_mkdir_p(reg_dir) != 0) {
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
         fprintf(stderr, "E5004: failed to create registry directory %s\n", reg_dir);
         return 1;
     }
@@ -4227,6 +4892,8 @@ static int cmd_pkg_serve(int argc, char **argv) {
 
     struct addrinfo *res = NULL;
     if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
         fprintf(stderr, "E5011: failed to resolve bind address '%s'\n", bind_addr);
         return 1;
     }
@@ -4235,6 +4902,8 @@ static int cmd_pkg_serve(int argc, char **argv) {
     if (listen_fd < 0) {
         perror("socket");
         freeaddrinfo(res);
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
         return 1;
     }
     int yes = 1;
@@ -4244,81 +4913,303 @@ static int cmd_pkg_serve(int argc, char **argv) {
         fprintf(stderr, "E5011: failed to bind %s: %s\n", bind_addr, strerror(errno));
         close(listen_fd);
         freeaddrinfo(res);
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
         return 1;
     }
     freeaddrinfo(res);
 
-    if (listen(listen_fd, 64) != 0) {
+    if (listen(listen_fd, 256) != 0 || pkg_fd_set_nonblock(listen_fd, 1) != 0) {
         perror("listen");
         close(listen_fd);
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
         return 1;
     }
+
+    PkgPendingConn *pending = (PkgPendingConn *)calloc(PKG_SERVE_MAX_CLIENTS, sizeof(PkgPendingConn));
+    if (!pending) {
+        close(listen_fd);
+        fir_2fa_memzero(token_buf, sizeof(token_buf));
+        fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
+        return 1;
+    }
+    for (int i = 0; i < PKG_SERVE_MAX_CLIENTS; i++) pending[i].fd = -1;
 
     printf("judeccaFIR styx registry listening on http://%s (dir: %s)\n", bind_addr, reg_dir);
     fflush(stdout);
 
+    static const char TIMEOUT_408_HDR[] =
+        "HTTP/1.1 408 Request Timeout\r\n"
+        "Content-Type: application/json\r\n"
+        "Connection: close\r\n\r\n"
+        "{\"error\":\"request deadline exceeded\"}\n";
+    static const char BAD_400_HDR[] =
+        "HTTP/1.1 400 Bad Request\r\n"
+        "Content-Type: application/json\r\n"
+        "Connection: close\r\n\r\n"
+        "{\"error\":\"malformed http request\"}\n";
+    static const char TOO_MANY_IP[] =
+        "HTTP/1.1 429 Too Many Requests\r\n"
+        "Content-Type: application/json\r\n"
+        "Connection: close\r\n\r\n"
+        "{\"ok\":false,\"error\":\"too many concurrent connections from this IP\"}\n";
+    static const char TOO_MANY_SUBNET[] =
+        "HTTP/1.1 429 Too Many Requests\r\n"
+        "Content-Type: application/json\r\n"
+        "Connection: close\r\n\r\n"
+        "{\"ok\":false,\"error\":\"too many concurrent connections from this /24 subnet\"}\n";
+    static const char BUSY_503[] =
+        "HTTP/1.1 503 Service Unavailable\r\n"
+        "Content-Type: application/json\r\n"
+        "Connection: close\r\n\r\n"
+        "{\"error\":\"too many concurrent connections\"}\n";
+
     int handled = 0;
-    PkgChildSlot children[PKG_SERVE_MAX_CHILDREN];
+    PkgChildSlot children[PKG_SERVE_MAX_CLIENTS];
     memset(children, 0, sizeof(children));
     int active_children = 0;
+    int active_pending = 0;
+    const int high_water = (PKG_SERVE_MAX_CLIENTS * 3) / 4;
+
     while (max_requests <= 0 || handled < max_requests) {
         pkg_reap_children(children, &active_children);
-        struct sockaddr_storage cli_addr;
-        socklen_t cli_len = sizeof(cli_addr);
-        memset(&cli_addr, 0, sizeof(cli_addr));
-        int client_fd = accept(listen_fd, (struct sockaddr *)&cli_addr, &cli_len);
-        if (client_fd < 0) {
-            if (errno == EINTR) continue;
-            perror("accept");
-            break;
-        }
-        pkg_reap_children(children, &active_children);
-        uint32_t peer_ip = pkg_sockaddr_peer_ip(&cli_addr);
-        int per_ip_count = 0;
-        for (int i = 0; i < PKG_SERVE_MAX_CHILDREN; i++) {
-            if (children[i].pid != 0 && children[i].peer_ip == peer_ip) {
-                per_ip_count++;
+        double now = pkg_monotonic_sec();
+
+        /* 1. Timeout any pending connection exceeding 2.0s without completing HTTP headers */
+        for (int i = 0; i < PKG_SERVE_MAX_CLIENTS; i++) {
+            if (pending[i].fd >= 0 && (now - pending[i].connected_at) >= (double)PKG_SERVE_HDR_TIMEOUT_S) {
+                pkg_pending_close(&pending[i], &active_pending, TIMEOUT_408_HDR);
             }
         }
-        if (per_ip_count >= PKG_SERVE_MAX_PER_IP) {
-            static const char TOO_MANY_IP[] =
-                "HTTP/1.1 429 Too Many Requests\r\n"
-                "Content-Type: application/json\r\n"
-                "Connection: close\r\n\r\n"
-                "{\"ok\":false,\"error\":\"too many concurrent connections from this IP\"}\n";
-            (void)pkg_send_all(client_fd, (const uint8_t *)TOO_MANY_IP, sizeof(TOO_MANY_IP) - 1);
-            close(client_fd);
-            continue;
-        }
-        if (active_children >= PKG_SERVE_MAX_CHILDREN) {
-            pkg_serve_send_json(client_fd, 503, "Service Unavailable", "{\"error\":\"too many concurrent connections\"}");
-            close(client_fd);
-            continue;
-        }
-        pid_t pid = fork();
-        if (pid < 0) {
-            pkg_serve_send_json(client_fd, 503, "Service Unavailable", "{\"error\":\"server busy\"}");
-            close(client_fd);
-            continue;
-        }
-        if (pid == 0) {
-            close(listen_fd);
-            pkg_serve_handle_client(client_fd, reg_dir, token, a2id_url, disable_register);
-            close(client_fd);
-            fir_2fa_memzero(token_buf, sizeof(token_buf));
-            _exit(0);
-        }
-        close(client_fd);
-        for (int i = 0; i < PKG_SERVE_MAX_CHILDREN; i++) {
-            if (children[i].pid == 0) {
-                children[i].pid = pid;
-                children[i].peer_ip = peer_ip;
+
+        /* 2. High-water (>=75%) proactive slow-header eviction (>0.5s incomplete headers) */
+        while ((active_pending + active_children) >= high_water) {
+            if (!pkg_serve_evict_oldest_slow(pending, &active_pending, now,
+                                             PKG_SERVE_EVICT_IDLE_S, 0, 0u, 0u)) {
                 break;
             }
         }
-        active_children++;
-        handled++;
+
+        struct pollfd pfds[1 + PKG_SERVE_MAX_CLIENTS];
+        int pmap[1 + PKG_SERVE_MAX_CLIENTS];
+        nfds_t nfds = 0;
+        pfds[nfds].fd = listen_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        pmap[nfds] = -1;
+        nfds++;
+
+        for (int i = 0; i < PKG_SERVE_MAX_CLIENTS; i++) {
+            if (pending[i].fd >= 0) {
+                pfds[nfds].fd = pending[i].fd;
+                pfds[nfds].events = POLLIN;
+                pfds[nfds].revents = 0;
+                pmap[nfds] = i;
+                nfds++;
+            }
+        }
+
+        int prc = poll(pfds, nfds, 100);
+        if (prc < 0) {
+            if (errno == EINTR) continue;
+            perror("poll");
+            break;
+        }
+
+        pkg_reap_children(children, &active_children);
+        now = pkg_monotonic_sec();
+
+        /* 3. Drain readable pending connections FIRST so fast clients never wait */
+        for (nfds_t pi = 1; pi < nfds && (max_requests <= 0 || handled < max_requests); pi++) {
+            if (pfds[pi].revents == 0) continue;
+            int idx = pmap[pi];
+            PkgPendingConn *p = &pending[idx];
+            if (p->fd < 0) continue;
+
+            if (pfds[pi].revents & (POLLERR | POLLNVAL)) {
+                pkg_pending_close(p, &active_pending, NULL);
+                continue;
+            }
+            if (pfds[pi].revents & (POLLIN | POLLHUP)) {
+                ssize_t n = recv(p->fd, p->hdr_buf + p->received,
+                                 PKG_HTTP_MAX_HEADERS - p->received, 0);
+                if (n < 0) {
+                    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+                    pkg_pending_close(p, &active_pending, NULL);
+                    continue;
+                }
+                if (n == 0) {
+                    pkg_pending_close(p, &active_pending, p->received > 0 ? BAD_400_HDR : NULL);
+                    continue;
+                }
+                p->received += (size_t)n;
+                p->last_activity = now;
+
+                size_t hdr_end = 0;
+                int found_sep = 0;
+                for (size_t k = 0; k + 3 < p->received; k++) {
+                    if (p->hdr_buf[k] == '\r' && p->hdr_buf[k + 1] == '\n' &&
+                        p->hdr_buf[k + 2] == '\r' && p->hdr_buf[k + 3] == '\n') {
+                        hdr_end = k;
+                        found_sep = 1;
+                        break;
+                    }
+                }
+                if (!found_sep) {
+                    if (p->received >= PKG_HTTP_MAX_HEADERS) {
+                        pkg_pending_close(p, &active_pending, BAD_400_HDR);
+                    }
+                    continue;
+                }
+
+                /* Complete HTTP headers received -> switch fd blocking & dispatch to child */
+                (void)pkg_fd_set_nonblock(p->fd, 0);
+                uint32_t c_peer_ip = p->peer_ip;
+                int c_fd = p->fd;
+                uint8_t *c_hdr = p->hdr_buf;
+                size_t c_len = p->received;
+
+                pid_t pid = fork();
+                if (pid < 0) {
+                    pkg_pending_close(p, &active_pending, BUSY_503);
+                    continue;
+                }
+                if (pid == 0) {
+                    close(listen_fd);
+                    for (int j = 0; j < PKG_SERVE_MAX_CLIENTS; j++) {
+                        if (j != idx && pending[j].fd >= 0) {
+                            close(pending[j].fd);
+                        }
+                    }
+                    pkg_serve_handle_client(c_fd, reg_dir, token, a2id_url, disable_register,
+                                            has_sign_key ? server_sign_sk : NULL,
+                                            c_hdr, c_len, hdr_end);
+                    close(c_fd);
+                    fir_2fa_memzero(token_buf, sizeof(token_buf));
+                    fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
+                    _exit(0);
+                }
+
+                /* Parent: clear pending slot and track child */
+                close(c_fd);
+                free(c_hdr);
+                p->hdr_buf = NULL;
+                p->fd = -1;
+                p->peer_ip = 0;
+                p->received = 0;
+                p->connected_at = 0.0;
+                p->last_activity = 0.0;
+                if (active_pending > 0) active_pending--;
+
+                for (int j = 0; j < PKG_SERVE_MAX_CLIENTS; j++) {
+                    if (children[j].pid == 0) {
+                        children[j].pid = pid;
+                        children[j].peer_ip = c_peer_ip;
+                        break;
+                    }
+                }
+                active_children++;
+                handled++;
+            }
+        }
+
+        /* 4. Accept new connections */
+        if ((pfds[0].revents & POLLIN) && (max_requests <= 0 || handled < max_requests)) {
+            for (int acc_n = 0; acc_n < 32 && (max_requests <= 0 || handled < max_requests); acc_n++) {
+                struct sockaddr_storage cli_addr;
+                socklen_t cli_len = sizeof(cli_addr);
+                memset(&cli_addr, 0, sizeof(cli_addr));
+                int client_fd = accept(listen_fd, (struct sockaddr *)&cli_addr, &cli_len);
+                if (client_fd < 0) {
+                    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+                    perror("accept");
+                    break;
+                }
+                pkg_reap_children(children, &active_children);
+                now = pkg_monotonic_sec();
+                uint32_t peer_ip = pkg_sockaddr_peer_ip(&cli_addr);
+                uint32_t prefix24 = peer_ip & 0xFFFFFF00u;
+
+                int per_ip = 0, per_subnet = 0, total = 0;
+                pkg_serve_count_peer(pending, children, peer_ip, &per_ip, &per_subnet, &total);
+
+                if (per_ip >= PKG_SERVE_MAX_PER_IP) {
+                    pkg_send_best_effort(client_fd, TOO_MANY_IP, sizeof(TOO_MANY_IP) - 1);
+                    close(client_fd);
+                    continue;
+                }
+
+                if (max_per_subnet > 0 && per_subnet >= max_per_subnet) {
+                    /* Evict stale slow-header connection in the same /24 subnet if available */
+                    (void)pkg_serve_evict_oldest_slow(pending, &active_pending, now,
+                                                      PKG_SERVE_EVICT_IDLE_S, 1, prefix24, 0u);
+                    pkg_serve_count_peer(pending, children, peer_ip, &per_ip, &per_subnet, &total);
+                    /* On loopback 127.0.0.1, never let sibling 127.0.0.x slowloris starve 127.0.0.1 */
+                    if (per_subnet >= max_per_subnet && peer_ip == 0x7F000001u && per_ip < PKG_SERVE_MAX_PER_IP) {
+                        (void)pkg_serve_evict_oldest_slow(pending, &active_pending, now,
+                                                          0.0, 1, prefix24, 0x7F000001u);
+                        pkg_serve_count_peer(pending, children, peer_ip, &per_ip, &per_subnet, &total);
+                    }
+                    if (per_subnet >= max_per_subnet) {
+                        pkg_send_best_effort(client_fd, TOO_MANY_SUBNET, sizeof(TOO_MANY_SUBNET) - 1);
+                        close(client_fd);
+                        continue;
+                    }
+                }
+
+                if (total >= high_water) {
+                    while (total >= high_water) {
+                        if (!pkg_serve_evict_oldest_slow(pending, &active_pending, now,
+                                                         PKG_SERVE_EVICT_IDLE_S, 0, 0u, 0u)) {
+                            break;
+                        }
+                        total--;
+                    }
+                }
+                if (total >= PKG_SERVE_MAX_CLIENTS) {
+                    pkg_send_best_effort(client_fd, BUSY_503, sizeof(BUSY_503) - 1);
+                    close(client_fd);
+                    continue;
+                }
+
+                int slot = -1;
+                for (int j = 0; j < PKG_SERVE_MAX_CLIENTS; j++) {
+                    if (pending[j].fd < 0) {
+                        slot = j;
+                        break;
+                    }
+                }
+                if (slot < 0) {
+                    pkg_send_best_effort(client_fd, BUSY_503, sizeof(BUSY_503) - 1);
+                    close(client_fd);
+                    continue;
+                }
+                uint8_t *hbuf = (uint8_t *)malloc(PKG_HTTP_MAX_HEADERS + 1);
+                if (!hbuf || pkg_fd_set_nonblock(client_fd, 1) != 0) {
+                    free(hbuf);
+                    pkg_send_best_effort(client_fd, BUSY_503, sizeof(BUSY_503) - 1);
+                    close(client_fd);
+                    continue;
+                }
+                pending[slot].fd = client_fd;
+                pending[slot].peer_ip = peer_ip;
+                pending[slot].connected_at = now;
+                pending[slot].last_activity = now;
+                pending[slot].hdr_buf = hbuf;
+                pending[slot].received = 0;
+                active_pending++;
+            }
+        }
     }
+
+    for (int i = 0; i < PKG_SERVE_MAX_CLIENTS; i++) {
+        if (pending[i].fd >= 0) {
+            pkg_pending_close(&pending[i], &active_pending, NULL);
+        }
+    }
+    free(pending);
+
     while (active_children > 0) {
         if (waitpid(-1, NULL, 0) > 0) {
             active_children--;
@@ -4329,11 +5220,13 @@ static int cmd_pkg_serve(int argc, char **argv) {
 
     close(listen_fd);
     fir_2fa_memzero(token_buf, sizeof(token_buf));
+    fir_2fa_memzero(server_sign_sk, sizeof(server_sign_sk));
     return 0;
 }
 
 static int cmd_pkg_publish(int argc, char **argv) {
     const char *reg_arg = NULL;
+    const char *sign_key_path = NULL;
     char cli_token[512];
     memset(cli_token, 0, sizeof(cli_token));
     const char *token = NULL;
@@ -4341,6 +5234,8 @@ static int cmd_pkg_publish(int argc, char **argv) {
     for (int i = 3; i < argc; i++) {
         if (strcmp(argv[i], "--registry") == 0 && i + 1 < argc) {
             reg_arg = argv[++i];
+        } else if (strcmp(argv[i], "--sign-key") == 0 && i + 1 < argc) {
+            sign_key_path = argv[++i];
         } else if (strcmp(argv[i], "--token") == 0 && i + 1 < argc) {
             char *raw_tok = argv[++i];
             pkg_copy_str(cli_token, sizeof(cli_token), raw_tok);
@@ -4433,8 +5328,44 @@ static int cmd_pkg_publish(int argc, char **argv) {
         return 1;
     }
 
+    uint8_t tar_sha[32];
     char digest[65];
-    pkg_sha256_hex(tar_buf, tar_len, digest);
+    pkg_sha256_bytes(tar_buf, tar_len, tar_sha);
+    fir_2fa_hex_encode(tar_sha, sizeof(tar_sha), digest, sizeof(digest));
+
+    if (!sign_key_path) {
+        const char *env_sk = getenv("STYX_SIGN_KEY");
+        if (env_sk && env_sk[0] != '\0') sign_key_path = env_sk;
+    }
+
+    char pub_pk_hex[65] = {0};
+    char pub_sig_hex[129] = {0};
+    if (sign_key_path) {
+#ifdef FIR_ED25519_C_INCLUDED
+        uint8_t sk[32], pk[32], sig[64], msg[47];
+        memset(sk, 0, sizeof(sk));
+        if (fir_ed25519_read_hex_file(sign_key_path, 32u, sk) != 0) {
+            fir_2fa_memzero(sk, sizeof(sk));
+            fir_2fa_memzero(cli_token, sizeof(cli_token));
+            fir_2fa_memzero(saved_token, sizeof(saved_token));
+            free(tar_buf);
+            fprintf(stderr, "E5012: failed to read Ed25519 --sign-key from '%s'\n", sign_key_path);
+            return 1;
+        }
+        fir_ed25519_pubkey(pk, sk);
+        fir_ed25519_build_v1_msg(msg, tar_sha);
+        fir_ed25519_sign(sig, msg, sizeof(msg), sk, pk);
+        fir_2fa_memzero(sk, sizeof(sk));
+        (void)fir_2fa_hex_encode(pk, 32u, pub_pk_hex, sizeof(pub_pk_hex));
+        (void)fir_2fa_hex_encode(sig, 64u, pub_sig_hex, sizeof(pub_sig_hex));
+#else
+        fir_2fa_memzero(cli_token, sizeof(cli_token));
+        fir_2fa_memzero(saved_token, sizeof(saved_token));
+        free(tar_buf);
+        fprintf(stderr, "E5012: --sign-key requires Ed25519 support compiled in\n");
+        return 1;
+#endif
+    }
 
     char safe_ver[64];
     pkg_sanitize_version(m.version, safe_ver, sizeof(safe_ver));
@@ -4442,12 +5373,22 @@ static int cmd_pkg_publish(int argc, char **argv) {
     char req_path[256];
     snprintf(req_path, sizeof(req_path), "/pkg/%s", m.name);
 
-    char extra[320];
-    snprintf(extra, sizeof(extra),
-             "Content-Type: application/gzip\r\n"
-             "X-Judecca-Version: %s\r\n"
-             "X-Judecca-Digest: %s\r\n",
-             safe_ver, digest);
+    char extra[700];
+    if (pub_pk_hex[0] != '\0' && pub_sig_hex[0] != '\0') {
+        snprintf(extra, sizeof(extra),
+                 "Content-Type: application/gzip\r\n"
+                 "X-Judecca-Version: %s\r\n"
+                 "X-Judecca-Digest: %s\r\n"
+                 "X-Styx-Pubkey: %s\r\n"
+                 "X-Styx-Sig: %s\r\n",
+                 safe_ver, digest, pub_pk_hex, pub_sig_hex);
+    } else {
+        snprintf(extra, sizeof(extra),
+                 "Content-Type: application/gzip\r\n"
+                 "X-Judecca-Version: %s\r\n"
+                 "X-Judecca-Digest: %s\r\n",
+                 safe_ver, digest);
+    }
 
     PkgHttpResponse resp;
     int hrc = pkg_http_request("PUT", reg_url, req_path, token, extra, tar_buf, tar_len, &resp);

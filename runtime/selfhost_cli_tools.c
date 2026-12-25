@@ -12,7 +12,7 @@
 
 #include <dirent.h>
 
-#define JUDECCA_SELFHOST_VERSION "1.5.2"
+#define JUDECCA_SELFHOST_VERSION "1.6.0"
 
 /* Weak symbols from compiler-self/fir_cli_tools_self.jud */
 extern void judecca_fn_cli_fmt_jds(void) __attribute__((weak));
@@ -278,38 +278,26 @@ static int cmd_check(const char *in_path, int json_mode) {
             orig = vsrc;
             orig_len = vlen;
         }
-        uint8_t *dsrc = NULL;
-        size_t dlen = 0u;
-        FirSurfaceDiag sdiag;
-        if (fir_surface_desugar_jds(in_path, orig, orig_len, &dsrc, &dlen, &sdiag) != 0) {
-            free(orig);
-            cli_emit_err_diag(
-                in_path, json_mode,
-                sdiag.code[0] ? sdiag.code : "E2001",
-                (uint16_t)(sdiag.line > 65535u ? 65535u : (sdiag.line ? sdiag.line : 1u)),
-                (uint16_t)(sdiag.col > 65535u ? 65535u : (sdiag.col ? sdiag.col : 1u)),
-                sdiag.msg[0] ? sdiag.msg : "surface check failed"
-            );
-            return 1;
-        }
-        if (dsrc) {
-            free(orig);
-            orig = dsrc;
-            orig_len = dlen;
-        }
     }
 
     uint8_t *jud = NULL;
     size_t jud_len = 0;
-    if (judecca_fn_surface_normalize_to_jud != NULL && orig_len > 0 && orig_len < 65535) {
-        if (compile_source_bytes(
-                (void *)judecca_fn_surface_normalize_to_jud,
-                orig, orig_len, &jud, &jud_len) != 0 || jud_len == 0) {
-            uint16_t line = 1, col = 1;
-            cli_locate_syntax_error(orig, orig_len, &line, &col);
+    if (judecca_fn_surface_normalize_to_jud != NULL && orig_len > 0) {
+        FirSurfaceDiag sdiag;
+        if (fir_surface_normalize_to_jud_any_size(in_path, orig, orig_len, &jud, &jud_len, &sdiag) != 0 || jud_len == 0) {
+            uint16_t line = (uint16_t)(sdiag.line > 65535u ? 65535u : (sdiag.line ? sdiag.line : 1u));
+            uint16_t col  = (uint16_t)(sdiag.col  > 65535u ? 65535u : (sdiag.col  ? sdiag.col  : 1u));
+            if (line == 1u && col == 1u && !sdiag.msg[0]) {
+                cli_locate_syntax_error(orig, orig_len, &line, &col);
+            }
             free(orig);
             free(jud);
-            cli_emit_err_diag(in_path, json_mode, "E2001", line, col, "surface normalization failed");
+            cli_emit_err_diag(
+                in_path, json_mode,
+                sdiag.code[0] ? sdiag.code : "E2001",
+                line, col,
+                sdiag.msg[0] ? sdiag.msg : "surface normalization failed"
+            );
             return 1;
         }
     } else {

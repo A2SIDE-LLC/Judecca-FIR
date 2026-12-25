@@ -350,6 +350,7 @@ static const char *fir_shield_raw_syscalls_c(void) {
         "#define FIR_SYS_ptrace     101L\n"
         "#define FIR_SYS_prctl      157L\n"
         "#define FIR_SYS_setrlimit  160L\n"
+        "#define FIR_SYS_clock_gettime 228L\n"
         "#define FIR_SYS_exit_group 231L\n"
         "#define FIR_SYS_openat     257L\n"
         "static inline long fir_sys0(long _n) {\n"
@@ -420,9 +421,105 @@ static const char *fir_shield_raw_syscalls_c(void) {
         "static inline long fir_raw_getpid(void) {\n"
         "    return fir_sys0(FIR_SYS_getpid);\n"
         "}\n"
+        "static inline long fir_raw_clock_gettime(long _clk, void *_ts) {\n"
+        "    return fir_sys2(FIR_SYS_clock_gettime, _clk, (long)(uintptr_t)_ts);\n"
+        "}\n"
         "static inline void fir_raw_exit_group(int _code) {\n"
         "    (void)fir_sys1(FIR_SYS_exit_group, (long)_code);\n"
         "    for (;;) { __asm__ volatile(\"ud2\"); }\n"
+        "}\n"
+        "#elif defined(__linux__) && defined(__aarch64__)\n"
+        "#include <errno.h>\n"
+        "#include <unistd.h>\n"
+        "#define FIR_SYS_openat        56L\n"
+        "#define FIR_SYS_close         57L\n"
+        "#define FIR_SYS_read          63L\n"
+        "#define FIR_SYS_exit_group    94L\n"
+        "#define FIR_SYS_clock_gettime 113L\n"
+        "#define FIR_SYS_ptrace        117L\n"
+        "#define FIR_SYS_prctl         167L\n"
+        "#define FIR_SYS_getpid        172L\n"
+        "#define FIR_SYS_wait4         260L\n"
+        "#define FIR_SYS_prlimit64     261L\n"
+        "static inline long fir_sys0(long _n) {\n"
+        "    register long _x8 __asm__(\"x8\") = _n;\n"
+        "    register long _x0 __asm__(\"x0\");\n"
+        "    __asm__ volatile(\"svc #0\" : \"=r\"(_x0) : \"r\"(_x8) : \"memory\", \"cc\");\n"
+        "    return _x0;\n"
+        "}\n"
+        "static inline long fir_sys1(long _n, long _a1) {\n"
+        "    register long _x8 __asm__(\"x8\") = _n;\n"
+        "    register long _x0 __asm__(\"x0\") = _a1;\n"
+        "    __asm__ volatile(\"svc #0\" : \"+r\"(_x0) : \"r\"(_x8) : \"memory\", \"cc\");\n"
+        "    return _x0;\n"
+        "}\n"
+        "static inline long fir_sys2(long _n, long _a1, long _a2) {\n"
+        "    register long _x8 __asm__(\"x8\") = _n;\n"
+        "    register long _x0 __asm__(\"x0\") = _a1;\n"
+        "    register long _x1 __asm__(\"x1\") = _a2;\n"
+        "    __asm__ volatile(\"svc #0\" : \"+r\"(_x0) : \"r\"(_x8), \"r\"(_x1) : \"memory\", \"cc\");\n"
+        "    return _x0;\n"
+        "}\n"
+        "static inline long fir_sys3(long _n, long _a1, long _a2, long _a3) {\n"
+        "    register long _x8 __asm__(\"x8\") = _n;\n"
+        "    register long _x0 __asm__(\"x0\") = _a1;\n"
+        "    register long _x1 __asm__(\"x1\") = _a2;\n"
+        "    register long _x2 __asm__(\"x2\") = _a3;\n"
+        "    __asm__ volatile(\"svc #0\" : \"+r\"(_x0) : \"r\"(_x8), \"r\"(_x1), \"r\"(_x2) : \"memory\", \"cc\");\n"
+        "    return _x0;\n"
+        "}\n"
+        "static inline long fir_sys4(long _n, long _a1, long _a2, long _a3, long _a4) {\n"
+        "    register long _x8 __asm__(\"x8\") = _n;\n"
+        "    register long _x0 __asm__(\"x0\") = _a1;\n"
+        "    register long _x1 __asm__(\"x1\") = _a2;\n"
+        "    register long _x2 __asm__(\"x2\") = _a3;\n"
+        "    register long _x3 __asm__(\"x3\") = _a4;\n"
+        "    __asm__ volatile(\"svc #0\" : \"+r\"(_x0) : \"r\"(_x8), \"r\"(_x1), \"r\"(_x2), \"r\"(_x3) : \"memory\", \"cc\");\n"
+        "    return _x0;\n"
+        "}\n"
+        "static inline long fir_sys5(long _n, long _a1, long _a2, long _a3, long _a4, long _a5) {\n"
+        "    register long _x8 __asm__(\"x8\") = _n;\n"
+        "    register long _x0 __asm__(\"x0\") = _a1;\n"
+        "    register long _x1 __asm__(\"x1\") = _a2;\n"
+        "    register long _x2 __asm__(\"x2\") = _a3;\n"
+        "    register long _x3 __asm__(\"x3\") = _a4;\n"
+        "    register long _x4 __asm__(\"x4\") = _a5;\n"
+        "    __asm__ volatile(\"svc #0\" : \"+r\"(_x0) : \"r\"(_x8), \"r\"(_x1), \"r\"(_x2), \"r\"(_x3), \"r\"(_x4) : \"memory\", \"cc\");\n"
+        "    return _x0;\n"
+        "}\n"
+        "static inline long fir_raw_openat(int _dfd, const char *_p, int _fl, int _md) {\n"
+        "    return fir_sys4(FIR_SYS_openat, (long)_dfd, (long)(uintptr_t)_p, (long)_fl, (long)_md);\n"
+        "}\n"
+        "static inline long fir_raw_read(int _fd, void *_buf, size_t _cnt) {\n"
+        "    return fir_sys3(FIR_SYS_read, (long)_fd, (long)(uintptr_t)_buf, (long)_cnt);\n"
+        "}\n"
+        "static inline long fir_raw_close(int _fd) {\n"
+        "    return fir_sys1(FIR_SYS_close, (long)_fd);\n"
+        "}\n"
+        "static inline long fir_raw_ptrace(long _req, long _pid, long _addr, long _data) {\n"
+        "    return fir_sys4(FIR_SYS_ptrace, _req, _pid, _addr, _data);\n"
+        "}\n"
+        "static inline long fir_raw_prctl(long _opt, long _a2, long _a3, long _a4, long _a5) {\n"
+        "    return fir_sys5(FIR_SYS_prctl, _opt, _a2, _a3, _a4, _a5);\n"
+        "}\n"
+        "static inline long fir_raw_setrlimit(long _res, const void *_rl) {\n"
+        "    return fir_sys4(FIR_SYS_prlimit64, 0L, _res, (long)(uintptr_t)_rl, 0L);\n"
+        "}\n"
+        "static inline long fir_raw_fork(void) {\n"
+        "    pid_t _r = fork(); return (_r < 0) ? -errno : (long)_r;\n"
+        "}\n"
+        "static inline long fir_raw_wait4(long _pid, int *_st, long _opts, void *_ru) {\n"
+        "    return fir_sys4(FIR_SYS_wait4, _pid, (long)(uintptr_t)_st, _opts, (long)(uintptr_t)_ru);\n"
+        "}\n"
+        "static inline long fir_raw_getpid(void) {\n"
+        "    return fir_sys0(FIR_SYS_getpid);\n"
+        "}\n"
+        "static inline long fir_raw_clock_gettime(long _clk, void *_ts) {\n"
+        "    return fir_sys2(FIR_SYS_clock_gettime, _clk, (long)(uintptr_t)_ts);\n"
+        "}\n"
+        "static inline void fir_raw_exit_group(int _code) {\n"
+        "    (void)fir_sys1(FIR_SYS_exit_group, (long)_code);\n"
+        "    for (;;) { __asm__ volatile(\"brk #0\"); }\n"
         "}\n"
         "#elif defined(__linux__)\n"
         "#include <errno.h>\n"
@@ -461,9 +558,17 @@ static const char *fir_shield_raw_syscalls_c(void) {
         "static inline long fir_raw_getpid(void) {\n"
         "    return (long)getpid();\n"
         "}\n"
+        "static inline long fir_raw_clock_gettime(long _clk, void *_ts) {\n"
+        "    long _r = syscall(SYS_clock_gettime, _clk, _ts); return (_r < 0) ? -errno : _r;\n"
+        "}\n"
         "static inline void fir_raw_exit_group(int _code) {\n"
         "    _exit(_code);\n"
         "}\n"
+        "#elif defined(_WIN32)\n"
+        "#ifndef WIN32_LEAN_AND_MEAN\n"
+        "#define WIN32_LEAN_AND_MEAN\n"
+        "#endif\n"
+        "#include <windows.h>\n"
         "#endif\n"
         "#endif\n";
 }
@@ -605,7 +710,7 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "#endif\n";
     size_t pre_len = strlen(top_preamble);
 
-    size_t gb_cap = 24576u;
+    size_t gb_cap = 32768u;
     char *guard_block = (char *)malloc(gb_cap);
     if (!guard_block) {
         free(src);
@@ -679,11 +784,15 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "        if (_c[4] == _bp || _c[4] == _rt) return 0;\n"
         "    }\n"
         "    if (_need_sys) {\n"
+        "#if defined(__linux__) && defined(__x86_64__)\n"
         "        int _found = 0;\n"
         "        for (size_t _i = _off; _i < _off + 256u; _i++) {\n"
         "            if (_c[_i] == 0x0Fu && _c[_i + 1u] == 0x05u) { _found = 1; break; }\n"
         "        }\n"
         "        if (!_found) return 0;\n"
+        "#else\n"
+        "        (void)_off;\n"
+        "#endif\n"
         "    }\n"
         "    return 1;\n"
         "#else\n"
@@ -733,6 +842,11 @@ int fir_shield_emit_guard_c(const char *c_path, uint64_t seed) {
         "        if (_i < _sgot && _sbuf[_i] == '\\n') _i++;\n"
         "    }\n"
         "    return 0;\n"
+        "#elif defined(_WIN32)\n"
+        "    BOOL _rdbg = FALSE;\n"
+        "    if (IsDebuggerPresent()) return 0;\n"
+        "    if (CheckRemoteDebuggerPresent(GetCurrentProcess(), &_rdbg) && _rdbg) return 0;\n"
+        "    return 1;\n"
         "#else\n"
         "    return 1;\n"
         "#endif\n"
@@ -1049,7 +1163,32 @@ enum {
     FPVM_BYTES_SET      = 69, /* pop val, pop idx, pop handle; store & word_mask; push 0 */
     FPVM_BYTES_LEN      = 70, /* pop handle; push len & word_mask */
     FPVM_BYTES_FREE     = 71, /* pop handle; free; push 0 */
-    FPVM_V2_OP_COUNT    = 72  /* slot 72 = end-of-bytecode sentinel; slots 73..127 = decoy traps */
+    /* v1.6.0: First-class signed i64 & IEEE-754 f64 builtins */
+    FPVM_I64_LT         = 72, /* signed (int64_t)a < (int64_t)b */
+    FPVM_I64_LE         = 73, /* signed (int64_t)a <= (int64_t)b */
+    FPVM_I64_GT         = 74, /* signed (int64_t)a > (int64_t)b */
+    FPVM_I64_GE         = 75, /* signed (int64_t)a >= (int64_t)b */
+    FPVM_I64_DIV        = 76, /* safe signed a / b (b==0 -> 0, INT64_MIN/-1 -> INT64_MIN) */
+    FPVM_I64_MOD        = 77, /* safe signed a % b (b==0 -> 0, INT64_MIN%-1 -> 0) */
+    FPVM_I64_SHR        = 78, /* arithmetic shift right (int64_t)a >> (b & 63) */
+    FPVM_F64_ADD        = 79, /* IEEE-754 double a + b */
+    FPVM_F64_SUB        = 80, /* IEEE-754 double a - b */
+    FPVM_F64_MUL        = 81, /* IEEE-754 double a * b */
+    FPVM_F64_DIV        = 82, /* IEEE-754 double a / b */
+    FPVM_F64_NEG        = 83, /* IEEE-754 double -a */
+    FPVM_F64_EQ         = 84, /* IEEE-754 double a == b */
+    FPVM_F64_NE         = 85, /* IEEE-754 double a != b */
+    FPVM_F64_LT         = 86, /* IEEE-754 double a < b */
+    FPVM_F64_LE         = 87, /* IEEE-754 double a <= b */
+    FPVM_F64_GT         = 88, /* IEEE-754 double a > b */
+    FPVM_F64_GE         = 89, /* IEEE-754 double a >= b */
+    FPVM_I64_TO_F64     = 90, /* (double)(int64_t)a -> u64 bits */
+    FPVM_U64_TO_F64     = 91, /* (double)(uint64_t)a -> u64 bits */
+    FPVM_F64_TO_I64     = 92, /* (uint64_t)(int64_t)_fv_u2d(a) */
+    FPVM_F64_TO_U64     = 93, /* (uint64_t)_fv_u2d(a) */
+    FPVM_PRINT_I64      = 94, /* printf("%lld\n", (long long)(int64_t)v); push 0 */
+    FPVM_PRINT_F64      = 95, /* printf("%.6g\n", _fv_u2d(v)); push 0 */
+    FPVM_V2_OP_COUNT    = 96  /* slot 96 = end-of-bytecode sentinel; slots 97..127 = decoy traps */
 };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L

@@ -15,7 +15,7 @@
 <br />
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.5.2"><img alt="Release v1.5.2" src="https://img.shields.io/badge/release-v1.5.2-C41A28?style=flat-square" /></a>
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.6.0"><img alt="Release v1.6.0" src="https://img.shields.io/badge/release-v1.6.0-C41A28?style=flat-square" /></a>
   <img alt="Rust 0%" src="https://img.shields.io/badge/rust-0%25-1E2430?style=flat-square" />
   <img alt="Self-Hosted 865 fn" src="https://img.shields.io/badge/self--host-865%20fn-1E2430?style=flat-square" />
   <img alt="Targets ELF64 & PE64" src="https://img.shields.io/badge/targets-ELF64%20%C2%B7%20PE64%20%C2%B7%20ARM64%20%C2%B7%20Mach--O%20%C2%B7%20WASM-1E2430?style=flat-square" />
@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.5.2">v1.5.2 독립 바이너리</a> ·
+  <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/releases/tag/v1.6.0">v1.6.0 독립 바이너리</a> ·
   <a href="https://github.com/A2SIDE-LLC/Judecca-FIR/wiki/Home-ko">Wiki</a> ·
   <a href="docs/Getting-Started.md">Getting Started</a> ·
   <a href="docs/Variant-Forge.md">Variant Forge (<code>.jvar</code>)</a> ·
@@ -64,7 +64,7 @@
 - [내장 네이티브 컴파일러 스튜디오 (`judeccaFIR gui`)](#내장-네이티브-컴파일러-스튜디오-judeccafir-gui)
 - [입문자용 대화형 TUI 마법사 (`judeccaFIR` / `judeccaFIR wizard`)](#입문자용-대화형-tui-마법사-judeccafir--judeccafir-wizard)
 - [실전 그래픽스 스택 (Vulkan 3D / OpenGL 3D 동등 API / WASM 2D)](#실전-그래픽스-스택-vulkan-3d--opengl-3d-동등-api--wasm-2d)
-- [보안 강화 및 언어 릴리스 (`v1.4.0`–`v1.5.2`)](#보안-강화-및-언어-릴리스-v140v152)
+- [보안 강화 및 언어 릴리스 (`v1.4.0`–`v1.6.0`)](#보안-강화-및-언어-릴리스-v140v160)
 - [하나의 IR, 다섯 가지 상호 호환 문법 티어](#하나의-ir-다섯-가지-상호-호환-문법-티어)
 - [컴파일러 동작 원리 (Rust 0% 파이프라인)](#컴파일러-동작-원리-rust-0-파이프라인)
 - [직접 검증해 보기 (Rust 불필요)](#직접-검증해-보기-rust-불필요)
@@ -78,9 +78,9 @@
 
 ## Judecca FIR란 무엇인가
 
-**Judecca FIR**는 완성도 높은 `.jds` 표층 언어(제로 오버헤드 SROA 기반 `struct`/`impl`, `enum`/`match`, 스택 고정 크기 배열 `N <= 64` 및 내장 `bytes_*_u16` 동적 버퍼, 진정한 단락 평가 `&&`/`||`, `assert`, 타입 인식 `print`, 엄격한 `E3001`/`E3002` 및 `file:line:col` 진단), **Judecca Variant Forge(`.jvar`)**, 선택적 함수 가상화(`--fir-only` / `--fir-exclude`), 시드 기반 분리 빌드, 사용자별 구조 고유 컴파일러 단조(`--forge-seed`), 5티어 문법, 그리고 3단계 정직한 보안 아키텍처를 중심으로 설계한 독립형 셀프 호스팅 시스템 프로그래밍 언어(`v1.5.2`, **컴파일러 코어 Rust 0% · LLVM 미사용**)입니다. *(참고: 네이티브 Linux `--fir` 및 `--with-stdlib` 빌드는 코드를 임시 C 파일(`0600`)로 내려보낸 뒤 시스템 `cc`(GCC, Clang 등)로 컴파일·링크합니다.)*
+**Judecca FIR**는 완성도 높은 `.jds` 표층 언어(부호 없는 `word u64`/`u8`와 100% 호환되는 일급 부호 있는 `i64` 및 `libm` 미의존 IEEE-754 `f64`, 제로 오버헤드 SROA 기반 `struct`/`impl`, `enum`/`match`, 스택 배열 `N <= 64` + 최대 `65,536` 대형 경계 검사 버퍼 및 내장 `bytes_*_u16`, 멀티파일 상대 경로 `import` 및 65KB 초과 분할 정규화, 진정한 단락 평가 `&&`/`||`, `assert`, 타입 인식 `print`, 엄격한 `E3001`/`E3002` 및 `file:line:col` 진단), **Judecca Variant Forge(`.jvar`)**, 내장 **RFC 8032 Ed25519 릴리스 서명**(`sig-keygen`/`sig-sign`/`sig-verify`), 강화된 **`styx` 패키지 매니저**, 실제 실행 가능한 크로스 타깃(**Windows x86-64 PE32+ `.exe`** & **Linux AArch64 ELF64**), 경계 방어 도구(**`security-audit`**, **`--enclave-probe-limit`**, **`--anti-step`**), 선택적 함수 가상화(`--fir-only` / `--fir-exclude`), 시드 기반 분리 빌드, 사용자별 구조 고유 컴파일러 단조(`--forge-seed`), 5티어 문법, 그리고 3단계 정직한 보안 아키텍처를 중심으로 설계한 독립형 셀프 호스팅 시스템 프로그래밍 언어(`v1.6.0`, **컴파일러 코어 Rust 0% · LLVM 미사용**)입니다. *(참고: 네이티브 Linux `--fir` 및 `--with-stdlib` 빌드는 코드를 임시 C 파일(`0600`)로 내려보낸 뒤 시스템 `cc`(GCC, Clang 등)로 컴파일·링크하며, 실제 `windows-x86_64` 및 `aarch64-linux` 크로스 빌드는 설치된 `x86_64-w64-mingw32-gcc` / `aarch64-linux-gnu-gcc`를 자동 호출합니다.)*
 
-> **작성자에게는 쾌적하고 빠른 속도 — 표현력 높은 `.jds`(`v1.5.2` 제로 오버헤드 SROA `struct`/`impl`, `enum`/`match`, 고정 배열 `N <= 64` + 내장 `bytes_*_u16`, 단락 평가 `&&`/`||`, `assert(cond)`, 타입 인식 `print`, 엄격한 `file:line:col` + `E3001`/`E3002` 진단)로 편하게 개발하고, Variant Forge(Mode A 드롭인 `.jds` 컴파일러·VM 변형 및 Mode B 독립 파생 언어 생성)로 오픈소스의 "무료 설계도" 약점을 없애며, 핫 루프와 헬퍼 호출이 많은 연산도 빠르게 유지하면서(`v1.5.1` 경계 래핑 동형 핫 ALU · 산술 슈퍼-옵코드 · 선택적 `--fir-only`/`--fir-exclude`, 여기에 `v1.5.2` `--vm-fast` 보호 리프 헬퍼 인라이닝 및 `#0`번째 호출 봉인 키 스케줄 캐시 추가) 위협 모델에 맞춰 3개 보안 티어를 선택합니다: Tier 1 오프라인 Poly-VM v4 + MBA v2 + 단방향 상수 비교, Tier 2 워터마크 임시 스트리밍 V5(`FBN5` Poly-VM PIC / `FWM5` X25519 WASM, 128비트 Tardos 공모 저항 워터마킹 & `firl-trace-watermark`) & `FIR3`, Tier 3 네이티브·WASM 서버 측 `--fir-enclave` RPC.**
+> **작성자에게는 쾌적하고 빠른 속도 — 표현력 높은 `.jds`(`v1.6.0` 일급 부호 있는 `i64` 및 `libm` 미의존 IEEE-754 `f64`, `--with-stdlib` 없이 동작하는 최대 `65,536` 대형 고정 배열, 멀티파일 상대 경로 `import` 및 65KB 초과 표층 지원, 제로 오버헤드 SROA `struct`/`impl`, `enum`/`match`, 내장 `bytes_*_u16`, 단락 평가 `&&`/`||`, `assert(cond)`, 타입 인식 `print`, 엄격한 `file:line:col` + `E3001`/`E3002` 진단)로 편하게 개발하고, 제로 의존성 내장 Ed25519(`sig-keygen`/`sig-sign`/`sig-verify`)로 릴리스에 서명하며, 실제 실행 가능한 Windows `.exe`와 Linux ARM64 바이너리를 크로스 컴파일하고, Variant Forge(Mode A 드롭인 `.jds` 컴파일러·VM 변형 및 Mode B 독립 파생 언어 생성)로 오픈소스의 "무료 설계도" 약점을 없애며, 핫 루프와 헬퍼 호출이 많은 연산도 빠르게 유지하면서(`v1.5.1` 경계 래핑 동형 핫 ALU · 산술 슈퍼-옵코드 · 선택적 `--fir-only`/`--fir-exclude`, `v1.5.2` `--vm-fast` 보호 리프 헬퍼 인라이닝 및 `#0`번째 호출 봉인 키 스케줄 캐시), 경계 방어 도구(`security-audit` / `--strict-secret-entropy`, `--enclave-probe-limit`, 옵트인 `--anti-step`)와 위협 모델에 맞는 3개 보안 티어를 선택합니다: Tier 1 오프라인 Poly-VM v4 + MBA v2 + 단방향 상수 비교, Tier 2 워터마크 임시 스트리밍 V5(`FBN5` Poly-VM PIC / `FWM5` X25519 WASM, 128비트 Tardos 공모 저항 워터마킹 & `firl-trace-watermark`) & `FIR3`, Tier 3 네이티브·WASM 서버 측 `--fir-enclave` RPC.**
 
 대부분의 툴체인은 고통스러운 트레이드오프 중 한쪽을 선택하도록 강요합니다.
 
@@ -88,7 +88,7 @@
 |---|---|---|---|
 | **일반 컴파일러** (C / Rust / Go) | 쾌적함 | 네이티브 기준선 | 누구나 소스를 복사하거나 직접 디스어셈블 가능 |
 | **외부 패커 / 난독화 도구** | 불편함 | 느림 · 비대함 | 고정 스텁이나 동일 패턴이 모든 사용자 바이너리에 적용됨 |
-| **Judecca FIR (`v1.5.2`)** | **실전 Rust풍 `.jds`(`struct`/`impl` SROA · `enum`/`match` · 배열 `N <= 64` · `bytes_*_u16` · 엄격 `E3001`/`E3002`), AI용 `.jai`, 또는 나만의 `.jvar` 파생 방언** | **경계 래핑 동형 핫 ALU(약 2.5× 변형 루프 부하 해소), 산술 슈퍼-옵코드(`MUL_IMM`, `ADD_IMM_S`, `MOD_IMM`) + 분기 없는 고속 경로, 옵트인 `--vm-fast` 사전 디코드 직접 스레디드 VM(`v1.5.2` 보호 리프 헬퍼 인라이닝 및 `#0`번째 호출 봉인 키 스케줄 캐시 포함), 선택적 `--fir-only`/`--fir-exclude`(핫 루프는 순수 네이티브 C 속도 + 비밀 함수만 전체 Poly-VM) / `233 B` WASM 디코이** | **Variant Forge(`.jvar` Mode A + Mode B: 4종 VM 토폴로지 `T0`–`T3`, 4..8단계 합성 인코딩 대수 `wrap_chain`, 3종 단방향 해시 패밀리 + 2..8회 커스텀 믹스 라운드, 4종 바이트코드 프레이밍, 커스텀 와이어·컨테이너 매직 및 출력 바이너리 내 `Judecca`/`FIR` 문자열 `0`개 — 오픈소스를 클로즈드소스 블라인드 역공학 수준으로 끌어올림) + `--forge-seed` + 시드별 `.j9` 디코이 + 정직한 3티어: Tier 1 오프라인 Poly-VM v4 + MBA v2(`--fir`, 선택 `--wrap-every-op`), Tier 2 키 제로 `FIR3`/워터마크 스트리밍 V5(`FBN5`/`FWM5`, X25519 + 128비트 Tardos 공모 저항 워터마킹), Tier 3 네이티브·WASM `--fir-enclave`(클라이언트 내 비밀 로직 `0 B`)** |
+| **Judecca FIR (`v1.6.0`)** | **실전 Rust풍 `.jds`(`i64` · `libm` 미의존 `f64` · `struct`/`impl` SROA · `enum`/`match` · 최대 `65,536` 배열 · 멀티파일 `import` · 65KB 초과 지원 · `bytes_*_u16` · 엄격 `E3001`/`E3002`), AI용 `.jai`, 또는 나만의 `.jvar` 파생 방언** | **경계 래핑 동형 핫 ALU(약 2.5× 변형 루프 부하 해소), 산술 슈퍼-옵코드(`MUL_IMM`, `ADD_IMM_S`, `MOD_IMM`) + 분기 없는 고속 경로, 옵트인 `--vm-fast` 사전 디코드 직접 스레디드 VM(`v1.5.2` 보호 리프 헬퍼 인라이닝 및 `#0`번째 호출 봉인 키 스케줄 캐시 포함), 선택적 `--fir-only`/`--fir-exclude`(핫 루프는 순수 네이티브 C 속도 + 비밀 함수만 전체 Poly-VM) / `233 B` WASM 디코이** | **Variant Forge(`.jvar` Mode A + Mode B: 4종 VM 토폴로지 `T0`–`T3`, 4..8단계 합성 인코딩 대수 `wrap_chain`, 3종 단방향 해시 패밀리 + 2..8회 커스텀 믹스 라운드, 4종 바이트코드 프레이밍, 커스텀 와이어·컨테이너 매직 및 출력 바이너리 내 `Judecca`/`FIR` 문자열 `0`개 — 오픈소스를 클로즈드소스 블라인드 역공학 수준으로 끌어올림) + `--forge-seed` + 시드별 `.j9` 디코이 + `v1.6.0` Ed25519 릴리스 서명 · `security-audit` · `--enclave-probe-limit` · 옵트인 `--anti-step` + 정직한 3티어: Tier 1 오프라인 Poly-VM v4 + MBA v2(`--fir`, 선택 `--wrap-every-op`, `--anti-step`), Tier 2 키 제로 `FIR3`/워터마크 스트리밍 V5(`FBN5`/`FWM5`, X25519 + 128비트 Tardos 공모 저항 워터마킹), Tier 3 네이티브·WASM `--fir-enclave`(클라이언트 내 비밀 로직 `0 B`)** |
 
 ---
 
@@ -114,11 +114,11 @@
 
 1. **F — Forge (`FIRF1`, Personal Forge, `--forge-seed` & Variant Forge)**
    - **재현 가능한 공식 릴리스**: `--forge-seed`나 `--variant` 없이 빌드한 공식 릴리스 바이너리는 누구나 공개 SHA-256 해시를 검증할 수 있도록 **모든 사용자에게 100% 비트 동일(`B1 == B2`)** 상태를 유지합니다.
-   - **Judecca Variant Forge (`.jvar` Mode A + Mode B, `v1.5.0` 도입 · `v1.5.1`–`v1.5.2` 고속화)**: 사용자 각자가 비공개 `0600` 선언형 `.jvar` 청사진(`variant-init`, 셸 실행 없음·C 코드 주입 없음)으로 자신만의 고유한 컴파일러·VM·파생 언어를 생성할 수 있게 해 오픈소스의 "무료 설계도" 약점을 없애고 **클로즈드소스 블라인드 역공학 수준**까지 난이도를 끌어올립니다(해당 `.jvar`에 대해서도 `B1 == B2` 고정점 재현성을 검증합니다).
+   - **Judecca Variant Forge (`.jvar` Mode A + Mode B, `v1.5.0` 도입 · `v1.5.1`–`v1.6.0` 고속화)**: 사용자 각자가 비공개 `0600` 선언형 `.jvar` 청사진(`variant-init`, 셸 실행 없음·C 코드 주입 없음)으로 자신만의 고유한 컴파일러·VM·파생 언어를 생성할 수 있게 해 오픈소스의 "무료 설계도" 약점을 없애고 **클로즈드소스 블라인드 역공학 수준**까지 난이도를 끌어올립니다(해당 `.jvar`에 대해서도 `B1 == B2` 고정점 재현성을 검증합니다).
      - **Mode A (드롭인 `.jds` 보안 변형)**: `judeccaFIR selfc build-standalone ./my_compiler --variant my_secret.jvar`는 기존 `.jds`/`.jjs` 소스 호환성을 100% 유지하면서 **4종 VM 디스패치 토폴로지**(`T0` computed-goto, `T1` 난독화 아핀 switch 상태 머신, `T2` 2단계 분할 테이블 스레디드 디스패치, `T3` TOS 레지스터 캐시 하이브리드 VM — 모두 슈퍼-옵코드·VM 내부 인코딩 자기 재귀·아웃오브라인 콜드 `_fv_guard_*` 유지), **4..8단계 합성 인코딩 대수**(`wrap_chain`: `rotl`, `rotr`, `add`, `xor`, `odd-mul`, `xorshift`, `bswap`, `half-feistel` 조합 및 자동 수학적 역변환 — `v1.5.1`에서는 바이트코드 상수·진입/반환 ABI·비교 피연산자·함수 간 경계에 `wrap_chain`을 유지하면서 핫 스택/로컬 ALU는 동형 아핀 `E(v)` 상태로 처리해 약 2.5× 변형 루프 부하를 없앴으며, `--wrap-every-op`로 모든 ALU 래핑 복원 가능), **3종 암호학적 단방향 해시 패밀리 + 2..8회 커스텀 `.jvar` 믹스 라운드**(`H0` 64라운드 Custom-IV SHA-256, `H1` 12라운드 Custom-IV BLAKE2s-256, `H2` 20라운드 Custom-IV ChaCha/ARX Davies-Meyer — 128비트 다이제스트, 표준 암호 상수 제로), **4종 바이트코드 프레이밍 모드(`bc_framing` `0..3`)**, 그리고 `FBN5`/`FWM5`/`FIR3`/`.j9` 도메인을 대체하는 **커스텀 와이어·컨테이너 매직 + 헤더 필드 순열(`hdr_perm` `0..5`)**을 구워 넣어 변형 출력 바이너리에 `Judecca`/`FIR` 문자열이 **`0`개**만 남도록 만듭니다.
      - **Mode B (완전 파생 언어 / 방언 생성)**: `judeccaFIR spawn-variant --variant my_secret.jvar --name nova --ext .nv --dialect auto --out-dir ./nova-lang`은 독립형 `B1 == B2` 셀프 호스팅 파생 컴파일러(`libc.so.6` 단일 의존성) + 독립 자가 재빌드 소스 트리(`./nova-lang/src/`) + 스타터 예제(`hello.nv`) + 주석·문자열 인식 마이그레이터(`./nova-lang/nova migrate app.jds -o app.nv [--reverse]`)를 한 번에 생성합니다. 렉서 단계 키워드 매핑(`strict_dialect = 1` 기본값으로 순정 `.jds` 거부, `--compat-jds` 선택 지원) 덕분에 네이티브, Poly-VM, WASM, Tier 2 Tardos 스트리밍, Tier 3 엔클레이브, OpenGL/Vulkan, LSP, TUI, 네이티브 스튜디오 GUI가 모두 파생 언어 그대로 동작합니다.
      - *정직한 보안 경계:* Variant Forge는 공개 소스 설계도에서 비롯되는 공격자 이점을 없애 클로즈드소스 블라인드 역공학 수준으로 난이도를 높이지만, 공격자 CPU 위에서의 로컬 RAM 동적 분석과 초소형 도메인(8비트, 예: `u8 == 173`) 전수 탐색은 여전히 물리적·암호학적 한계로 남습니다. 유출 추적이나 클라이언트 RAM 내 비밀 로직 차단이 필요하면 **Tier 2 128비트 Tardos 공모 저항 워터마킹**과 **Tier 3 `--fir-enclave`**를 함께 사용하세요. 자세한 내용은 [Judecca Variant Forge](docs/Variant-Forge.md)를 참고하세요.
-   - **구조 고유 비공개 컴파일러 (`v1.4.12`–`v1.5.2` `--forge-seed` 절차적 파이프라인 합성)**: `judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]`로 나만의 `my_judeccaFIR`를 단조하면 컴파일 시점 구조 프로파일이 바이너리에 직접 구워집니다(해당 시드에 대해서도 `B1 == B2` 고정점 재현성을 검증합니다). 절차적 파이프라인 합성은 **6종 전단사 프리미티브**(`rotl`, `xor`, `add`, 자기역원 `x^=(x>>S)`, `bswap64`, 정확한 역원이 있는 홀수 `mul`)로 조합한 **4단계 가역 스택 래퍼(`WRAP`/`UNWRAP`)**, **`_fv_owh128` 128비트 Custom-IV SHA-256 단방향 상수 비교용 고유 IV 및 마스킹 라운드 상수**(표준 SHA-256 시그니처 제로), 그리고 **시드별로 달라지는 슈퍼-옵코드 마스크 및 피연산자 배치**를 컴파일 시점에 합성합니다(바이트코드 스트림 복호화 `F0`–`F3`, MBA 대수 항등식 `F0`–`F3`, `g_fir_ok_seal` 유도 수식 + 직접 시스템콜 안티디버그 검사 순열 `P0`–`P5`, WASM 상수 분할 `F0`–`F2`, 그리고 **`.j9` / `forge-bind` 컴파일러 도메인 바인딩**도 함께 적용 — `my_judeccaFIR`로 봉인한 `.j9`는 `.j9`와 `--seed`가 모두 유출돼도 `my_judeccaFIR`에서만 해제되고 공식 `judeccaFIR`나 다른 단조 컴파일러에서는 조용히 디코이 실행; `--standard-domain`으로 해제 가능). `--version`은 비밀이 아닌 공개 Forge 지문(`judeccaFIR 1.5.2 (forge=<8-hex>, synth=W4H128, ...)`)을 표시합니다. 단조한 `my_judeccaFIR`나 `--variant` 바이너리에는 구조 상수가 내장되므로 **비공개 빌드 도구**로 관리하고 배포하지 마세요.
+   - **구조 고유 비공개 컴파일러 (`v1.4.12`–`v1.6.0` `--forge-seed` 절차적 파이프라인 합성)**: `judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed <64-hex|auto> [--key-out <path>]`로 나만의 `my_judeccaFIR`를 단조하면 컴파일 시점 구조 프로파일이 바이너리에 직접 구워집니다(해당 시드에 대해서도 `B1 == B2` 고정점 재현성을 검증합니다). 절차적 파이프라인 합성은 **6종 전단사 프리미티브**(`rotl`, `xor`, `add`, 자기역원 `x^=(x>>S)`, `bswap64`, 정확한 역원이 있는 홀수 `mul`)로 조합한 **4단계 가역 스택 래퍼(`WRAP`/`UNWRAP`)**, **`_fv_owh128` 128비트 Custom-IV SHA-256 단방향 상수 비교용 고유 IV 및 마스킹 라운드 상수**(표준 SHA-256 시그니처 제로), 그리고 **시드별로 달라지는 슈퍼-옵코드 마스크 및 피연산자 배치**를 컴파일 시점에 합성합니다(바이트코드 스트림 복호화 `F0`–`F3`, MBA 대수 항등식 `F0`–`F3`, `g_fir_ok_seal` 유도 수식 + 직접 시스템콜 안티디버그 검사 순열 `P0`–`P5`, WASM 상수 분할 `F0`–`F2`, 그리고 **`.j9` / `forge-bind` 컴파일러 도메인 바인딩**도 함께 적용 — `my_judeccaFIR`로 봉인한 `.j9`는 `.j9`와 `--seed`가 모두 유출돼도 `my_judeccaFIR`에서만 해제되고 공식 `judeccaFIR`나 다른 단조 컴파일러에서는 조용히 디코이 실행; `--standard-domain`으로 해제 가능). `--version`은 비밀이 아닌 공개 Forge 지문(`judeccaFIR 1.6.0 (forge=<8-hex>, synth=W4H128, ...)`)을 표시합니다. 단조한 `my_judeccaFIR`나 `--variant` 바이너리에는 구조 상수가 내장되므로 **비공개 빌드 도구**로 관리하고 배포하지 마세요.
    - `forge-seal`(`v1.4.3`부터 FNV-1a 대신 **키 기반 HMAC-SHA256** 논스 사용)로 소스코드를 봉인하면 실제 로직은 **Speck128-CTR + 64-bit MAC**으로 암호화되어 비가시 Unicode 이체자 선택기(`U+FE00..U+FE0F`) 내부에 숨겨지고, 겉면에는 완전히 유효하고 실행 가능한 **디코이 프로그램**이 평문으로 놓입니다.
    - **올바른 시드(도메인 바인딩 시에는 일치하는 단조 컴파일러 포함)가 있으면** `build`와 `run`이 `.j9`를 자동으로 해제하고 MAC을 검증해 조용히 실제 코드(`77`)를 실행합니다. **시드나 컴파일러가 맞지 않으면** 크래시나 경고 없이 조용히 디코이(`13`)를 빌드·실행합니다.
 2. **I — Isolated (3단계 정직한 보안 티어)**
@@ -156,8 +156,8 @@ Judecca FIR는 세 가지 집요한 엔지니어링 질문에서 출발했습니
 </p>
 
 ```bash
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.5.2/judeccaFIR-v1.5.2-linux-x86_64.tar.gz
-tar -xzf judeccaFIR-v1.5.2-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.6.0/judeccaFIR-v1.6.0-linux-x86_64.tar.gz
+tar -xzf judeccaFIR-v1.6.0-linux-x86_64.tar.gz
 make galaga
 ./galaga
 ```
@@ -170,7 +170,7 @@ make galaga
 
 | 탭 | 주요 기능 |
 |---|---|
-| **Workspace** | 편집 가능한 코드 에디터(`Ctrl+S` 저장, `Ctrl+B` 빌드, `Ctrl+R` 실행), 타깃 선택(`linux-x86_64`, `wasm32`는 런타임 검증 완료; `windows-x86_64`, `aarch64-linux`, `aarch64-macos`는 실험적/스텁 컨테이너 출력), 세부 보안 토글 |
+| **Workspace** | 편집 가능한 코드 에디터(`Ctrl+S` 저장, `Ctrl+B` 빌드, `Ctrl+R` 실행), 타깃 선택(`linux-x86_64`·`wasm32`, 그리고 MinGW/AArch64 GCC 설치 시 실제 실행 가능한 `windows-x86_64`·`aarch64-linux` 크로스 컴파일; `aarch64-macos`는 실험적/스텁 컨테이너 출력), 세부 보안 토글 |
 | **Templates** | `.jds`, `.jjs`, 보호 빌드용 시작 템플릿 |
 | **Live 2FA Approvals** | 보호된 실행 요청을 처리하는 로컬 GUI 전용 승인·거부 큐 |
 | **OTP Auth & QR** | 오프라인 TOTP 등록용 QR 코드와 실시간 6자리 검증기 |
@@ -232,7 +232,7 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
 
 ---
 
-## 보안 강화 및 언어 릴리스 (`v1.4.0`–`v1.5.2`)
+## 보안 강화 및 언어 릴리스 (`v1.4.0`–`v1.6.0`)
 
 - **로컬 GUI 전용 2FA 승인**: 승인은 네이티브 스튜디오의 로컬 버튼 클릭으로만 가능하며, HTTP `/approve`와 `/deny` 엔드포인트는 비활성화(`403`)됩니다.
 - **요청 & CSRF 보호**: 로컬 스튜디오 엔드포인트에서 엄격한 `Host` / `Origin` 허용 목록, `Sec-Fetch-Site` 차단, CSRF 방어를 적용합니다.
@@ -325,6 +325,20 @@ env JUDECCA_VK_DUMP_PPM=/tmp/vk3d_showcase.ppm ./vk3d_showcase
     - **엄격한 호출 인자 개수 검사 (`E3001`)**: `fn add(a, b)`에 `add(1)`을 호출하는 등 인자 수 불일치를 `check`와 `build` 양쪽에서 잡아냅니다.
     - **엄격한 렉시컬 스코프 미정의 변수 검사 (`E3002`)**: C 코드젠 단계로 넘어가기 전에 `check`에서 `nope` 같은 미정의 식별자를 즉시 보고합니다.
   - **`--vm-fast` 보호 리프 헬퍼 인라이닝 및 봉인 키 스케줄 캐시**: 작고 순수한 보호 헬퍼 함수를 암호화된 Poly-VM 바이트코드 안의 보호 호출자로 자동 융합하고 `#0`번째 호출에서 함수별 아핀 키를 봉인 캐싱해, 함수를 제외하거나 보호를 약화하지 않고도 고정소수점 망델브로 집합 같은 헬퍼 집약 워크로드를 전체 `--fir --vm-fast` 상태에서 크게 가속합니다.
+- **`v1.6.0` `.jds` 언어 대폭 강화(`i64`/`f64`, 대형 배열, 멀티파일 `import`, 65KB 초과 지원) · 내장 Ed25519 서명 · `styx` 강화 · 실제 Windows/ARM64 크로스 타깃 및 경계 방어 도구**:
+  - **`.jds` 언어 대폭 강화**:
+    - **일급 부호 있는 `i64` & `libm` 미의존 IEEE-754 `f64`**: 부호 있는 `i64`(`let x: i64 = -42;`, 부호 있는 `< <= > >= / % >>`, `print(x)`가 `-42` 출력, 안전한 0 나눗셈·나머지 `0` 반환 및 UB 없는 `INT64_MIN` 처리)와 IEEE-754 `f64`(`let pi: f64 = 3.14;`, `+ - * / == != < <= > >=`, 단항 `-`, `f64()` / `i64()` / `u64()` 캐스트, `print(pi)`가 `3.14` 출력, **`libm` 의존성 제로**)를 지원하며, 기존 부호 없는 `word u64` / `u8`과 100% 하위 호환됩니다.
+    - **대형 고정 크기 배열 (`N > 64`, 최대 `65,536`)**: `[0; 1024]`, `[0.0; 4096]`은 `--with-stdlib` 없이도 독립형 경계 검사 버퍼로 자동 내려가며, `N <= 64`는 기존 제로 힙 스칼라 SROA를 유지합니다.
+    - **멀티파일 `import "rel/path.jds";` 및 65KB 초과 표층 지원**: 경로 이탈 및 순환 참조 차단, 다이아몬드 중복 제거를 포함한 상대 경로 모듈 임포트와 분할 표층 정규화를 도입해 기존 65,534바이트 단일 파일 표층 상한을 해소했습니다.
+  - **운영, 내장 Ed25519 릴리스 서명, `styx` 강화 및 실제 크로스 타깃**:
+    - **내장 RFC 8032 Ed25519 서명 (`sig-keygen`, `sig-sign`, `sig-verify`)**: `libc.so.6` 단일 의존성으로 동작하는 제로 의존성 릴리스·아티팩트 서명 도구입니다. 릴리스 타르볼과 `SHA256SUMS.txt`는 `judeccaFIR sig-verify`로 검증할 수 있는 `.sig` 서명 파일과 함께 배포됩니다.
+    - **`styx` 보안 강화 (H8 + 멀티 IP 공정성)**: `--pin-pubkey`, `--pin-sha256`, `--require-pinned-key`(`STYX_REQUIRE_PINNED=1`), Ed25519 레지스트리 서명 검증, `~/.styx/trusted_keys` TOFU 불일치 시 페일 클로즈(`E5032`)를 추가하고, `styx serve`에 128 클라이언트 상한, `/24` 서브넷 상한, slow-header 축출을 적용했습니다.
+    - **실제 실행 가능한 크로스 타깃 (`--target windows-x86_64` & `--target aarch64-linux`)**: `x86_64-w64-mingw32-gcc`(또는 `FIR_CC_WINDOWS`)로 실제 실행 가능한 Windows x86-64 PE32+ `.exe`를 자동 크로스 컴파일하며(`--fir --shield=max`에서 Win32 `IsDebuggerPresent` / `CheckRemoteDebuggerPresent` + `FNV-1a` 무결성 포함), `aarch64-linux-gnu-gcc`(또는 `FIR_CC_AARCH64`)로 실제 Linux AArch64 ELF64를 자동 컴파일합니다. 크로스 컴파일러가 없으면 설치 안내와 함께 페일 클로즈로 중단합니다(스텁 컨테이너가 필요할 때를 위해 `--allow-experimental-stub`은 유지되며, `aarch64-macos`는 실험적/스텁 상태 유지).
+  - **경계 방어 도구**:
+    - **`judeccaFIR security-audit <file.jds> [--json]` & `--strict-secret-entropy`**: Tier 1 오프라인 빌드에서 `<= 16비트` 저엔트로피 비밀 상수 비교를 정적 탐지(`W4001` / `E4001`)해 `>= 64비트` 비밀 값 또는 Tier 3 `--fir-enclave` 전환을 권고합니다.
+    - **Tier 3 엔클레이브 적응형 탐색 잠금 (`--enclave-probe-limit N`, 기본 `32`/60초)**: 고유 인자 열거 스윕(예: 8비트 `0..255` 오라클 스크래핑)을 감지해 정상 반복 호출에는 영향을 주지 않으면서 점진적 임시 잠금(`ERR_PROBE_LOCKOUT` / HTTP `429`)을 적용합니다.
+    - **옵트인 타이밍 이상 안티스텝 가드 (`--anti-step` / `FIR_ANTI_STEP=1`)**: 콜드 `_fv_guard_*` 내부의 단조 시계 검사(Linux 직접 시스템콜 `228` / Win32 `QPC`)로 단일 스텝 디버깅이나 무거운 에뮬레이션 지연(`> 250 ms`)을 감지하면 조용히 `g_fir_ok_seal`을 오염시킵니다.
+    - **정직한 보안 경계**: `--anti-step`, `security-audit`, `--enclave-probe-limit`는 동적 스텝 추적, 저엔트로피 실수, 오라클 스크래핑에 대한 방어를 강화하지만, 로컬 RAM의 물리적 한계나 초소형 도메인의 오프라인 전수 탐색 수학을 깬다고 주장하지 않습니다.
 
 ---
 
@@ -350,8 +364,8 @@ flowchart LR
   F -->|"본인 시드"| S["2. 5-Tier 정규화 & IR<br/>fir_surface_5tier.jud<br/>619 코어 함수"]
   F -->|"타인 시드"| D["가짜 미끼 침묵 실행<br/>(에러 없음)"]
   S --> B1["Linux ELF64<br/>object.jud"]
-  S --> B2["Windows PE32+ .exe<br/>fir_pe_self.jud (실험적)"]
-  S --> B3["3티어 보안 & Variant Forge (v1.5.2)<br/>Poly-VM v4 (T0–T3 · 선택적 가상화 · --vm-fast) · Stream V5 · Enclave"]
+  S --> B2["실제 크로스 타깃 (v1.6.0)<br/>Win64 PE32+ (.exe) · AArch64 ELF64"]
+  S --> B3["3티어 보안 & Variant Forge (v1.6.0)<br/>Poly-VM v4 (T0–T3 · 선택적 가상화 · --vm-fast · --anti-step) · Stream V5 · Enclave"]
   S --> B4["Stdlib 24 호스트콜<br/>f64 · FS · TCP · GUI"]
 ```
 
@@ -359,15 +373,18 @@ flowchart LR
 
 ## 직접 검증해 보기 (Rust 불필요)
 
-### 1. `v1.5.2` 독립형 컴파일러 다운로드 (`libc.so.6`만 의존)
+### 1. `v1.6.0` 독립형 컴파일러 다운로드 및 서명 검증 (`libc.so.6`만 의존)
 ```bash
 git clone https://github.com/A2SIDE-LLC/Judecca-FIR.git
 cd Judecca-FIR
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.5.2/judeccaFIR-v1.5.2-linux-x86_64.tar.gz
-curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.5.2/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.6.0/judeccaFIR-v1.6.0-linux-x86_64.tar.gz
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.6.0/SHA256SUMS.txt
+curl -LO https://github.com/A2SIDE-LLC/Judecca-FIR/releases/download/v1.6.0/SHA256SUMS.txt.sig
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf judeccaFIR-v1.5.2-linux-x86_64.tar.gz
-./judeccaFIR --version   # -> judeccaFIR 1.5.2
+tar -xzf judeccaFIR-v1.6.0-linux-x86_64.tar.gz
+./judeccaFIR --version   # -> judeccaFIR 1.6.0
+# 선택: 공개 Ed25519 키로 릴리스 서명 검증
+./judeccaFIR sig-verify SHA256SUMS.txt SHA256SUMS.txt.sig <release-pubkey-hex>
 ```
 
 ### 2. 비공개 변형 생성 (`.jvar` Mode A / Mode B), 단조 (`--forge-seed`) 및 Personal Forge 격리 검증
@@ -385,7 +402,7 @@ tar -xzf judeccaFIR-v1.5.2-linux-x86_64.tar.gz
 # 또는 경량 --forge-seed 절차적 합성 사용 (※ ./my_judeccaFIR는 외부 배포 금지)
 ./judeccaFIR selfc build-standalone ./my_judeccaFIR --forge-seed auto --key-out my_forge.seed
 ./my_judeccaFIR --version
-# -> judeccaFIR 1.5.2 (forge=<8-hex>, synth=W4H128, ...)
+# -> judeccaFIR 1.6.0 (forge=<8-hex>, synth=W4H128, ...)
 
 printf '%%u8;\n:main<> -> word { 77; };\n' > /tmp/real.jud
 printf '%%u8;\n:main<> -> word { 13; };\n' > /tmp/decoy.jud
@@ -405,7 +422,9 @@ SEED_B="$(printf '%064d' 0 | tr '0' '2')"
 ./judeccaFIR build app.jds --fir --shield=max --seed "$SEED_A" -o app_tier1_max
 ./judeccaFIR build examples/galaga.jds --with-stdlib --fir -o galaga_tier1
 
-# Tier 1 (v1.5.1–v1.5.2) — 선택적 가상화 · 옵트인 --vm-fast (v1.5.2 리프 헬퍼 인라이닝 & 봉인 키 캐시 포함) · --wrap-every-op
+# Tier 1 (v1.5.1–v1.6.0) — 선택적 가상화 · --vm-fast · --wrap-every-op · --anti-step & security-audit
+./judeccaFIR security-audit app.jds [--json]
+./judeccaFIR build app.jds --fir --strict-secret-entropy --anti-step -o app_hardened
 ./judeccaFIR build app.jds --fir --fir-only check_license,verify_key -o app_selective
 ./judeccaFIR build app.jds --fir --fir-exclude render_frame,physics_step -o app_fast_render
 ./judeccaFIR build app.jds --fir --vm-fast -o app_vm_fast
@@ -430,15 +449,18 @@ FIR_USER_TOKEN="<user-token>" ./app_leased
 ./judeccaFIR build app.jds --fir-enclave --key-out enclave.key -o app_enclave
 ./judeccaFIR build examples/web_demo.jjs --target wasm32 --fir-enclave --web-out dist_enclave
 
-# Linux에서 Windows PE32+ (.exe) 컨테이너 출력 (실험적/스텁; --allow-experimental-stub 필요)
-./judeccaFIR build app.jds --fir --target windows-x86_64 --allow-experimental-stub -o app.exe
+# 실제 실행 가능한 Windows PE32+ (.exe) & Linux AArch64 ELF64 크로스 컴파일 (v1.6.0)
+./judeccaFIR build app.jds --fir --shield=max --target windows-x86_64 -o app.exe   # x86_64-w64-mingw32-gcc / FIR_CC_WINDOWS 사용
+./judeccaFIR build app.jds --fir --target aarch64-linux -o app_arm64              # aarch64-linux-gnu-gcc / FIR_CC_AARCH64 사용
+# 크로스 컴파일러가 없을 때 스텁 컨테이너 출력이 필요한 경우:
+./judeccaFIR build app.jds --fir --target windows-x86_64 --allow-experimental-stub -o app_stub.exe
 ```
 
 ### 4. 컴파일러 자가 재빌드 및 Rust 0% 테스트 실행
 ```bash
 make selfhost   # compiler-self/*.jud에서 ./judeccaFIR 재빌드 (B1 == B2)
 sha256sum ./judeccaFIR
-# -> 7d9c9f601aa740a3cba10706db2c610c33e006ef903ebb6abebc18e406231087
+# -> 308d6a18b7670c611a2732c0656a053ea65937593064537902556356441874a7
 make test       # rustc/cargo 호출 0회로 E2E 테스트 실행
 ```
 
@@ -469,26 +491,26 @@ make test       # rustc/cargo 호출 0회로 E2E 테스트 실행
 ## 자주 묻는 질문 (FAQ)
 
 ### Q. `judeccaFIR`는 정말로 Rust 0%인가요?
-**네.** 공식 `v1.5.2` `judeccaFIR` 독립 바이너리(`--forge-seed`·`--variant` 미지정 — 공개 재현 검증을 위해 모든 사용자에게 100% 비트 동일; `--forge-seed`와 `--variant` 빌드도 해당 시드·청사진의 `B1 == B2` 검증)에 대한 포렌식 검사 결과는 다음과 같습니다.
+**네.** 공식 `v1.6.0` `judeccaFIR` 독립 바이너리(`--forge-seed`·`--variant` 미지정 — 공개 재현 검증을 위해 모든 사용자에게 100% 비트 동일; `--forge-seed`와 `--variant` 빌드도 해당 시드·청사진의 `B1 == B2` 검증)에 대한 포렌식 검사 결과는 다음과 같습니다.
 
 | 검증 항목 | 결과 |
 |---|---|
 | `ldd judeccaFIR` | `libc.so.6`만 의존 |
 | `nm -C` Rust 심볼 (`std::`, `core::`, `alloc::`, `panicking`) | **0** (`865`개의 순수 `judecca_fn_*` 함수) |
 | `strings` Rust 아티팩트 (`rustc`, `library/std`, `cargo`, `.rs:`) | **0** |
-| 자가 재빌드 고정점 (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `7d9c9f601aa740a3cba10706db2c610c33e006ef903ebb6abebc18e406231087` |
+| 자가 재빌드 고정점 (`B1 == B2`) | `sha256(B1) == sha256(B2)` = `308d6a18b7670c611a2732c0656a053ea65937593064537902556356441874a7` |
 | 트랩 테스트 (`rustc` 및 `cargo`를 `exit 99` 스텁으로 대체) | **호출 0회 — 모든 빌드 통과** |
 
 외부 호스트 의존성은 시스템 C 컴파일러/링커(GCC, Clang 등 `cc` + `libc`)입니다. 네이티브 Linux `--fir` 및 `--with-stdlib` 빌드는 코드를 임시 C 파일(`0600`)로 내려보낸 뒤 `cc`로 컴파일·링크하며(`--fir`에서는 `-fno-ident -Wl,--build-id=none` 적용), 셀프 호스트 재빌드는 얇은 OS 경계 드라이버(`runtime/*.c`)를 링크합니다. 과거의 Rust 스테이지-0 시드는 출처 증명을 위해 [`bootstrap-rust`](https://github.com/A2SIDE-LLC/Judecca-FIR/tree/bootstrap-rust) 브랜치에 아카이브되어 있습니다.
 
 ### Q. 오픈소스이면 역공학자에게 "무료 설계도"를 주는 셈 아닌가요?
-순정 공개 빌드로만 배포하면 그렇습니다. **Judecca Variant Forge(`.jvar`, `v1.5.0`+, `v1.5.1`–`v1.5.2` 고속화)**는 바로 그 오픈소스 고유의 구조적 약점을 해결하기 위해 설계됐습니다. 각 사용자가 비공개 `.jvar` 청사진으로 고유한 VM 디스패치 토폴로지(`T0`–`T3`), 4..8단계 합성 인코딩 대수(`v1.5.1`에서는 상수·ABI·비교·호출 경계만 기본 래핑해 약 2.5× 변형 루프 부하를 없애며 `--wrap-every-op`로 모든 ALU 래핑 선택 가능), 커스텀 해시 패밀리(`H0`–`H2`) + 2..8회 믹스 라운드, 커스텀 바이트코드 프레이밍·와이어 매직(출력 바이너리 내 `Judecca`/`FIR` 문자열 `0`개), 그리고 선택적 방언 키워드를 갖춘 비공개 컴파일러·VM·파생 언어를 직접 생성해 **클로즈드소스 블라인드 역공학 수준**까지 난이도를 높입니다. 정직한 한계: 공격자 CPU에서의 로컬 RAM 동적 분석과 초소형 도메인(8비트) 전수 탐색은 여전히 물리적·암호학적 한계로 남으므로, 유출 귀속과 클라이언트 RAM 격리가 필요할 때는 **Tier 2 128비트 Tardos 공모 저항 워터마킹**과 **Tier 3 `--fir-enclave`**를 함께 사용하세요. 자세한 내용은 [Judecca Variant Forge](docs/Variant-Forge.md)를 참고하세요.
+순정 공개 빌드로만 배포하면 그렇습니다. **Judecca Variant Forge(`.jvar`, `v1.5.0`+, `v1.5.1`–`v1.6.0` 고속화)**는 바로 그 오픈소스 고유의 구조적 약점을 해결하기 위해 설계됐습니다. 각 사용자가 비공개 `.jvar` 청사진으로 고유한 VM 디스패치 토폴로지(`T0`–`T3`), 4..8단계 합성 인코딩 대수(`v1.5.1`에서는 상수·ABI·비교·호출 경계만 기본 래핑해 약 2.5× 변형 루프 부하를 없애며 `--wrap-every-op`로 모든 ALU 래핑 선택 가능), 커스텀 해시 패밀리(`H0`–`H2`) + 2..8회 믹스 라운드, 커스텀 바이트코드 프레이밍·와이어 매직(출력 바이너리 내 `Judecca`/`FIR` 문자열 `0`개), 그리고 선택적 방언 키워드를 갖춘 비공개 컴파일러·VM·파생 언어를 직접 생성해 **클로즈드소스 블라인드 역공학 수준**까지 난이도를 높입니다. 정직한 한계: 공격자 CPU에서의 로컬 RAM 동적 분석과 초소형 도메인(8비트) 전수 탐색은 여전히 물리적·암호학적 한계로 남으며(`v1.6.0`의 `security-audit`, `--anti-step`, `--enclave-probe-limit`는 저엔트로피 실수·동적 스텝 추적·오라클 스크래핑에 대한 방어를 강화하되 그 물리적·수학적 한계를 깬다고 주장하지 않습니다), 유출 귀속과 클라이언트 RAM 격리가 필요할 때는 **Tier 2 128비트 Tardos 공모 저항 워터마킹**과 **Tier 3 `--fir-enclave`**를 함께 사용하세요. 자세한 내용은 [Judecca Variant Forge](docs/Variant-Forge.md)를 참고하세요.
 
 ### Q. LLVM을 사용하나요?
 **아니요.** 셀프 호스팅 컴파일러 코어는 Rust 0%, LLVM 미사용입니다. `compiler-self/codegen.jud`와 `object.jud`가 x86-64 기계어와 ELF64 재배치 가능 오브젝트를 직접 생성하고, `--target wasm32`는 WebAssembly 1.0을 직접 출력합니다. 네이티브 Linux `--fir`와 `--with-stdlib` 빌드는 임시 C(`0600`)로 내려보낸 뒤 시스템 `cc`(GCC 또는 Clang 등)로 컴파일합니다.
 
 ### Q. 장난감이 아니라 실제 프로그램도 만들 수 있나요?
-`f64` 부동소수점 연산, 파일시스템 I/O, TCP/HTTPS, 60 FPS SDL2/X11 GUI(`examples/galaga.jds`), Vulkan 3D 및 OpenGL 3D 동등 API(`vk3d_*` / `gl3d_*`), 런타임 검증이 완료된 Linux x86-64 및 WebAssembly 1.0 타깃(Windows x86-64 PE64, Linux ARM64 ELF64, macOS ARM64 Mach-O용 실험적/스텁 컨테이너 출력 포함), 내장 네이티브 컴파일러 스튜디오(`judeccaFIR gui`), IDE JSON 진단(`check --json`), 코드 포매터(`fmt`)가 모두 `libc.so.6` 단일 의존성 바이너리 하나에 들어 있습니다.
+일급 부호 있는 `i64` 및 `libm` 미의존 IEEE-754 `f64`, 최대 `65,536` 대형 고정 배열, 멀티파일 `import` 및 65KB 초과 표층 지원, 파일시스템 I/O, TCP/HTTPS, 60 FPS SDL2/X11 GUI(`examples/galaga.jds`), Vulkan 3D 및 OpenGL 3D 동등 API(`vk3d_*` / `gl3d_*`), 런타임 검증이 완료된 Linux x86-64 및 WebAssembly 1.0 타깃과 실제 실행 가능한 Windows x86-64 PE32+ `.exe` · Linux AArch64 ELF64 크로스 컴파일(`x86_64-w64-mingw32-gcc` / `aarch64-linux-gnu-gcc`, macOS ARM64는 실험적/스텁), 내장 RFC 8032 Ed25519 서명(`sig-keygen`/`sig-sign`/`sig-verify`), 내장 네이티브 컴파일러 스튜디오(`judeccaFIR gui`), IDE JSON 진단(`check --json`), `security-audit`, 코드 포매터(`fmt`)가 모두 `libc.so.6` 단일 의존성 바이너리 하나에 들어 있습니다.
 
 ### Q. 왜 GitHub 언어 막대에 아직 "Judecca"가 표시되지 않나요?
 GitHub Linguist는 공식 사전에 등록된 확장자만 집계합니다(`.jud`/`.jds`를 사용하는 고유 공개 저장소 200개 이상 필요). 등록 전까지 Linguist는 1.1 MB의 `.jud` 컴파일러 코드를 건너뛰고 얇은 `runtime/*.c`와 셸 테스트 파일만 집계합니다.
@@ -502,7 +524,7 @@ GitHub Linguist는 공식 사전에 등록된 확장자만 집계합니다(`.jud
 - **[Judecca Variant Forge (`.jvar` Mode A & Mode B)](docs/Variant-Forge.md)** — 비공개 `.jvar` 청사진, 4종 VM 디스패치 토폴로지(`T0`–`T3`), 4..8단계 인코딩 대수, 3종 단방향 해시 패밀리 + 믹스 라운드, 커스텀 와이어 매직(`Judecca`/`FIR` 문자열 `0`개), 완전 파생 언어 생성 및 마이그레이터
 - **[Tutorials: Zero to Game](docs/Tutorials-Zero-to-Game.md)** — 복사·붙여넣기로 따라 하는 입문 튜토리얼 4편 (계산기 -> 25줄 60 FPS GUI 앱)
 - **[JDS Language Reference](docs/JDS-Language-Reference.md)** — `.jds` 전체 문법, 타입, 반복문, 구조체, 연산자 및 예약어
-- **[Troubleshooting & FAQ](docs/Troubleshooting-and-FAQ.md)** — 자주 발생하는 오류(`E1001`, `E2001`, `E3001`, `E3002`, 종료 코드 `5`) 즉시 해결법
+- **[Troubleshooting & FAQ](docs/Troubleshooting-and-FAQ.md)** — 자주 발생하는 오류(`E1001`, `E2001`, `E3001`, `E3002`, `W4001`/`E4001`, `E5032`, 종료 코드 `5`) 즉시 해결법
 - **[5-Tier Syntax Guide](docs/5-Tier-Syntax.md)** — `.jds`, `.jai`, `.jud`, `.j9`, Ghost 스텔스, `word u64;`
 - **[Personal Forge (`FIRF1`) & `--forge-seed`](docs/Personal-Forge.md)** — 구조 고유 비공개 컴파일러 단조(`--forge-seed`), 빌더별 256-bit 시드, 이중 계층 `.j9` 봉인 및 도메인 바인딩, `--forge-state`
 - **[3티어 보안, 스트리밍 V5 & 원격 엔클레이브](docs/FIR2-Shield-and-Server-Lease.md)** — Tier 1 Poly-VM v4 + MBA v2, Tier 2 `FIR3` / 워터마크 스트리밍 V5(`FBN5`/`FWM5`, `firl-trace-watermark`), Tier 3 네이티브·WASM `--fir-enclave` RPC
